@@ -3496,6 +3496,77 @@ console.log('\n=== 视频超分（Topaz-Upscale-LowPirce） ===');
     JSON.stringify(h3Plan.payload),
   );
 
+  // ---- H3 提示词规整（v1.113，2026-12-01）------------------------------------
+  //
+  // 起因：用户报「H3 通用生成的视频和参考没关系」。查下来参考图**确实上传并随请求发了**，
+  // 病根是 ZZAI 的 H3 ComfyUI 系列**没有首帧参数**——`images` 只是一组参考图，
+  // 提示词里得用 `<Picture n>` 点名（官方 llms.txt：「提示词用 <Picture n> 指第 n 张参考图」）。
+  // 而画布上打 `@图1` 插的是 mention 节点，落盘成 `{image1}`，云端这条链没人换它。
+  // 所以 host 在提交前做两件事：①私有写法统一成 `<Picture n>`；②选了首帧就在开头点名。
+  const h3ImageA = 'https://cdn.example.com/ref-a.png';
+  const h3ImageB = 'https://cdn.example.com/ref-b.png';
+  const h3Payload = (overrides = {}, images = [h3ImageA]) =>
+    hostMod.buildChannelRequest({
+      channel: upscaleChannel,
+      model: { id: 'minimax-h3-comfyui-max', kind: 'video' },
+      kind: 'video',
+      body: { prompt: '山谷晨雾，镜头缓慢推进', duration: 5, resolution: '480p', ...overrides },
+      images,
+    }).payload;
+
+  const plainFrame = h3Payload({ videoMode: 'first-frame' });
+  check(
+    'H3：选首帧时在提示词头补 <Picture 1>（上游没有首帧参数，只能靠点名称呼）',
+    plainFrame.prompt ===
+      '<Picture 1> 为视频首帧与唯一参考画面：山谷晨雾，镜头缓慢推进' &&
+      plainFrame.images?.length === 1,
+    JSON.stringify(plainFrame.prompt),
+  );
+  const mentioned = h3Payload({
+    videoMode: 'first-frame',
+    prompt: '{image1}为唯一参考画面：山谷晨雾',
+  });
+  check(
+    'H3：画布的 @图1（落盘是 {image1}）换成 <Picture 1>，且不重复补首帧那句',
+    mentioned.prompt === '<Picture 1>为唯一参考画面：山谷晨雾',
+    JSON.stringify(mentioned.prompt),
+  );
+  const lastFrame = h3Payload(
+    { videoMode: 'i2v-first-last-frame', prompt: '沿着山脊缓慢平移' },
+    [h3ImageA, h3ImageB],
+  );
+  check(
+    'H3：首尾帧模式点名两张（<Picture 1> 首帧、<Picture 2> 尾帧）',
+    lastFrame.prompt ===
+      '<Picture 1> 为视频首帧、<Picture 2> 为视频尾帧：沿着山脊缓慢平移' &&
+      lastFrame.images?.length === 2,
+    JSON.stringify(lastFrame.prompt),
+  );
+  const outOfRange = h3Payload({ videoMode: 'first-frame', prompt: '角色转身 {image3}' });
+  check(
+    'H3：mention 编号超过实际张数时夹到最后一档（越界是提交即拒；已有 <Picture n> 就不再补首帧句）',
+    outOfRange.prompt === '角色转身 <Picture 1>',
+    JSON.stringify(outOfRange.prompt),
+  );
+  const plainT2V = h3Payload({ videoMode: 'text-to-video', prompt: '山谷晨雾' }, []);
+  check(
+    'H3：文生视频且没连图时不改提示词',
+    plainT2V.prompt === '山谷晨雾' && !('images' in plainT2V),
+    JSON.stringify(plainT2V.prompt),
+  );
+  const otherModel = hostMod.buildChannelRequest({
+    channel: upscaleChannel,
+    model: { id: 'some-other-t2v', kind: 'video' },
+    kind: 'video',
+    body: { prompt: '山谷晨雾 {image1}', duration: 5, videoMode: 'first-frame' },
+    images: [h3ImageA],
+  }).payload;
+  check(
+    'H3：认不出来的模型（别家 t2v/i2v）不动它的提示词',
+    otherModel.prompt === '山谷晨雾 {image1}',
+    JSON.stringify(otherModel.prompt),
+  );
+
   // vendor 补丁必须真在源码里（否则上面的行为断言会以别的方式悄悄绿掉）
   const composerSource = readFileSync(
     join(process.cwd(), 'vendor/aifisher/src/stable/nodes/canvasVideoComposer.tsx'),

@@ -2334,6 +2334,65 @@ function referenceFields(
 }
 
 /**
+ * 提示词里的素材引用统一成 MiniMax H3 认识的 `<Picture n>`（2026-12-01）。
+ *
+ * 画布上打 `@图1` 插进来的其实是 mention 节点，落到 `node.prompt` 是 `{image1}`
+ * （vendor `promptDocument.documentToPrompt` 的序列化结果，见 `documentToPrompt`）。
+ * 本地 ComfyUI 那条链在 `canonicalizeMiniMaxH3Mentions` 里换成 `<Picture n>`，
+ * **云端通道这条链没有做**，于是 `{image1}` 被原样发给 ZZAI。上游文档只承诺 `<Picture n>`
+ * （「提示词用 <Picture n> 指第 n 张参考图，按 images 顺序从 1 编号」），
+ * 与其赌上游认不认私有写法，不如在这里统一成它明确承诺的那种。
+ *
+ * 编号超过实际张数的（画布上删了图、提示词里的 mention 没跟着删）夹到最后一档：
+ * 文档写明「编号不能超过实际张数」，越界是提交即拒，而报错只说参数不合法。
+ */
+export function canonicalizeH3PictureMentions(text: string, imageCount = 0): string {
+  const clamp = (raw: string): string => {
+    const number = Number(raw);
+    if (!Number.isFinite(number) || number < 1) return `<Picture ${raw}>`;
+    const capped = imageCount > 0 ? Math.min(number, imageCount) : number;
+    return `<Picture ${capped}>`;
+  };
+  return String(text ?? '')
+    .replace(/\{image\s*(\d+)\}/gi, '<Picture $1>')
+    .replace(/@(?:图片|图)\s*(\d+)/gu, '<Picture $1>')
+    .replace(/\bimage\s+(\d+)\b/gi, '<Picture $1>')
+    .replace(/<Picture\s*(\d+)>/gi, (_match, number: string) => clamp(number));
+}
+
+/** 视频节点这次选的是哪种生成模式（画布发 `videoMode`，个别版本只带 `mode`）。 */
+function videoModeOf(body: Record<string, unknown> | null): string {
+  for (const key of ['videoMode', 'imageMode', 'mode']) {
+    const value = body?.[key];
+    if (typeof value === 'string' && value.trim()) return value.trim();
+  }
+  return '';
+}
+
+/**
+ * ZZAI 的 H3 ComfyUI 系列**没有「首帧」参数**：request 里只有 `images`（一组参考图）+
+ * 提示词，没有任何「哪张是首帧」的字段。2026-12-01 用户的实测就是活例子——
+ * 参考图确实上传并随请求发出了，但提示词一个字没提它，出片变成纯文生视频，跟参考毫无关系。
+ *
+ * 所以画布上选了「首帧 / 首尾帧」时，在提示词开头补一句点名；用户自己已经写过
+ * `<Picture n>` 的（或刚被 canonicalizeH3PictureMentions 换出来的）就不再重复补。
+ */
+export function applyH3FrameCue(prompt: string, mode: string, imageCount: number): string {
+  if (imageCount <= 0) return prompt;
+  const text = prompt.trim();
+  if (/<Picture\s*\d+>/i.test(text)) return prompt;
+  const normalized = mode.trim().toLowerCase();
+  const cue =
+    normalized === 'i2v-first-last-frame' && imageCount >= 2
+      ? '<Picture 1> 为视频首帧、<Picture 2> 为视频尾帧'
+      : normalized === 'first-frame' || normalized === 'i2v-first-last-frame'
+        ? '<Picture 1> 为视频首帧与唯一参考画面'
+        : '';
+  if (!cue) return prompt;
+  return text ? `${cue}：${text}` : cue;
+}
+
+/**
  * 画布请求 → 该通道该模型能吃的请求体。
  *
  * **只带标准字段**（`model` / `prompt` / `size` / `n` / 参考图字段 / messages），不把画布的内部字段
@@ -2619,7 +2678,19 @@ export function buildChannelPayload(input: {
       };
     }
     const profile = zzaiVideoProfile(model.id);
-    const payload: Record<string, unknown> = { model: model.id, prompt };
+    /**
+     * H3 ComfyUI 系列（profile 认得出来的那几个工作流）：`images` 是**参考图**，
+     * 提示词里得用 `<Picture n>` 点名，选了首帧还得说清「哪张是首帧」（上游没有这个参数）。
+     * 认不出来的模型（别家 t2v/i2v）不动它的提示词。
+     */
+    const promptText = profile
+      ? applyH3FrameCue(
+          canonicalizeH3PictureMentions(prompt, images.length),
+          videoModeOf(body),
+          images.length,
+        )
+      : prompt;
+    const payload: Record<string, unknown> = { model: model.id, prompt: promptText };
     const requestedSeconds = Number(body?.duration);
     const seconds = profile
       ? clampSeconds(requestedSeconds, profile)
