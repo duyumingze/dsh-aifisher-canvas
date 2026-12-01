@@ -423,6 +423,21 @@ export type {
 } from '../../canvas-ui/canvas/CanvasLastModel';
 
 /**
+ * 排查用 / 回归用：模型下拉里的一句话说明（v1.114）。
+ *
+ * 与上面几块同一条理由 —— 回归在**构建产物**上直接验「哪些模型有说明、说明取的是不是
+ * 具体那一条」，不必先挂一屏画布去点下拉；真点下拉那半条在 test-canvas-model-hints 的 B 段。
+ */
+export {
+  installCanvasModelHints,
+  MODEL_HINT_BRIDGE,
+  MODEL_HINT_RULES,
+  modelHintFor,
+  modelHintReport,
+} from './modelHints';
+export type { ModelHintRule } from './modelHints';
+
+/**
  * 排查用 / 回归用：「切刀」（v1.49）的纯逻辑。
  *
  * 与叠图切换、扩图、上次模型同一条理由 —— 回归在**构建产物**上直接验「解析 `d` → 屏幕坐标 →

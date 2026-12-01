@@ -6134,6 +6134,75 @@ const DUPLICATE_NODE_PATCHES = [
   );
 }
 
+// ---------------------------------------------------------------- 3.17) 模型说明（v1.114）
+/**
+ * 模型下拉二级的那一行，除了型号名 + 能力标签 + 最低价，再补一句「它擅长什么」。
+ *
+ * 用户原话（2026-12-01）：「现在有一些痛点，这么多模型，我不知道它的优点是什么，
+ * 在选择模型的时候简单介绍一下」。
+ *
+ * 说明内容**不在 vendor 里**（那是产品知识、要随模型目录长期维护，而 vendor 每次构建都会
+ * 重新生成）：画布侧 `src/client/canvas/modelHints.ts` 装一个全局桥
+ * `__FISHERAI_MODEL_HINT__(name)`，这里只负责把返回值插进 versionRow。
+ * 桥没装（或这个模型没登记说明）时**什么都不做** —— 没有说明比说错强。
+ */
+const MODEL_HINT_PATCHES = [
+  {
+    file: 'src/stable/generation/modelPicker.ts',
+    from: `  line.append(chevron, name);
+  title.append(line);
+  if (group.capabilities.length) title.append(capabilityChips(group.capabilities));`,
+    to: `  line.append(chevron, name);
+  title.append(line);
+  // dsh-aifisher-canvas：一句话说明这个模型擅长什么（v1.114）。
+  // 放在型号名下面、能力标签和价格之前 —— 挑模型先看「它强在哪」，
+  // 能力标签和价格是次要信息。表在 src/client/canvas/modelHints.ts，
+  // 认不出来就不显示这一行（没有说明比说错强）。
+  const modelHint = (globalThis as any).__FISHERAI_MODEL_HINT__?.(group.canonicalModel);
+  if (typeof modelHint === 'string' && modelHint.trim()) {
+    const hintElement = textElement('span', modelHint.trim(), '');
+    hintElement.setAttribute('data-fisherai-model-hint', 'true');
+    // 结构性样式一律内联：稳定版 CSS 是构建期按它自己的源码裁剪过的，
+    // 没用过的 Tailwind 类（pl-*、text-wrap…）在产物里压根没有规则。
+    Object.assign(hintElement.style, {
+      marginTop: '2px',
+      fontSize: '11px',
+      lineHeight: '15px',
+      color: 'var(--af-text-secondary)',
+      whiteSpace: 'normal',
+      wordBreak: 'break-word',
+    });
+    title.append(hintElement);
+  }
+  if (group.capabilities.length) title.append(capabilityChips(group.capabilities));`,
+    why: '模型说明插不进二级版本行（用户看不出模型之间的区别）',
+  },
+];
+
+{
+  const problems = [];
+  for (const patch of MODEL_HINT_PATCHES) {
+    const target = path.join(VENDOR, patch.file);
+    if (!fs.existsSync(target)) {
+      problems.push(`${patch.file}（文件不存在）`);
+      continue;
+    }
+    const original = fs.readFileSync(target, 'utf8');
+    const hits = original.split(patch.from).length - 1;
+    if (hits !== 1) {
+      problems.push(`${patch.file}: ${patch.why} —— 锚点命中 ${hits} 次（预期 1 次）`);
+      continue;
+    }
+    fs.writeFileSync(target, original.split(patch.from).join(patch.to));
+  }
+  if (problems.length > 0) {
+    throw new Error(
+      `[vendor] 模型说明补丁没对齐（上游可能改了写法，请核对）：\n  - ${problems.join('\n  - ')}`,
+    );
+  }
+  console.log(`[vendor] 模型说明：${MODEL_HINT_PATCHES.length} 处（__FISHERAI_MODEL_HINT__ → 二级版本行）`);
+}
+
 // ---------------------------------------------------------------- 
 console.log(
   [

@@ -98,6 +98,9 @@ import { installLayerStackBridge } from './layerStack';
 // v1.87：拖入 .md / .txt 直接生成文本节点（Markdown 在本机翻成富文档）。
 import { installCanvasTextFileDrop } from './textDrop';
 import { installCanvasTextPreview } from './textPreview';
+// v1.114：模型下拉里的一句话说明（这个模型擅长什么）—— 数据在 modelHints.ts，
+// vendor 补丁 3.17 在二级版本行里把它画出来。
+import { installCanvasModelHints } from './modelHints';
 import { installImageModeAdapter } from '../../../vendor/aifisher/src/stable/generation/imageMode';
 import { installVideoModeAdapter } from '../../../vendor/aifisher/src/stable/generation/videoMode';
 import { installMidjourneyReferenceAdapter } from '../../../vendor/aifisher/src/stable/generation/midjourneyReferences';
@@ -916,6 +919,8 @@ const INSTALLERS: Installer[] = [
   { name: 'installCanvasTextFileDrop', install: installCanvasTextFileDrop },
   // ---- v1.89：文本节点全屏预览（只读，入口在节点头部的按钮条里）----
   { name: 'installCanvasTextPreview', install: installCanvasTextPreview },
+  // ---- v1.114：模型下拉里「这个模型擅长什么」的一句话说明（桥由 vendor 补丁 3.17 读取）----
+  { name: 'installCanvasModelHints', install: installCanvasModelHints },
 ];
 
 /** 已装成功的模块名（诊断用）。 */

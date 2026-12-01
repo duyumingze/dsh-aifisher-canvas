@@ -1,0 +1,341 @@
+/**
+ * 模型选择器里的「一句话说明」（v1.114，2026-12-01）。
+ *
+ * 用户原话（2026-12-01）：**「现在有一些痛点，这么多模型，我不知道它的优点是什么，
+ * 在选择模型的时候简单介绍一下」**。
+ *
+ * 画布的模型下拉是三层（品牌 → 版本 → 来源），二级那一行只写着型号名 + 能力标签
+ * （「文生图 / 首帧 / 首尾帧」）+ 最低价 —— 一条通道接上十几个模型之后，
+ * 「H3 通用」和「H3 武戏」差在哪、「GPT Image 2」和「Nano Banana Pro」该用哪个，
+ * 界面上一个字都没有。这份表就是补那一行：**这个模型擅长什么、代价是什么**。
+ *
+ * 落地方式（为什么不写在 vendor 里）：数据是产品知识、要随模型目录长期维护，
+ * 而 vendor/aifisher 每次构建都会重新生成。所以数据放在这里，
+ * 通过全局桥 `__FISHERAI_MODEL_HINT__(name)` 交给 vendor 补丁
+ * （scripts/vendor-aifisher.mjs「3.17 模型说明」，落在 modelPicker.ts 的 versionRow）。
+ *
+ * 写新规则的三条口径：
+ *   ① **先具体后笼统**：`MJ · Upscale` 必须排在 `MJ ·` 之前，`H3 武戏` 必须排在 `H3` 之前
+ *      —— `modelHintFor` 取**第一条**命中的规则。
+ *   ② 一句话、说清「强在哪 / 什么时候别用它」，别超过 ~40 字（下拉只有 384px 宽）。
+ *   ③ **认不出来就不给**（返回 ''，界面不显示那一行）：宁可没有，也不要用一句
+ *      猜错的"优点"把用户引到错的模型上。
+ *
+ * 覆盖范围：vendor 目录里画布会列出来的那批（`COMMON_CANVAS_MODEL_NAMES`，
+ * 回归 scripts/test-canvas-model-hints.mjs 会逐条断言有说明）+ 本机自配通道里
+ * 中文显示名（H3 各档 / MJ 各动作 / 图层拆分 / 超分 / 可灵 / 千问…）。
+ * 自配通道里任意新模型不会自动有说明 —— 那是通道主人的命名，猜不得。
+ */
+
+export interface ModelHintRule {
+  /** 匹配画布上的模型名（= 模型组的 canonicalModel / 通道里的画布显示名）。 */
+  match: RegExp;
+  /** 一句话：强在哪、什么时候别用。 */
+  hint: string;
+}
+
+/** 全局桥名（vendor 补丁按这个字符串取说明）。 */
+export const MODEL_HINT_BRIDGE = '__FISHERAI_MODEL_HINT__';
+
+/**
+ * 说明表。**顺序有意义**：先具体后笼统，第一条命中即返回。
+ */
+export const MODEL_HINT_RULES: readonly ModelHintRule[] = Object.freeze([
+  // ---------------------------------------------------------------- 图片：GPT Image 系列
+  {
+    // FisherAI 的 Sunburst 档（「GPT-Image-2.5-Sunburst 高精度成品版」）
+    match: /GPT[- ]?Image[- ]?2\.5.*sunburst/i,
+    hint: '2.5 高精度成品档：细节与光影最足，价格也最高',
+  },
+  {
+    // FisherAI 的 flare 档（「GPT-Image-2.5-flare 低价版」）
+    match: /GPT[- ]?Image[- ]?2\.5.*flare/i,
+    hint: '2.5 低价档：便宜、适合试稿，复杂构图会掉细节',
+  },
+  {
+    // FisherAI 的 lowprice 档（「GPT-Image-2.5-lowprice 高速标准版」）
+    match: /GPT[- ]?Image[- ]?2\.5.*(?:lowprice|低价|高速)/i,
+    hint: '2.5 高速标准档：速度与质量折中，日常主力',
+  },
+  {
+    match: /GPT[- ]?Image[- ]?2\.6/i,
+    hint: '2.6 低价档：比 2.5 新、按低价计费，正式出图前先试一张',
+  },
+  {
+    match: /GPT[- ]?Image[- ]?2\.5/i,
+    hint: 'GPT 图像 2.5：图内文字与指令跟随比 2 更稳，出图偏慢',
+  },
+  {
+    match: /GPT[- ]?Image[- ]?2(?!\.)/i,
+    hint: 'GPT 图像 2：指令跟得准、图里文字写得好；出图慢',
+  },
+  {
+    match: /^Grok[- ]?2\b/i,
+    hint: '出图快、构图敢玩，偏网感/梗图；精细度一般',
+  },
+
+  // ---------------------------------------------------------------- 图片：Nano Banana 系列
+  {
+    match: /nano[- ]?banana[- ]?pro/i,
+    hint: '参考图改图最强档：人物一致性、局部替换都稳',
+  },
+  {
+    match: /nano[- ]?banana[- ]?2[- ]?lite/i,
+    hint: '轻量改图：便宜快，复杂指令会掉',
+  },
+  {
+    match: /nano[- ]?banana[- ]?2\b/i,
+    hint: '性价比改图：一张参考图就能锁住人物',
+  },
+  {
+    match: /nano[- ]?banana[- ]?flash/i,
+    hint: '最快最便宜的草稿档，只适合看构图',
+  },
+
+  // ---------------------------------------------------------------- 图片：Midjourney（含 12 个动作）
+  { match: /^MJ\s*·?\s*Imagine|midjourney\W*imagine/i, hint: '文生图：一张出 4 格候选，挑中再放大' },
+  { match: /^MJ\s*·?\s*Blend|midjourney\W*blend/i, hint: '多图融合：2–5 张参考合成一张' },
+  { match: /^MJ\s*·?\s*Edits|midjourney\W*edits/i, hint: '整图编辑：只改要改的地方，其余保持' },
+  { match: /^MJ\s*·?\s*Upscale|midjourney\W*upscale/i, hint: '放大单张：不重画，只提分辨率与细节' },
+  {
+    match: /^MJ\s*·?\s*High\s*Variation|midjourney\W*high[- ]?variation/i,
+    hint: '大幅变体：换构图换姿态，保留主题',
+  },
+  {
+    match: /^MJ\s*·?\s*Low\s*Variation|midjourney\W*low[- ]?variation/i,
+    hint: '微调变体：几乎一样，只动小细节',
+  },
+  { match: /^MJ\s*·?\s*Variation|midjourney\W*variation/i, hint: '弱变体：风格不变，细节重排' },
+  { match: /^MJ\s*·?\s*Reroll|midjourney\W*reroll/i, hint: '同提示词重抽 4 格：不满意再来一次' },
+  {
+    match: /^MJ\s*·?\s*(?:Zoom|Pan)|midjourney\W*(?:zoom|pan)/i,
+    hint: '扩图：把画面往外拉开/平移，补出四周',
+  },
+  {
+    match: /^MJ\s*·?\s*Remix.*(?:强|strong)|midjourney\W*remix[- ]?strong/i,
+    hint: '强重塑：按新提示词大幅改写',
+  },
+  {
+    match: /^MJ\s*·?\s*Remix.*(?:弱|subtle)|midjourney\W*remix[- ]?subtle/i,
+    hint: '弱重塑：轻微改写，尽量保留原图',
+  },
+  {
+    // 兜底：认出是 MJ 但没认到具体动作时，别让那一行空着（例如只写了「Midjourney」）。
+    match: /midjourney|^MJ\b/i,
+    hint: 'MJ：审美与光影强；不擅长图内文字',
+  },
+
+  // ---------------------------------------------------------------- 图片：Seedream / 豆包
+  {
+    // 必须排在下面的 Seedream 规则之前：图层拆分的显示名里也带「Seedream 5.0 Pro」，
+    // 而它要干的事（拆图层）和文生图完全不同。
+    match: /图层拆分/i,
+    hint: '把一张图拆成前景/人物/背景等图层，交给后期',
+  },
+  {
+    match: /豆包图片5\.0-pro|seedream\s*v?5.*pro/i,
+    hint: '中文提示词友好、人像与国风质感好，细节足',
+  },
+  {
+    match: /豆包图片5\.0-lite/i,
+    hint: '方舟轻量档：便宜快，适合批量试稿',
+  },
+  {
+    match: /豆包图片4\.5/i,
+    hint: '多图参考合成：适合换装、换景、风格迁移',
+  },
+  {
+    match: /豆包图片4\.0/i,
+    hint: '老版多参考：便宜，细节一般',
+  },
+
+  // ---------------------------------------------------------------- 图片：开源 / 可灵 / 图层拆分
+  {
+    match: /qwen[-/_ ]?[il]mage/i,
+    hint: '开源文生图：改图、局部编辑听话且便宜；大场景弱一点',
+  },
+  {
+    match: /可灵.*omni.*图|kling.*image/i,
+    hint: '可灵图像：人体与写实质感好，适合人物海报',
+  },
+
+  // ---------------------------------------------------------------- 视频：H3 各档（先具体后笼统）
+  {
+    match: /H3.*漫剧|H3.*WF/i,
+    hint: '漫剧分镜专用工作流：15 步，画质比通用档细',
+  },
+  {
+    match: /H3.*JY|H3.*特调/i,
+    hint: '风格特调档：12 步，氛围/色调更重',
+  },
+  { match: /H3.*武戏/i, hint: '打斗专用：动作连贯、招式不乱' },
+  { match: /H3.*文戏/i, hint: '对话/情绪戏专用：脸稳、表演细' },
+  { match: /H3.*角色替换/i, hint: '保留原视频动作，把角色换成你的人物图' },
+  { match: /H3.*通用/i, hint: '通用档：一句提示词出 3–15s，最省心' },
+  {
+    match: /minimax-h3-ow-r2v|H3.*参考生视频/i,
+    hint: '参考生视频快速档：拿参考视频迁动作/风格',
+  },
+  {
+    match: /^MiniMax\s*H3/i,
+    hint: '首帧/首尾帧控镜最准、人物动作自然，5–10s 主力',
+  },
+
+  // ---------------------------------------------------------------- 视频：可灵 / 豆包 Seedance / Veo / Grok
+  {
+    match: /Kling.*V3\.0/i,
+    hint: '动作与物理最稳、运镜听话，写实首选；出片慢',
+  },
+  {
+    match: /Kling.*O3/i,
+    hint: '多图参考＋写实质感，适合人物/产品镜头',
+  },
+  {
+    match: /Seedance\s*2\.0\s*Fast/i,
+    hint: '快速档：便宜、出片快，适合铺量',
+  },
+  {
+    match: /Seedance\s*2\.0\s*Mini/i,
+    hint: '最便宜的草稿档：先看运动对不对',
+  },
+  {
+    match: /Seedance\s*2\.5/i,
+    hint: '字节最新档：画质与一致性最高，代价是贵',
+  },
+  {
+    match: /Seedance\s*2\.0/i,
+    hint: '运动流畅、镜头语言好，价格与质量平衡',
+  },
+  {
+    match: /Veo\s*3\.1\s*Fast/i,
+    hint: 'Veo 快速档：写实与光影强，带环境音',
+  },
+  {
+    match: /Veo\s*3\.1\s*Lite/i,
+    hint: 'Veo 最便宜档：够看的写实短片',
+  },
+  { match: /^Veo\b/i, hint: '写实与光影最强、带音效；贵且慢' },
+  { match: /^Grok$/i, hint: '一句话出短片段，脑洞大；跨镜一致性弱' },
+
+  // ---------------------------------------------------------------- 视频：后处理
+  {
+    match: /超分|topaz/i,
+    hint: '把已有成片放大到 2K/4K，只补细节不重绘',
+  },
+
+  // ---------------------------------------------------------------- 文本
+  {
+    match: /deepseek-v4-pro/i,
+    hint: '最强推理与长文：写剧本、拆分镜、改长提示词',
+  },
+  {
+    match: /deepseek.*vision/i,
+    hint: '能读图：看图写描述、反推提示词',
+  },
+  {
+    match: /deepseek-v4(?:\.\d)?-flash/i,
+    hint: '便宜快的写作/推理，日常改稿够用',
+  },
+  { match: /^GLM\s*5\.3\s*Flash/i, hint: 'GLM 轻快档：便宜够用，适合短指令' },
+  { match: /^GLM\s*5\.3/i, hint: '中文表达自然，写文案/对白好用' },
+  { match: /kimi\s*k3/i, hint: '超长上下文：读整本剧本、长文档不丢' },
+  {
+    match: /豆包大语言2\.0-pro/i,
+    hint: '中文写作与改写稳，适合长提示词、剧本',
+  },
+  {
+    match: /豆包大语言2\.0-lite/i,
+    hint: '便宜快，适合起名、摘要这类小活',
+  },
+  {
+    match: /豆包大语言2\.0-mini/i,
+    hint: '最省的一档，短指令够用',
+  },
+  {
+    match: /豆包\s*seed\s*evolving/i,
+    hint: '灰度新模型：能力随版本变，适合尝鲜',
+  },
+
+  // ---------------------------------------------------------------- 音频
+  {
+    match: /seed\s*audio/i,
+    hint: '中文配音自然，旁白首选',
+  },
+  {
+    match: /voice\s*clone/i,
+    hint: '克隆你的音色，整片配音保持一致',
+  },
+  {
+    match: /qwen3\s*tts/i,
+    hint: '极快 TTS：批量对白、口播',
+  },
+  {
+    match: /suno.*stems/i,
+    hint: '把成品拆成人声/鼓/贝斯等分轨',
+  },
+  {
+    match: /suno/i,
+    hint: '整首歌：人声＋编曲一次出',
+  },
+]);
+
+/**
+ * 取一个模型的说明。认不出来返回 ''（界面就不显示那一行）。
+ * 名字两侧空白先削掉 —— 通道里的显示名是用户手填的，常带尾空格。
+ */
+export function modelHintFor(name: string | null | undefined): string {
+  if (typeof name !== 'string') return '';
+  const wanted = name.trim();
+  if (!wanted) return '';
+  for (const rule of MODEL_HINT_RULES) {
+    if (rule.match.test(wanted)) return rule.hint;
+  }
+  return '';
+}
+
+/**
+ * 把说明表挂到全局，供 vendor 补丁 3.17（modelPicker 的 versionRow）调用。
+ *
+ * **window 与 globalThis 各挂一份**：浏览器里两者是同一个对象，但 jsdom 回归里
+ * canvas 产物跑在 Node 进程（globalThis）而画布读的是 window 那份 —— 只挂一边，
+ * 另一半的用例/代码就看不到（`__FISHERAI_LAST_MODEL__` 同一约定）。
+ *
+ * 幂等：装两次回来的是同一个函数；撤销时只摘掉自己装的那一份。
+ */
+export function installCanvasModelHints(): { dispose: () => void } {
+  const targets: Array<Record<string, unknown>> = [];
+  const push = (target: unknown) => {
+    if (!target || typeof target !== 'object') return;
+    const holder = target as Record<string, unknown>;
+    if (!targets.includes(holder)) targets.push(holder);
+  };
+  if (typeof window !== 'undefined') push(window);
+  push(globalThis);
+  const installed: Array<[Record<string, unknown>, (name: string) => string]> = [];
+  const bridge = (name: string) => modelHintFor(name);
+  for (const holder of targets) {
+    if (typeof holder[MODEL_HINT_BRIDGE] === 'function') continue;
+    holder[MODEL_HINT_BRIDGE] = bridge;
+    installed.push([holder, bridge]);
+  }
+  return {
+    dispose() {
+      for (const [holder, fn] of installed.splice(0)) {
+        if (holder[MODEL_HINT_BRIDGE] === fn) delete holder[MODEL_HINT_BRIDGE];
+      }
+    },
+  };
+}
+
+/** 诊断/回归用：桥在不在、规则几条。 */
+export function modelHintReport(): { installed: boolean; rules: number } {
+  const holders = [typeof window !== 'undefined' ? window : null, globalThis];
+  return {
+    installed: holders.some(
+      (holder) =>
+        Boolean(holder) &&
+        typeof (holder as unknown as Record<string, unknown>)[MODEL_HINT_BRIDGE] === 'function',
+    ),
+    rules: MODEL_HINT_RULES.length,
+  };
+}

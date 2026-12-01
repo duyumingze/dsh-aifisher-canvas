@@ -74,6 +74,7 @@ export const SUITES = [
   { file: 'scripts/test-canvas-skin.mjs', note: 'v1.81 皮肤 + v1.88 生成中噪波点阵（此前没进清单）' },
   { file: 'scripts/test-canvas-home.mjs', note: 'v1.86 首屏点一次就进画布' },
   { file: 'scripts/test-canvas-markdown.mjs', note: 'v1.87 拖入 .md / Markdown 富文档' },
+  { file: 'scripts/test-canvas-model-hints.mjs', note: 'v1.114 模型下拉的一句话说明（覆盖度 + 真点下拉）' },
   { file: 'scripts/test-canvas-workflow-library.mjs' },
   { file: 'scripts/test-canvas-shadcn-ui.mjs' },
   { file: 'scripts/verify-canvas-ui.mjs' },

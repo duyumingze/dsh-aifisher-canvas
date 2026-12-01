@@ -626,6 +626,26 @@ function versionRow(
   Object.assign(name.style, { flexShrink: '0', whiteSpace: 'nowrap', wordBreak: 'normal' });
   line.append(chevron, name);
   title.append(line);
+  // dsh-aifisher-canvas：一句话说明这个模型擅长什么（v1.114）。
+  // 放在型号名下面、能力标签和价格之前 —— 挑模型先看「它强在哪」，
+  // 能力标签和价格是次要信息。表在 src/client/canvas/modelHints.ts，
+  // 认不出来就不显示这一行（没有说明比说错强）。
+  const modelHint = (globalThis as any).__FISHERAI_MODEL_HINT__?.(group.canonicalModel);
+  if (typeof modelHint === 'string' && modelHint.trim()) {
+    const hintElement = textElement('span', modelHint.trim(), '');
+    hintElement.setAttribute('data-fisherai-model-hint', 'true');
+    // 结构性样式一律内联：稳定版 CSS 是构建期按它自己的源码裁剪过的，
+    // 没用过的 Tailwind 类（pl-*、text-wrap…）在产物里压根没有规则。
+    Object.assign(hintElement.style, {
+      marginTop: '2px',
+      fontSize: '11px',
+      lineHeight: '15px',
+      color: 'var(--af-text-secondary)',
+      whiteSpace: 'normal',
+      wordBreak: 'break-word',
+    });
+    title.append(hintElement);
+  }
   if (group.capabilities.length) title.append(capabilityChips(group.capabilities));
 
   const low = cheapestVariant(group);
