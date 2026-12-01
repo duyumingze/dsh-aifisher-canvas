@@ -86,6 +86,299 @@ export const CHANNEL_DIALECT_LABELS: Readonly<Record<ChannelDialect, string>> = 
 });
 
 /**
+ * Midjourney 的 16 个动作（SKU）—— **计费按路径决定**，请求体里的 `model` 不参与路由。
+ *
+ * 来由（2026-12-01，用户给了 ZZAI 的定价页 `https://www.zzai.app/pricing?kind=image&vendor=Midjourney`）：
+ * 这家把每个 MJ 动作各做成一条模型（`midjourney-imagine` / `midjourney-upscale` / …），
+ * 而接口形状与 FisherAI 的 `/v1/midjourney/*` **完全一致**（两家同一套上游），所以并到同一套方言里。
+ *
+ * 提交路径：`POST {base}/midjourney/generations[/{action}]`（不带 action = imagine）；
+ * 轮询：`GET {base}/midjourney/tasks/{task_id}`。真机探针（免费、不建任务）确认：
+ *   - `/midjourney/generations` 空 body → 400 `prompt is required`（路由在）；
+ *   - `/midjourney/generations/upscale` 空 body → 400 `task_id is required`（**动作路由在**）；
+ *   - 动作路径**没有** `/estimate` 变体（404），所以别拿预估接口去验动作。
+ *
+ * 参数表逐条照 seedance 的 `llms.txt`（MJ 专节）抄：
+ *   imagine          prompt 必填；image_urls 可选（垫图）
+ *   blend            image_urls 2–4 张，**不支持 prompt**
+ *   edits            prompt + image_urls（整图改写）
+ *   upscale / variation / high-variation / low-variation
+ *                    task_id + index（四宫格第几张），或 task_id + custom_id
+ *   reroll           task_id（整格重抽，不需要 index）
+ *   zoom             task_id（+ zoom_ratio / index 可选）
+ *   pan              task_id + direction（left/right/up/down）
+ *   remix-strong / remix-subtle
+ *                    task_id + index + prompt（改词重塑，分强弱两档）
+ *   describe         1 张图 → **文字**（同步返回），画布图像节点用不上
+ *   inpaint          提交后进 MODAL，要再调 modal 补 mask —— 画布不接二次补参
+ *   modal            同上（补 mask + prompt）
+ *   video            产出 mp4，画布视频节点这条路没接
+ */
+export interface MidjourneyActionSpec {
+  /** 端点模型 id（= SKU 名）。 */
+  id: string;
+  /** 路径尾段；空串 = `/midjourney/generations`（imagine）。 */
+  action: string;
+  /** 画布上的中文名（设置页与错误文案都用它）。 */
+  label: string;
+  /** 提示词：必填 / 可选 / 不收（收了会被无视或 400）。 */
+  prompt: 'required' | 'optional' | 'forbidden';
+  /** 参考图张数区间（0 = 不收图）。 */
+  images: readonly [number, number];
+  /** 需要上一格 MJ 任务的 `task_id`。 */
+  taskId: boolean;
+  /** 需要 `index`（四宫格里的第几张，1–4）。 */
+  index: boolean;
+  /** 需要 `direction`（pan 专用）。 */
+  direction: boolean;
+  /** 支持 `zoom_ratio`（zoom 专用）。 */
+  zoomRatio: boolean;
+  /** 一句话说清它和别的动作的区别（设置页/文档共用）。 */
+  note: string;
+  /**
+   * 画布图像节点**能不能**用它：false = 这条动作的产出不是「一张图」或者需要画布没有的二段式交互，
+   * 勾了也只会在提交前被 422 挡下（附 `unsupported` 里那句人话）。
+   */
+  canvas: boolean;
+  unsupported?: string;
+}
+
+export const MIDJOURNEY_ACTION_SPECS: readonly MidjourneyActionSpec[] = Object.freeze([
+  {
+    id: 'midjourney-imagine',
+    action: '',
+    label: 'Imagine 文生图',
+    prompt: 'required',
+    images: [0, 13],
+    taskId: false,
+    index: false,
+    direction: false,
+    zoomRatio: false,
+    note: '提示词出图；垫图（image_urls）走 iw / cref / sref 这几个权重。一个任务固定 4 张候选。',
+    canvas: true,
+  },
+  {
+    id: 'midjourney-blend',
+    action: 'blend',
+    label: 'Blend 多图融合',
+    prompt: 'forbidden',
+    images: [2, 4],
+    taskId: false,
+    index: false,
+    direction: false,
+    zoomRatio: false,
+    note: '把 2–4 张图融成一张，纯靠图，**不收提示词**；比例优先 size（自由）> dimensions（SQUARE/PORTRAIT/LANDSCAPE）。',
+    canvas: true,
+  },
+  {
+    id: 'midjourney-edits',
+    action: 'edits',
+    label: 'Edits 整图编辑',
+    prompt: 'required',
+    images: [1, 8],
+    taskId: false,
+    index: false,
+    direction: false,
+    zoomRatio: false,
+    note: '在已有图上按提示词整张改写（背景替换、风格迁移），不是局部重绘；出 4 张候选。',
+    canvas: true,
+  },
+  {
+    id: 'midjourney-upscale',
+    action: 'upscale',
+    label: 'Upscale 放大单张',
+    prompt: 'forbidden',
+    images: [0, 0],
+    taskId: true,
+    index: true,
+    direction: false,
+    zoomRatio: false,
+    note: '把四宫格里第 N 张放大成单图（相当于点 U1–U4）。index 不给就按连线图所在的那一格。',
+    canvas: true,
+  },
+  {
+    id: 'midjourney-variation',
+    action: 'variation',
+    label: 'Variation 弱变体',
+    prompt: 'forbidden',
+    images: [0, 0],
+    taskId: true,
+    index: true,
+    direction: false,
+    zoomRatio: false,
+    note: '对四宫格第 N 张生成「弱变体」（V1–V4），构图基本不动、细节重排；出 4 张候选。',
+    canvas: true,
+  },
+  {
+    id: 'midjourney-high-variation',
+    action: 'high-variation',
+    label: 'High Variation 大幅变体',
+    prompt: 'forbidden',
+    images: [0, 0],
+    taskId: true,
+    index: true,
+    direction: false,
+    zoomRatio: false,
+    note: '对已放大单图做「强变体」（Vary Strong）：主题保留、构图与风格大幅变化。',
+    canvas: true,
+  },
+  {
+    id: 'midjourney-low-variation',
+    action: 'low-variation',
+    label: 'Low Variation 微调变体',
+    prompt: 'forbidden',
+    images: [0, 0],
+    taskId: true,
+    index: true,
+    direction: false,
+    zoomRatio: false,
+    note: '对已放大单图做「弱变体」，行为与 Variation 相同、只是计费 key 不同。',
+    canvas: true,
+  },
+  {
+    id: 'midjourney-reroll',
+    action: 'reroll',
+    label: 'Reroll 重抽一格',
+    prompt: 'forbidden',
+    images: [0, 0],
+    taskId: true,
+    index: false,
+    direction: false,
+    zoomRatio: false,
+    note: '拿父任务的提示词整格重抽 4 张（等价 🔄），不需要 index。',
+    canvas: true,
+  },
+  {
+    id: 'midjourney-zoom',
+    action: 'zoom',
+    label: 'Zoom Out 扩图',
+    prompt: 'forbidden',
+    images: [0, 0],
+    taskId: true,
+    index: false,
+    direction: false,
+    zoomRatio: true,
+    note: '把画面向外扩、原图留中间（Outpaint）；可给 zoom_ratio（2 / 1.5 这类）。',
+    canvas: true,
+  },
+  {
+    id: 'midjourney-pan',
+    action: 'pan',
+    label: 'Pan 平移扩图',
+    prompt: 'forbidden',
+    images: [0, 0],
+    taskId: true,
+    index: false,
+    direction: true,
+    zoomRatio: false,
+    note: '向指定方向接图扩画（left/right/up/down），可连续 pan 拼全景；仅 v6/v6.1/v7/v8.x/niji6。',
+    canvas: true,
+  },
+  {
+    id: 'midjourney-remix-strong',
+    action: 'remix-strong',
+    label: 'Remix 强重塑',
+    prompt: 'required',
+    images: [0, 0],
+    taskId: true,
+    index: true,
+    direction: false,
+    zoomRatio: false,
+    note: 'v8 操作面板的「重塑」：在父图上按新提示词重画，强档改动大。',
+    canvas: true,
+  },
+  {
+    id: 'midjourney-remix-subtle',
+    action: 'remix-subtle',
+    label: 'Remix 弱重塑',
+    prompt: 'required',
+    images: [0, 0],
+    taskId: true,
+    index: true,
+    direction: false,
+    zoomRatio: false,
+    note: '同上的弱档：保留更多原图特征。',
+    canvas: true,
+  },
+  {
+    id: 'midjourney-describe',
+    action: 'describe',
+    label: 'Describe 图生文',
+    prompt: 'forbidden',
+    images: [1, 1],
+    taskId: false,
+    index: false,
+    direction: false,
+    zoomRatio: false,
+    note: '一张图反推提示词，同步返回文字（不进任务队列）。',
+    canvas: false,
+    unsupported: 'Describe 的产出是**文字提示词**，不是图片；画布图像节点只收图。要反推提示词请用文本节点 + 视觉模型。',
+  },
+  {
+    id: 'midjourney-inpaint',
+    action: 'inpaint',
+    label: 'Inpaint 局部重绘',
+    prompt: 'forbidden',
+    images: [0, 0],
+    taskId: true,
+    index: true,
+    direction: false,
+    zoomRatio: false,
+    note: '局部重绘第一步：提交后任务停在 MODAL，等 mask。',
+    canvas: false,
+    unsupported: 'Inpaint 是两段式（先进 MODAL，再用 Modal 补 mask + 提示词），画布不接二次补参；请在 Midjourney 网页上做局部重绘。',
+  },
+  {
+    id: 'midjourney-modal',
+    action: 'modal',
+    label: 'Modal 补参数',
+    prompt: 'optional',
+    images: [0, 0],
+    taskId: true,
+    index: false,
+    direction: false,
+    zoomRatio: false,
+    note: '给 MODAL 状态的局部重绘任务补 mask + 提示词。',
+    canvas: false,
+    unsupported: 'Modal 要给的是 mask 图（`mask_url`）与提示词、且必须接在一个 MODAL 任务后面，画布没有这条链路。',
+  },
+  {
+    id: 'midjourney-video',
+    action: 'video',
+    label: 'Video 图生视频',
+    prompt: 'forbidden',
+    images: [0, 1],
+    taskId: false,
+    index: false,
+    direction: false,
+    zoomRatio: false,
+    note: 'MJ 的图生视频（固定 FAST，约 5s），首帧给 image_urls 或复用 imagine 的 task_id。',
+    canvas: false,
+    unsupported: 'Video 的产出是 mp4，需要挂在视频节点上；Midjourney 方言目前只翻了图像这一条路。',
+  },
+]);
+
+const MIDJOURNEY_SPEC_BY_ID: ReadonlyMap<string, MidjourneyActionSpec> = new Map(
+  MIDJOURNEY_ACTION_SPECS.map((spec) => [spec.id, spec]),
+);
+
+/** 该模型 id 是不是一条 Midjourney 动作（不认识的回 null = 按老路径当 imagine 处理）。 */
+export function midjourneyActionSpec(modelId: unknown): MidjourneyActionSpec | null {
+  if (typeof modelId !== 'string') return null;
+  return MIDJOURNEY_SPEC_BY_ID.get(modelId.trim().toLowerCase()) ?? null;
+}
+
+/**
+ * 这条 MJ 模型该 POST 到哪：imagine 是 `/midjourney/generations`，
+ * 其余动作是 `/midjourney/generations/{action}`（**计费 SKU 由路径决定**）。
+ */
+export function midjourneySubmitPath(baseUrl: string, modelId: unknown): string {
+  const spec = midjourneyActionSpec(modelId);
+  const base = baseUrl.replace(/\/+$/u, '');
+  return `${base}/midjourney/generations${spec?.action ? `/${spec.action}` : ''}`;
+}
+
+/**
  * 百炼 / DashScope 系的异步图像任务网关（2026-11-11 用户给的
  * `kling/kling-v3-omni-image-generation` curl 就是这套）。
  *
@@ -1533,8 +1826,15 @@ export function publicChannel(channel: CloudChannel): Record<string, unknown> {
       // 图像侧同理：图层拆分模型要带档位表（`auto`/`1k`/`1.5k`/`2k`）与「只吃一张图」的语义，
       // 否则界面上会按普通文生图给它 1K/2K/4K 与 14 张参考图。
       if (model.kind === 'image') {
+        // Midjourney 的动作参数表（要不要任务号/序号/方向、收不收提示词）由 host 统一下发，
+        // 免得界面自己再抄一份 16 行的表、两边慢慢对不上（v1.112）。
+        const mj = channelDialect(channel) === 'midjourney' ? midjourneyActionSpec(model.id) : null;
         const profile = zhenzhen ? zzaiImageProfile(model.id) : null;
-        return profile ? { ...model, imageProfile: profile } : model;
+        return {
+          ...model,
+          ...(profile ? { imageProfile: profile } : {}),
+          ...(mj ? { mjProfile: mj } : {}),
+        };
       }
       // 音频侧：语音合成要带音色下拉与台词长度区间（不传 voice_id 的请求会跑完才 FAILURE）；
       // 音乐生成（Suno）带的是版本词表 + 「一次固定 2 首」的语义（见 ChannelMusicProfile）。
@@ -2056,6 +2356,11 @@ export function buildChannelPayload(input: {
   /** 视频节点连过来的参考音频。 */
   audios?: readonly string[];
   dialect?: ChannelDialect;
+  /**
+   * Midjourney 二次动作的「上一格」上下文：router 已经按参数 / 连线图解析好了。
+   * 分开传而不是塞进 body，是为了不把内部字段透给端点（payload 只挑该发的字段）。
+   */
+  mjTask?: { taskId?: string; index?: number };
 }): Record<string, unknown> {
   const { kind, model, body } = input;
   const images = input.images ?? [];
@@ -2098,6 +2403,10 @@ export function buildChannelPayload(input: {
      * 一个 Imagine 任务**固定出 4 张候选**（四宫格 + 4 张单图），`n` 传了也无效；
      * 画布的「生成数量」在这里表示「保留几张」，由 cloudGenerationRouter 在收尾时按 `image_urls` 截取。
      */
+    const spec = midjourneyActionSpec(model.id);
+    if (spec && spec.action) {
+      return midjourneyActionPayload({ spec, body, images, ...(input.mjTask ? { mjTask: input.mjTask } : {}) });
+    }
     const payload: Record<string, unknown> = { model: 'midjourney', prompt };
     const ratio = channelAspectRatio(body);
     if (ratio) payload.size = ratio;
@@ -2470,6 +2779,162 @@ export interface ChannelRequestPlan {
 }
 
 /**
+ * Midjourney 二次动作（upscale / variation / zoom / pan / remix …）的请求体。
+ *
+ * 与 imagine 那条路**不是加几个字段的关系**：动作不是「再画一张」，而是「对某一格的父任务做一件事」，
+ * 所以它要 `task_id`（父任务）和 `index`（四宫格里的第几张），而且**大部分动作不收提示词**
+ * （收了会被无视）。把这些差别在提交前挡住，比让端点回一句 400 好 —— 更要紧的是：
+ * 要是把动作错发到 imagine 的路径上，端点不报错、直接按 imagine 收一次钱。
+ *
+ * 参数按 `llms.txt` 的 MJ 专节逐条对齐（见 MIDJOURNEY_ACTION_SPECS 的注释）。
+ */
+export function midjourneyActionPayload(input: {
+  spec: MidjourneyActionSpec;
+  body: Record<string, unknown> | null;
+  images?: readonly string[];
+  mjTask?: { taskId?: string; index?: number };
+}): Record<string, unknown> {
+  const { spec, body } = input;
+  const images = input.images ?? [];
+  const prompt = promptOf(body).trim();
+
+  if (!spec.canvas) {
+    throw new ChannelRequestError(
+      `「${spec.label}」不能画布上用：${spec.unsupported ?? '这条动作的产出不是一张图。'}`,
+      422,
+      'CHANNEL_MJ_ACTION_UNSUPPORTED',
+      '在设置页把这条模型从通道里去掉，或换成 Imagine / Upscale / Variation 这些能出图的动作。',
+    );
+  }
+
+  // 提示词：文档写明不收的动作（upscale / zoom / pan / blend / reroll / variation …）带上只会让人困惑
+  if (spec.prompt === 'required' && !prompt) {
+    throw new ChannelRequestError(
+      `「${spec.label}」需要提示词：它是按你的描述重画，不是纯按钮操作。`,
+      422,
+      'CHANNEL_MJ_PROMPT_REQUIRED',
+      '在节点提示词里写这回想怎么改（例：换成黄昏光线、把背景改成雨夜）。',
+    );
+  }
+
+  // 参考图区间：blend 少于 2 张是 400、多于 4 张也是 400（文档明确）
+  if (spec.images[1] > 0 && (images.length < spec.images[0] || images.length > spec.images[1])) {
+    const range =
+      spec.images[0] === spec.images[1]
+        ? `${spec.images[0]} 张`
+        : `${spec.images[0]}–${spec.images[1]} 张`;
+    throw new ChannelRequestError(
+      `「${spec.label}」要 ${range}参考图，现在连了 ${images.length} 张。`,
+      422,
+      'CHANNEL_MJ_IMAGES_INVALID',
+      spec.id === 'midjourney-blend'
+        ? 'Blend 靠 2–4 张图融合出图：连两张以上图片节点（或上传图片）再生成。'
+        : '按节点上的图片数量调整连线后再试。',
+    );
+  }
+
+  const payload: Record<string, unknown> = {};
+  const speed = typeof body?.speed === 'string' ? body.speed.trim().toLowerCase() : '';
+  if (speed === 'relax' || speed === 'fast' || speed === 'turbo') payload.speed = speed;
+
+  if (spec.taskId) {
+    /**
+     * 父任务号：优先用 router 解析好的（参数里填了，或者连着一张带 MJ 任务号的图），
+     * 其次认调用方直接给的 `task_id` / `mj_task_id`。都没有就是 422 —— 绝不猜。
+     */
+    const taskId =
+      (input.mjTask?.taskId ?? '').trim() ||
+      (typeof body?.mj_task_id === 'string' ? body.mj_task_id.trim() : '') ||
+      (typeof body?.task_id === 'string' ? body.task_id.trim() : '');
+    if (!taskId) {
+      throw new ChannelRequestError(
+        `「${spec.label}」需要上一格 Midjourney 的任务号（task_…）：它是在已有图上做动作，不是凭空再画一张。`,
+        422,
+        'CHANNEL_MJ_TASK_REQUIRED',
+        '把这次要放大/变体/扩图的那张图（同一张四宫格里的任一格都行）连到这个节点的输入端；'
+          + '插件会从那批图的元数据里读出任务号。也可以用高级设置里的「MJ 任务号」手填。',
+      );
+    }
+    payload.task_id = taskId;
+    if (spec.index) {
+      /**
+       * 序号：**手填优先**（高级设置里的「四宫格序号」），没填才用连线图自己是第几张，
+       * 都没有就按第 1 张。注意 `''` 是「跟随连线图」的界面值，不能被 Number('') 当成 0。
+       */
+      const explicit = body?.mj_index ?? body?.index;
+      const source =
+        explicit !== undefined && explicit !== null && String(explicit).trim() !== ''
+          ? explicit
+          : input.mjTask?.index;
+      const raw = Number(source);
+      const index = Number.isFinite(raw) && raw > 0 ? Math.trunc(raw) : 1;
+      if (index < 1 || index > 4) {
+        throw new ChannelRequestError(
+          `「${spec.label}」的序号只能是 1–4（四宫格第几张），收到的是 ${index}。`,
+          422,
+          'CHANNEL_MJ_INDEX_INVALID',
+          '在高级设置里把「四宫格序号」改成 1–4（不填时按连线图自己是第几张）。',
+        );
+      }
+      payload.index = index;
+    }
+  }
+
+  if (spec.direction) {
+    const raw = typeof body?.direction === 'string' ? body.direction.trim().toLowerCase() : '';
+    const direction = ['left', 'right', 'up', 'down'].includes(raw) ? raw : '';
+    if (!direction) {
+      throw new ChannelRequestError(
+        '「Pan 平移扩图」要选方向：left / right / up / down。',
+        422,
+        'CHANNEL_MJ_DIRECTION_REQUIRED',
+        '在高级设置里选一个方向；连 v6.1 之前的版本或已放大过的整图时，端点会直接拒（MJ 自己的限制）。',
+      );
+    }
+    payload.direction = direction;
+  }
+
+  if (spec.zoomRatio) {
+    const ratio = Number(body?.zoom_ratio ?? body?.zoomRatio);
+    if (Number.isFinite(ratio) && ratio > 0) payload.zoom_ratio = ratio;
+  }
+
+  if (spec.prompt === 'required') payload.prompt = clampMjPrompt(prompt);
+  if (spec.id === 'midjourney-blend') {
+    // blend 不收 prompt，比例优先 size（自由比例），没有就给三档 dimensions
+    const ratio = channelAspectRatio(body);
+    if (ratio) payload.size = ratio;
+    else {
+      const three = typeof body?.dimensions === 'string' ? body.dimensions.trim().toUpperCase() : '';
+      if (['SQUARE', 'PORTRAIT', 'LANDSCAPE'].includes(three)) payload.dimensions = three;
+    }
+  } else if (spec.action === 'edits') {
+    const ratio = channelAspectRatio(body);
+    if (ratio) payload.size = ratio;
+  }
+
+  // 只有真收参考图的动作（imagine / blend / edits）才带 image_urls。
+  // Upscale / variation / zoom / pan / remix 的「连线图」只用来认父任务号（见 router），
+  // 发上去等于让端点以为这是垫图。
+  if (images.length && spec.images[1] > 0) payload.image_urls = [...images];
+  return payload;
+}
+
+/** MJ 的提示词上限按 Discord 那句 2000 字符算（超了是 400，截断反而会改掉用户的意思，先拦）。 */
+const MJ_PROMPT_MAX = 2000;
+
+function clampMjPrompt(prompt: string): string {
+  if (prompt.length <= MJ_PROMPT_MAX) return prompt;
+  throw new ChannelRequestError(
+    `Midjourney 的提示词最多 ${MJ_PROMPT_MAX} 字符，现在是 ${prompt.length} 字符。`,
+    422,
+    'CHANNEL_MJ_PROMPT_TOO_LONG',
+    '把负面词/风格串收短一些（MJ 的 --ar / --v 这类参数也算在长度里）。',
+  );
+}
+
+
+/**
  * 百炼的 API 根：`https://host` 或 `https://host/api/v1` 都兼容。
  *
  * 文档给的提交地址带 `/api/v1`（`…/api/v1/services/aigc/image-generation/generation`），
@@ -2488,11 +2953,21 @@ export function dashscopeImagePath(baseUrl: string): string {
   return `${prefix}/services/aigc/image-generation/generation`;
 }
 
-/** 该通道该媒体类型该打哪个路径：用户显式填的 > 方言自带的 > OpenAI 默认。 */
-export function channelPath(channel: CloudChannel, kind: CloudKind): string {
+/**
+ * 该通道该媒体类型该打哪个路径：用户显式填的 > 方言自带的 > OpenAI 默认。
+ *
+ * `modelId` 只对 Midjourney 有意义：它的 16 个动作各是一个路径（`/midjourney/generations/{action}`），
+ * 计费 SKU 完全由路径决定 —— 把 `midjourney-upscale` 发到 imagine 的路径上，
+ * 端点不会报错，只会**当成一次 imagine 收钱**。用户显式填的 paths 仍然压过它。
+ */
+export function channelPath(channel: CloudChannel, kind: CloudKind, modelId?: string): string {
   const override = channel.paths?.[kind];
   if (override && override.startsWith('/')) return override;
   const dialect = channelDialect(channel);
+  if (dialect === 'midjourney' && kind === 'image') {
+    const spec = midjourneyActionSpec(modelId);
+    return `/midjourney/generations${spec?.action ? `/${spec.action}` : ''}`;
+  }
   // 百炼的图像路径依赖 baseUrl 是否已经带 /api/v1，必须按实例算（见 dashscopeImagePath）；
   // 文本走兼容模式，路径固定。
   if (dialect === 'dashscope' && kind === 'image') return dashscopeImagePath(channel.baseUrl);
@@ -2509,9 +2984,11 @@ export function buildChannelRequest(input: {
   images?: readonly string[];
   videos?: readonly string[];
   audios?: readonly string[];
+  /** Midjourney 二次动作解析好的父任务上下文（见 buildChannelPayload）。 */
+  mjTask?: { taskId?: string; index?: number };
 }): ChannelRequestPlan {
-  const url = `${input.channel.baseUrl}${channelPath(input.channel, input.kind)}`;
   const dialect = channelDialect(input.channel);
+  const url = `${input.channel.baseUrl.replace(/\/+$/u, '')}${channelPath(input.channel, input.kind, input.model.id)}`;
   return {
     url,
     payload: buildChannelPayload({ ...input, dialect }),

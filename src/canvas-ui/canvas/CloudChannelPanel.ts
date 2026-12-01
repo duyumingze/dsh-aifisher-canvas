@@ -263,6 +263,55 @@ const ZHENZHEN_PRESET = Object.freeze({
   ]),
 });
 
+/**
+ * 「ZZAI Midjourney」一键预设（2026-12-01，用户原话「帮我接入这个网站的 midjourney 模型」
+ * + 定价页 https://www.zzai.app/pricing?kind=image&vendor=Midjourney）。
+ *
+ * ZZAI（真真AI）的 API 域名是 `api.seedance.nz`（与站点的 `www.zzai.app` 同一套服务，
+ * 两个域名的 `/v1/midjourney/*` 都能用、同一把密钥），而 MJ 那一套协议与 FisherAI **完全一致**
+ * （两家同一套上游）：`POST /v1/midjourney/generations[/{action}]` → `GET /v1/midjourney/tasks/{id}`，
+ * 任务号在 `data[0].task_id`，结果给 `image_urls`（4 张）+ `grid_image_url`。
+ *
+ * 所以这里是「同一条通道、16 个动作各一条模型」：计费 SKU 由**路径**决定，
+ * host 按模型 id 选路径（见 cloudChannels.midjourneyActionSpec）。
+ * 只预置**能出图的 12 个** —— Describe 出文字、Inpaint/Modal 要二段式补 mask、Video 出 mp4，
+ * 这三类在画布图像节点上钩不出结果，勾了只会白扣一次提交。
+ */
+const ZZAI_MIDJOURNEY_PRESET = Object.freeze({
+  label: 'ZZAI Midjourney',
+  baseUrl: 'https://api.seedance.nz/v1',
+  models: Object.freeze([
+    { id: 'midjourney-imagine', kind: 'image' as ChannelKind, label: 'MJ · Imagine 文生图' },
+    { id: 'midjourney-blend', kind: 'image' as ChannelKind, label: 'MJ · Blend 多图融合' },
+    { id: 'midjourney-edits', kind: 'image' as ChannelKind, label: 'MJ · Edits 整图编辑' },
+    { id: 'midjourney-upscale', kind: 'image' as ChannelKind, label: 'MJ · Upscale 放大单张' },
+    { id: 'midjourney-variation', kind: 'image' as ChannelKind, label: 'MJ · Variation 弱变体' },
+    {
+      id: 'midjourney-high-variation',
+      kind: 'image' as ChannelKind,
+      label: 'MJ · High Variation 大幅变体',
+    },
+    {
+      id: 'midjourney-low-variation',
+      kind: 'image' as ChannelKind,
+      label: 'MJ · Low Variation 微调变体',
+    },
+    { id: 'midjourney-reroll', kind: 'image' as ChannelKind, label: 'MJ · Reroll 重抽一格' },
+    { id: 'midjourney-zoom', kind: 'image' as ChannelKind, label: 'MJ · Zoom Out 扩图' },
+    { id: 'midjourney-pan', kind: 'image' as ChannelKind, label: 'MJ · Pan 平移扩图' },
+    {
+      id: 'midjourney-remix-strong',
+      kind: 'image' as ChannelKind,
+      label: 'MJ · Remix 强重塑',
+    },
+    {
+      id: 'midjourney-remix-subtle',
+      kind: 'image' as ChannelKind,
+      label: 'MJ · Remix 弱重塑',
+    },
+  ]),
+});
+
 interface ChannelModelDto {
   id: string;
   kind: ChannelKind;
@@ -589,6 +638,33 @@ function zhenzhenDraft(index: number): ChannelDraft {
   return draft;
 }
 
+/** 「+ ZZAI Midjourney」预设草稿：16 个动作里能出图的 12 个整批带进来。 */
+function zzaiMidjourneyDraft(index: number): ChannelDraft {
+  const draft = emptyDraft(index);
+  draft.key = `zjm${index}`;
+  draft.label = ZZAI_MIDJOURNEY_PRESET.label;
+  draft.baseUrl = ZZAI_MIDJOURNEY_PRESET.baseUrl;
+  // 必须显式写 midjourney：与 ZZAI 那条 zhenzhen 通道同域名、同密钥，
+  // 按域名猜只会判成 zhenzhen（然后把 /image/generations 那套发到 MJ 路径上）。
+  draft.dialect = 'midjourney';
+  draft.models = new Map(
+    ZZAI_MIDJOURNEY_PRESET.models.map((model) => [
+      model.id,
+      { kind: model.kind, label: model.label ?? '' },
+    ]),
+  );
+  draft.probed = ZZAI_MIDJOURNEY_PRESET.models.map((model) => model.id);
+  draft.probedNote =
+    '预设的是 ZZAI 定价页 /pricing?kind=image&vendor=Midjourney 上的 MJ 动作（能出图的 12 个）：'
+    + 'Imagine（文生图/垫图）、Blend（2–4 图融合）、Edits（整图改写）、'
+    + 'Upscale / Variation / High-Variation / Low-Variation / Reroll / Zoom / Pan / Remix×2。'
+    + '一个任务固定出 4 张候选，「生成数量」只决定留几张；计费按任务、按路径 SKU 走（relax/fast/turbo 不同价）。'
+    + '二次动作（Upscale / 变体 / 扩图 / 重塑）要先有一格 imagine 的结果：'
+    + '把那张图连到动作节点上，插件会从它的元数据里读出父任务号与序号；也可以在高级设置里手填「MJ 任务号」。'
+    + 'Describe（出文字）、Inpaint/Modal（要二段式补 mask）、Video（出 mp4）没预置，画布图像节点接不住。';
+  return draft;
+}
+
 // ------------------------------------------------------------------ 面板
 
 export function mountCloudChannelPanel(host: HTMLElement): () => void {
@@ -753,6 +829,18 @@ export function mountCloudChannelPanel(host: HTMLElement): () => void {
       );
     });
     actions.append(zhenzhenPreset);
+    const zzaiMjPreset = button('+ ZZAI Midjourney');
+    zzaiMjPreset.setAttribute('data-fisherai-channel-preset', 'zzai-midjourney');
+    zzaiMjPreset.addEventListener('click', () => {
+      drafts = [...drafts, zzaiMidjourneyDraft(newCount++)];
+      render();
+      setStatus(
+        '已按 ZZAI Midjourney 预设填好地址（api.seedance.nz/v1，方言显式设为 Midjourney）'
+          + '与 12 条能出图的 MJ 动作（Imagine / Blend / Edits / Upscale / Variation×2 / '
+          + 'Reroll / Zoom / Pan / Remix×2）—— 填上同一把 ZZAI 令牌、点「保存通道」即可在画布上用。',
+      );
+    });
+    actions.append(zzaiMjPreset);
     const reload = button('重新读取');
     reload.addEventListener('click', () => {
       void (async () => {

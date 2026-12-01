@@ -47,6 +47,12 @@ export interface ChannelModelLike {
    */
   videoProfile?: ChannelVideoProfileLike;
   /**
+   * Midjourney 的动作参数表（host 随 `/cloud-channels` 下发，见 cloudChannels.midjourneyActionSpec）：
+   * 这条模型是 Imagine 还是 upscale / variation / zoom / pan / remix，要不要任务号/序号/方向，
+   * 收不收提示词 —— 都由它决定界面出哪些控件，避免界面自己再抄一份 16 行的表。
+   */
+  mjProfile?: ChannelMjProfileLike;
+  /**
    * 图像参数表（目前只有 ZZAI 的 Seedream 图层拆分系列带）：
    * `layerDecomposition` = 这个模型只做图层拆分（只吃一张图、档位是 auto/1k/1.5k/2k、
    * 一次产出底图 + N 个图层并按时输出张数计费）。
@@ -86,6 +92,30 @@ export interface ChannelAudioProfileLike {
   defaultVoice?: string;
   fixedCount?: boolean;
   outputNote?: string;
+}
+
+/** 与 host 的 `MidjourneyActionSpec` 同形（只取界面用得到的那几个字段）。 */
+export interface ChannelMjProfileLike {
+  /** 端点模型 id（= SKU 名，如 `midjourney-upscale`）。 */
+  id?: string;
+  /** 路径尾段；空串 = imagine。 */
+  action?: string;
+  label?: string;
+  /** 提示词：必填 / 可选 / 不收。 */
+  prompt?: 'required' | 'optional' | 'forbidden';
+  /** 参考图张数区间。 */
+  images?: [number, number];
+  /** 需要上一格 MJ 任务的 task_id。 */
+  taskId?: boolean;
+  /** 需要四宫格序号（1–4）。 */
+  index?: boolean;
+  /** 需要方向（pan 专用）。 */
+  direction?: boolean;
+  /** 支持缩放倍数（zoom 专用）。 */
+  zoomRatio?: boolean;
+  note?: string;
+  canvas?: boolean;
+  unsupported?: string;
 }
 
 /** 与 host 的 `ChannelImageProfile` 同形（只取界面用得到的那几个字段）。 */
@@ -143,11 +173,105 @@ function baseEntry(name: string, channelLabel: string) {
   } as Record<string, unknown>;
 }
 
+/**
+ * Midjourney 节点上的高级参数（v1.112，随模型的动作语义变）。
+ *
+ * 只有 Imagine / Edits 需要「模型版本」（`--v`）；二次动作的版本跟着父任务走。
+ * 任务号（`mj_task_id`）是**兜底**：优先用连线图 sidecar 里的 `mjTaskId`（host 读），
+ * 这里填了就以它为准。序号（`mj_index`）不填时同样按连线图自己是第几张。
+ */
+function buildMidjourneyParams(mj?: ChannelMjProfileLike) {
+  const params: Record<string, unknown>[] = [
+    {
+      key: 'generateCount',
+      label: '保留结果数',
+      type: 'slider',
+      default: 1,
+      // 一个任务固定 4 张候选，选 4 = 全留下（upscale 这类只回 1 张，多选也无害）
+      min: 1,
+      max: 4,
+    },
+  ];
+  const versioned = !mj || mj.action === '' || mj.action === 'edits';
+  if (versioned) {
+    params.push({
+      key: 'version',
+      label: '模型版本',
+      type: 'select',
+      default: '8.1',
+      options: [
+        { label: 'V8.2', value: '8.2' },
+        { label: 'V8.1', value: '8.1' },
+        { label: 'V7', value: '7' },
+        { label: 'V6.1', value: '6.1' },
+        { label: 'V5.2', value: '5.2' },
+        { label: 'V5.1', value: '5.1' },
+      ],
+    });
+  }
+  params.push({
+    key: 'speed',
+    label: '生成速度',
+    type: 'select',
+    default: 'fast',
+    options: [
+      { label: 'Relax（最便宜，排队久）', value: 'relax' },
+      { label: 'Fast', value: 'fast' },
+      { label: 'Turbo（最快，约 2 倍价）', value: 'turbo' },
+    ],
+  });
+  if (mj?.taskId) {
+    params.push({ key: 'mj_task_id', label: 'MJ 任务号（兜底）', type: 'text' });
+    if (mj.index) {
+      params.push({
+        key: 'mj_index',
+        label: '四宫格序号',
+        type: 'select',
+        default: '',
+        options: [
+          { label: '跟随连线图', value: '' },
+          { label: '第 1 张（U1/V1）', value: '1' },
+          { label: '第 2 张（U2/V2）', value: '2' },
+          { label: '第 3 张（U3/V3）', value: '3' },
+          { label: '第 4 张（U4/V4）', value: '4' },
+        ],
+      });
+    }
+  }
+  if (mj?.direction) {
+    params.push({
+      key: 'direction',
+      label: '平移方向',
+      type: 'select',
+      default: 'right',
+      options: [
+        { label: '向右', value: 'right' },
+        { label: '向左', value: 'left' },
+        { label: '向上', value: 'up' },
+        { label: '向下', value: 'down' },
+      ],
+    });
+  }
+  if (mj?.zoomRatio) {
+    params.push({
+      key: 'zoom_ratio',
+      label: '缩放倍数',
+      type: 'number',
+      default: 2,
+      min: 1,
+      max: 4,
+      step: 0.5,
+    });
+  }
+  return params;
+}
+
 function imageEntry(
   name: string,
   channelLabel: string,
   dialect?: string,
   profile?: ChannelImageProfileLike,
+  mj?: ChannelMjProfileLike,
 ) {
   /**
    * 百炼（DashScope）这套图像模型（可灵 v3 系）只收三种宽高比、三档分辨率；
@@ -163,7 +287,27 @@ function imageEntry(
    *   - 版本（--v）与速度（relax/fast/turbo）是它自己的参数，垫图则是 `image_urls`。
    * 参考图和 FisherAI 一样要公网直链，host 会自动上传并缓存 12h。
    */
+  /**
+   * Midjourney 的动作语义（v1.112，16 个 SKU 里的 12 个能出图）。
+   *
+   * 三件事必须在节点上表达清楚，否则用户会以为「upscale 就是再画一张大的」：
+   *   - 「生成数量」= **保留几张候选**（一个任务固定出 4 张，`n` 无效）；
+   *   - 二次动作（upscale / variation / zoom / pan / remix）**不是文生图**：
+   *     它要上一格的 `task_id` + 四宫格序号，提示词大多不收；
+   *   - 任务号优先从**连线图自己的 sidecar** 里读（出图时就存了），所以
+   *     「把 imagine 的图连给 upscale」= 自动认出父任务；手填只是兜底。
+   */
+  const mjAction = mj && typeof mj.action === 'string' ? mj.action : '';
+  const mjNeedsTask = mj?.taskId === true;
   const midjourney = dialect === 'midjourney';
+  // 不收提示词的动作（upscale / zoom / pan / blend / reroll / variation…）要放行空提示词，
+  // 否则 composer 的「没提示词不许生成」会把这个节点直接锁死。
+  const mjNoPrompt = mj?.prompt === 'forbidden';
+  /** 二次动作的参考图上限：带任务号的动作最多连 1 张（它只是用来认父任务），blend 要 2–4 张。 */
+  const mjImageCap = mjNeedsTask ? 1 : Math.max(1, mj?.images?.[1] ?? 14);
+  const midjourneyInputs = mjNeedsTask
+    ? { text: 16, image: 1 }
+    : { text: 16, image: mjImageCap };
   /**
    * 图层拆分（ZZAI 的 Seedream 系列，2026-11-21 接）：这个模型**只做一件事** ——
    * 拿一张图拆成「底图 + 最多 16 个透明图层」。
@@ -204,17 +348,23 @@ function imageEntry(
       : {}),
     ...(midjourney
       ? {
-          description:
-            `自配通道「${channelLabel}」提供的 Midjourney Imagine：一个任务固定出 4 张候选，`
-            + '「生成数量」只决定画布保留几张（计费按任务，与张数无关）。'
-            + '参考图走垫图（公网直链，插件自动上传并缓存 12h）。',
+          description: mj?.canvas === false
+            ? `自配通道「${channelLabel}」里的 Midjourney「${mj.label ?? name}」：画布暂不支持 —— `
+              + (mj.unsupported ?? '这条动作的产出不是一张图。')
+            : mj && mj.action
+              ? `自配通道「${channelLabel}」提供的 Midjourney「${mj.label ?? name}」：${mj.note ?? ''}` +
+                '（二次动作按一次上游任务计费；父任务号来自连线图的元数据，也可在高级设置里手填）'
+              : `自配通道「${channelLabel}」提供的 Midjourney Imagine：一个任务固定出 4 张候选，`
+                + '「生成数量」只决定画布保留几张（计费按任务，与张数无关）。'
+                + '参考图走垫图（公网直链，插件自动上传并缓存 12h）。',
         }
       : {}),
     // 有档位价的模型给画布一个「每张多少钱」的估算（2K/4K 是 estimate 实测值，最终按用量结算）
     ...(fixedCount && !layer ? { cost: { '1K': 0.044, '2K': 0.236, '4K': 0.315 } } : {}),
-    maxInputs: layer ? 11 : referenceCap,
-    // composer 的「没提示词不让生成」那道门按这个放行（vendor 补丁 3.13）
-    ...(layer ? { promptOptional: true } : {}),
+    maxInputs: layer ? 11 : midjourney ? Math.max(1, midjourneyInputs.image) : referenceCap,
+    // composer 的「没提示词不让生成」那道门按这个放行（vendor 补丁 3.13）：
+    // 图层拆分与 MJ 的无提示词动作（upscale / zoom / pan / blend / reroll …）都要放行。
+    ...(layer || (midjourney && mjNoPrompt) ? { promptOptional: true } : {}),
     supportedReferenceTypes: ['text', 'image'],
     supportedImageFormats: SUPPORTED_IMAGE_FORMATS,
     maxImageSizeMb: 20,
@@ -228,7 +378,11 @@ function imageEntry(
     // Midjourney 收 MJ 自己的宽高比词表（与 vendor 内置的 Midjourney 条目同口径）。
     // 图层拆分的画幅由输入图决定（端点不收 ratio），所以只给一个不参与请求的默认值。
     aspectRatios: midjourney
-      ? ['1:1', '2:3', '3:2', '3:4', '4:3', '9:16', '16:9']
+      ? mj && !['', 'blend', 'edits'].includes(mjAction)
+        // 二次动作（upscale / variation / zoom / pan / remix…）不出新构图：比例跟着父任务，
+        // 节点上给一个不参与请求的值，别让人以为选了 16:9 就能改比例。
+        ? ['1:1']
+        : ['1:1', '2:3', '3:2', '3:4', '4:3', '9:16', '16:9']
       : dashscope
         ? ['16:9', '9:16', '1:1']
         : layer
@@ -243,53 +397,29 @@ function imageEntry(
           { label: '文生图', value: 'text-to-image', allowedInputs: { text: 10 } },
           { label: '图生图', value: 'image-to-image', allowedInputs: lazyInputs },
         ]
-      : [
-          { label: '文生图', value: 'text-to-image', allowedInputs: { text: 16 } },
-          {
-            label: '图生图',
-            value: 'image-to-image',
-            allowedInputs: { text: 16, image: referenceCap },
-          },
-        ],
+      : midjourney && mjNeedsTask
+        ? [
+            // 二次动作：连一张图 = 告诉插件「对这一格做什么」（任务号与序号从这张图的元数据里读），
+            // 不连也行 —— 那就在高级设置里手填任务号。
+            {
+              label: '沿用连线图（MJ 任务号）',
+              value: 'image-to-image',
+              allowedInputs: midjourneyInputs,
+            },
+            { label: '手填任务号', value: 'text-to-image', allowedInputs: { text: 16 } },
+          ]
+        : [
+            { label: '文生图', value: 'text-to-image', allowedInputs: { text: 16 } },
+            {
+              label: '图生图',
+              value: 'image-to-image',
+              allowedInputs: midjourney ? midjourneyInputs : { text: 16, image: referenceCap },
+            },
+          ],
     advancedParams: layer
       ? []
       : midjourney
-        ? [
-            {
-              key: 'generateCount',
-              label: '保留结果数',
-              type: 'slider',
-              default: 1,
-              // 一个任务固定 4 张候选，选 4 = 全留下
-              min: 1,
-              max: 4,
-            },
-            {
-              key: 'version',
-              label: '模型版本',
-              type: 'select',
-              default: '8.1',
-              options: [
-                { label: 'V8.2', value: '8.2' },
-                { label: 'V8.1', value: '8.1' },
-                { label: 'V7', value: '7' },
-                { label: 'V6.1', value: '6.1' },
-                { label: 'V5.2', value: '5.2' },
-                { label: 'V5.1', value: '5.1' },
-              ],
-            },
-            {
-              key: 'speed',
-              label: '生成速度',
-              type: 'select',
-              default: 'fast',
-              options: [
-                { label: 'Relax（最便宜，排队久）', value: 'relax' },
-                { label: 'Fast', value: 'fast' },
-                { label: 'Turbo（最快，约 2 倍价）', value: 'turbo' },
-              ],
-            },
-          ]
+        ? buildMidjourneyParams(mj)
         : fixedCount
           ? [
               ...(profile?.qualities?.length
@@ -654,7 +784,13 @@ export function buildChannelModelEntries(
               model.videoProfile,
             )
           : kind === 'image'
-            ? (builder as typeof imageEntry)(name, channel.label, dialect, model.imageProfile)
+            ? (builder as typeof imageEntry)(
+                name,
+                channel.label,
+                dialect,
+                model.imageProfile,
+                model.mjProfile,
+              )
             : kind === 'audio'
               ? (builder as typeof audioEntry)(name, channel.label, model.audioProfile, model.musicProfile)
               : builder(name, channel.label);

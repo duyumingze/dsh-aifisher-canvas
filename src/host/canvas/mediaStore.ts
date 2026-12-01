@@ -84,6 +84,15 @@ export interface MediaRecord {
   height?: number;
   aspectRatio?: string;
   resolution?: string;
+  /**
+   * Midjourney 结果（v1.112）：产出这一格的上游任务号 + 它在四宫格里的位置（1–4）。
+   * 二次动作（upscale / variation / zoom / pan / remix）就靠这两个字段认出「父任务是哪一次」，
+   * 所以它们必须跟着**每一张图**一起存，而不是只记在批次上。
+   */
+  mjTaskId?: string;
+  mjIndex?: number;
+  /** 出这张图的那条 MJ 动作（`imagine` / `variation` / …），排查时一眼看出它是哪一步来的。 */
+  mjAction?: string;
   /** 上游 workflow 运行额外带的字段（runId 等），保留给前端展示 */
   [extra: string]: unknown;
 }
@@ -585,6 +594,20 @@ export function createMediaStore(options: MediaStoreOptions = {}) {
     return latest;
   }
 
+  /**
+   * 素材 URL → 它的 sidecar 记录（拿不到回 null）。
+   *
+   * 用途（v1.112）：云端通道的二次动作要反查「这张图是哪一次上游任务出的」——
+   * 保存结果时把 `mjTaskId` / `mjIndex` 写进 sidecar，这里按 URL 读回来，
+   * 于是「把 imagine 的图连给 upscale 节点」就能自动带上父任务号，用户不用手抄。
+   * 只读 sidecar、不碰文件内容：URL 不认识 / 文件已不在都回 null。
+   */
+  function recordForUrl(rawUrl: string): MediaRecord | null {
+    const ref = parseMediaUrlRef(rawUrl, [`${urlBase}/`]);
+    if (!ref) return null;
+    return readRecordSync(typeDir(ref.projectId, ref.type), ref.filename);
+  }
+
   /** 数据类型 → 目录/URL 的映射（诊断接口用）。 */
   function stats(): Record<string, unknown> {
     return { rootDir, urlBase, exists: existsSync(rootDir) };
@@ -610,6 +633,7 @@ export function createMediaStore(options: MediaStoreOptions = {}) {
     parseUrl: (rawUrl: string): MediaUrlRef | null => parseMediaUrlRef(rawUrl, [`${urlBase}/`]),
     localPathForUrl,
     readBytesForUrl,
+    recordForUrl,
     list,
     trash,
     trashProject,

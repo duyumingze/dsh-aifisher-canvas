@@ -6,10 +6,10 @@
 一块专业级 AI 创作无限画布 —— 你说一句话，DSH 原生 Agent 在画布上替你搭好整条流水线；<br>
 而按下「生成」的那一下（费用授权），永远由你自己按。</p>
 
-**Version**: v1.111.0 | **Node**: ≥22.19 | **React**: 19 | **TypeScript**: 5.8 | **License**: AIFISHER Noncommercial
+**Version**: v1.112.0 | **Node**: ≥22.19 | **React**: 19 | **TypeScript**: 5.8 | **License**: AIFISHER Noncommercial
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v1.111.0-5eead4?style=flat-square" alt="version">
+  <img src="https://img.shields.io/badge/version-v1.112.0-5eead4?style=flat-square" alt="version">
   <img src="https://img.shields.io/badge/Node-%E2%89%A522.19-3c873a?style=flat-square" alt="node">
   <img src="https://img.shields.io/badge/React-19-61dafb?style=flat-square" alt="react">
   <img src="https://img.shields.io/badge/TypeScript-5.8-3178c6?style=flat-square" alt="typescript">
@@ -124,7 +124,7 @@
 | FisherAI | 异步任务轮询，自动上传参考图公网直链 |
 | FisherAI 声音克隆 | 预置 `minimax-voice-clone`（v1.110）：跑在**音频节点**上 —— 连一段参考音频 + 台词，一次任务完成「克隆音色 + 合成」；参考音频自动上传公网直链，克隆精度 / 参考音降噪 / 音量标准化 / 合成模型在高级设置里，音色 ID 没填时 host 兜底生成 |
 | 阿里云百炼（DashScope） | 一键预设，可灵 v3 / v3-omni 图像；`X-DashScope-Async` 异步任务 + `output.task_id` 轮询 |
-| Midjourney | 一键预设（`/v1/midjourney/*`）：`midjourney-imagine` 文生图 / 垫图，一个任务 4 张候选，版本与 relax/fast/turbo 速度可选 |
+| Midjourney | 一键预设（`/v1/midjourney/*`）：16 个动作里**能出图的 12 个**（v1.112）—— Imagine 文生图/垫图、Blend 2–4 图融合、Edits 整图改写、Upscale / Variation / High·Low Variation / Reroll / Zoom / Pan / Remix 强弱两档；计费 SKU 由**路径**决定（`/midjourney/generations[/{action}]`），一个任务固定 4 张候选；二次动作**不用手抄任务号** —— 把四宫格里任意一张连到动作节点即可（结果 sidecar 里存了 `mjTaskId`/`mjIndex`），也可在高级设置手填。Describe（出文字）、Inpaint/Modal（二段式补 mask）、Video（出 mp4）画布接不住，勾了会在提交前 422。详见 [docs/cloud-channels-midjourney.md](docs/cloud-channels-midjourney.md) |
 | ZZAI 真真AI | 一键预设（`api.seedance.nz`）：MiniMax H3 ComfyUI 系列 —— 通用 / WF漫剧 15 步 / JY特调 12 步 / 武戏 / 文戏 / 角色替换；异步任务轮询，档位·宽高比·时长按每个工作流真收的范围出下拉 |
 | ZZAI 图层拆分 | 两条一键预设：`dola-seedream-5.0-flash-layer-decomposition`（拆得更细）与 `dola-seedream-5.0-pro-layer-decomposition`（v1.104，更粗更语义化；及 5.5 同族）：一张图拆成 **1 张底图 + 最多 16 个透明 PNG 图层**，提示词可留空（自动识别主要元素），档位 `自动/1K/1.5K/2K`，按实际输出张数计费。结果落成**一个图层文档节点**（`N 层` 徽标，不堆卡片）：点「转成 PSD」合成扁平预览、点「下载 PSD」导出真 `.psd`（一层一个图层、位置/顺序/透明度原样，可直接进 Photoshop）；接调色节点时输入口**一层一个**，合成器自动铺「放置 → Alpha 上叠」链按原位叠加 |
 | ZZAI GPT Image 2.6 | 一键预置（v1.105）：`zhenzhen-image-g-v2.6-lowprice` 文生图 / 参考图编辑（最多 16 张参考图）；档位 `1K/2K/4K` + 画质（`auto`…`max`）+ 输出格式（`png/jpeg/webp`）；1K 固定 ¥0.044/张、2K/4K 按用量结算；端点 `n` 固定 1（节点上没有「生成数量」），`size/quality/output_format` 走请求体顶层 |

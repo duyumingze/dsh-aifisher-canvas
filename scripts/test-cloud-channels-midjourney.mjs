@@ -65,6 +65,8 @@ const received = [];
 let submitCount = 0;
 let uploadCount = 0;
 const pollCounts = new Map();
+/** 二次动作（v1.112）的提交记录：`{action, body}`，用来钉死「按模型选路径」这件事。 */
+const actionSubmits = [];
 
 const upstream = createServer((req, res) => {
   const chunks = [];
@@ -96,6 +98,13 @@ const upstream = createServer((req, res) => {
     if (req.method === 'POST' && req.url === '/v1/files/upload') {
       uploadCount += 1;
       return json(200, { code: 'success', data: { url: `${base}/uploaded-${uploadCount}.png` } });
+    }
+
+    // 二次动作（v1.112）：`POST /v1/midjourney/generations/{action}`
+    if (req.method === 'POST' && req.url.startsWith(`${SUBMIT_PATH}/`)) {
+      const action = req.url.slice(SUBMIT_PATH.length + 1);
+      actionSubmits.push({ action, body, headers: req.headers });
+      return json(200, { code: 200, data: [{ status: 'submitted', task_id: OK_TASK }] });
     }
 
     if (req.method === 'POST' && req.url === SUBMIT_PATH) {
@@ -426,6 +435,122 @@ console.log('\n=== 失败形状：FAILURE / MODAL / 非图像节点 ===');
   check('Midjourney 方言接视频节点 → 422（说清只翻了图像）',
     videoGen.status === 422 && videoGenBody.code === 'CHANNEL_KIND_UNSUPPORTED',
     `${videoGen.status} ${videoGen.body.slice(0, 160)}`);
+  await saveChannel();
+}
+
+// ---------------------------------------------------------------------------
+console.log('\n=== 二次动作（v1.112）：按模型选路径 / 任务号从连线图来 ===');
+{
+  await saveChannel({
+    models: [
+      { id: 'midjourney-imagine', kind: 'image' },
+      { id: 'midjourney-upscale', kind: 'image' },
+      { id: 'midjourney-blend', kind: 'image' },
+      { id: 'midjourney-describe', kind: 'image' },
+    ],
+  });
+
+  // ① imagine 出来的那张图，sidecar 里要带父任务号与四宫格序号
+  const seeded = await generate({
+    projectId: 'proj-mj-action',
+    prompt: '父任务：一只猫',
+    imageModel: `${CHANNEL_LABEL} · midjourney-imagine`,
+    generateCount: 4,
+  });
+  const seededBody = JSON.parse(seeded.body);
+  const parentUrl = seededBody.resultUrl;
+  const sidecarPath = `${diskPathOf(parentUrl)}.json`;
+  const sidecar = existsSync(sidecarPath) ? JSON.parse(readFileSync(sidecarPath, 'utf8')) : {};
+  check('imagine 结果 sidecar 记下父任务号（mjTaskId）', sidecar.mjTaskId === OK_TASK,
+    JSON.stringify({ mjTaskId: sidecar.mjTaskId, mjIndex: sidecar.mjIndex }));
+  check('imagine 结果 sidecar 记下四宫格序号（1-based）', sidecar.mjIndex === 1, String(sidecar.mjIndex));
+
+  // ② 把这张图连到 upscale 节点：任务号与序号自动取，且**不上传参考图**
+  const uploadsBefore = uploadCount;
+  const upscaled = await generate({
+    projectId: 'proj-mj-action',
+    prompt: '',
+    imageModel: `${CHANNEL_LABEL} · midjourney-upscale`,
+    imageBase64: [parentUrl],
+  });
+  const upscaleSubmit = actionSubmits[actionSubmits.length - 1] ?? {};
+  check('upscale → 200', upscaled.status === 200, `status=${upscaled.status} ${upscaled.body.slice(0, 200)}`);
+  check('二次动作的提交路径 = /v1/midjourney/generations/upscale',
+    upscaleSubmit.action === 'upscale', String(upscaleSubmit.action));
+  check('任务号来自连线图的元数据', upscaleSubmit.body?.task_id === OK_TASK,
+    String(upscaleSubmit.body?.task_id));
+  check('序号跟着连线图（第 1 张）', upscaleSubmit.body?.index === 1, String(upscaleSubmit.body?.index));
+  check('二次动作不传提示词、不传 image_urls',
+    upscaleSubmit.body?.prompt === undefined && upscaleSubmit.body?.image_urls === undefined,
+    JSON.stringify(upscaleSubmit.body));
+  check('二次动作不把连线图上传成公网直链（那张图只用来认任务号）',
+    uploadCount === uploadsBefore, `${uploadsBefore} → ${uploadCount}`);
+
+  // ③ 既没连线图、也没手填任务号 → 提交前就 422，绝不猜一个任务号去花钱
+  const before = actionSubmits.length;
+  const orphan = await generate({
+    projectId: 'proj-mj-action',
+    prompt: '',
+    imageModel: `${CHANNEL_LABEL} · midjourney-upscale`,
+  });
+  const orphanBody = JSON.parse(orphan.body);
+  check('没有父任务号 → 422 CHANNEL_MJ_TASK_REQUIRED',
+    orphan.status === 422 && orphanBody.code === 'CHANNEL_MJ_TASK_REQUIRED',
+    `${orphan.status} ${orphan.body.slice(0, 160)}`);
+  check('提示里说清「把那张图连过来」', /连/.test(String(orphanBody.hint)),
+    String(orphanBody.hint).slice(0, 120));
+  check('被挡住时一次都没提交出去', actionSubmits.length === before, `${before} → ${actionSubmits.length}`);
+
+  // ④ 手填任务号也能用（节点上没连图时）
+  const manual = await generate({
+    projectId: 'proj-mj-action',
+    prompt: '',
+    imageModel: `${CHANNEL_LABEL} · midjourney-upscale`,
+    mj_task_id: 'task-manual-001',
+    mj_index: '3',
+  });
+  const manualSubmit = actionSubmits[actionSubmits.length - 1] ?? {};
+  check('手填的任务号优先', manual.status === 200 && manualSubmit.body?.task_id === 'task-manual-001',
+    `${manual.status} ${manualSubmit.body?.task_id}`);
+  check('手填的序号生效（3）', manualSubmit.body?.index === 3, String(manualSubmit.body?.index));
+
+  // ⑤ blend 要 2–4 张图，只连一张是 400（在提交前挡掉）
+  const blend = await generate({
+    projectId: 'proj-mj-action',
+    prompt: '',
+    imageModel: `${CHANNEL_LABEL} · midjourney-blend`,
+    imageBase64: [parentUrl],
+  });
+  const blendBody = JSON.parse(blend.body);
+  check('blend 只连 1 张 → 422 CHANNEL_MJ_IMAGES_INVALID',
+    blend.status === 422 && blendBody.code === 'CHANNEL_MJ_IMAGES_INVALID',
+    `${blend.status} ${blend.body.slice(0, 160)}`);
+
+  // ⑥ Describe 出的是文字，画布图像节点接不住 → 提交前说清楚
+  const describe = await generate({
+    projectId: 'proj-mj-action',
+    prompt: '',
+    imageModel: `${CHANNEL_LABEL} · midjourney-describe`,
+    imageBase64: [parentUrl],
+  });
+  const describeBody = JSON.parse(describe.body);
+  check('Describe 在图像节点上 → 422 CHANNEL_MJ_ACTION_UNSUPPORTED',
+    describe.status === 422 && describeBody.code === 'CHANNEL_MJ_ACTION_UNSUPPORTED',
+    `${describe.status} ${describe.body.slice(0, 160)}`);
+
+  // ⑦ /cloud-channels 要把动作参数表下发给界面（界面靠它出「任务号 / 序号 / 方向」）
+  const listed = await channelsApi('GET');
+  const channelDto = (listed.json().channels ?? []).find((item) => item.id === CHANNEL_ID) ?? {};
+  const upscaleDto = (channelDto.models ?? []).find((item) => item.id === 'midjourney-upscale') ?? {};
+  const imagineDto = (channelDto.models ?? []).find((item) => item.id === 'midjourney-imagine') ?? {};
+  check('MJ 模型带 mjProfile（taskId/index/canvas）',
+    upscaleDto.mjProfile?.taskId === true && upscaleDto.mjProfile?.index === true &&
+      upscaleDto.mjProfile?.canvas === true,
+    JSON.stringify(upscaleDto.mjProfile));
+  check('Imagine 的 mjProfile 标明 prompt 必填、不要任务号',
+    imagineDto.mjProfile?.prompt === 'required' && imagineDto.mjProfile?.taskId === false,
+    JSON.stringify(imagineDto.mjProfile));
+
   await saveChannel();
 }
 

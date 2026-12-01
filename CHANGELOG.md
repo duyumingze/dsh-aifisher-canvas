@@ -6,6 +6,39 @@
 > 对不上的（v1.70–v1.76 调色面板迭代、v1.82–v1.83 整页扩图）按批次合并并保留日期，
 > 不再写「未发布」这种既不是版本也不是日期的标题。
 
+## v1.112.0 — 2026-12-01
+
+### 新：ZZAI 的 Midjourney 16 个动作（画布可用 12 个）
+
+用户原话（2026-12-01）：**「https://www.zzai.app/pricing?kind=image&vendor=Midjourney
+帮我接入这个网站的midjourney模型，并简单说明一下各个模型的区别」**。
+
+ZZAI 的 API 域名是 `api.seedance.nz`（与站点同一套服务，两个域名的 `/v1/midjourney/*`
+都能用、同一把密钥），而它的 MJ 协议与 FisherAI **完全一致**（两家同一套上游），
+所以复用了画布的 `midjourney` 方言，新增的是**动作路由**（此前只接了 Imagine）：
+
+```
+POST {base}/midjourney/generations[,/{action}]   ← SKU=midjourney-{action}，由**路径**决定
+GET  {base}/midjourney/tasks/{task_id}           ← 任务号在 data[0].task_id
+```
+
+- **host**：`MIDJOURNEY_ACTION_SPECS`（16 条：prompt 必填/可选/不收、参考图区间、
+  要不要 task_id/index/direction/zoom_ratio、画布可否用）+ `midjourneyActionPayload()`
+  （按动作拼请求体，提交前把「缺任务号 / blend 图不够 / 缺方向 / 提示词超 2000 字符 /
+  不可用动作」挡成 422 且带可操作 hint）+ `channelPath(channel, kind, modelId)`
+  （**按模型 id 选路径** —— 发错路径不会报错，只会按 Imagine 收钱）。
+- **二次动作不用手抄任务号**：Imagine 的结果落盘时把 `mjTaskId` / `mjIndex` / `mjAction`
+  写进每张图的 sidecar（`mediaStore.recordForUrl()` 读回）。把四宫格里任意一张连到
+  upscale / variation / zoom / pan / remix 节点，host 就自动认父任务与那一格；
+  高级设置里的「MJ 任务号 / 四宫格序号」是兜底（手填优先）。
+- **界面**：host 随 `/cloud-channels` 下发 `mjProfile`，节点按它出参数
+  （保留结果数 / 版本 / 速度 / 任务号 / 序号 / 方向 / 缩放倍数），
+  不收提示词的动作放行空提示词，二次动作的宽高比固定 1:1（比例跟着父任务）。
+  设置页新增 **「+ ZZAI Midjourney」** 预设（12 条能出图的动作一次带进来）。
+- **说明文档**：`docs/cloud-channels-midjourney.md`（16 个模型逐条区别 + 二次动作怎么用 + 计费）。
+- 回归：`scripts/test-cloud-channels-midjourney.mjs` 40 → **57 项**（新增路径分叉、任务号两条来源、
+  不收提示词、不传 image_urls、提交前 422 且零提交、`mjProfile` 下发）。
+
 ## v1.111.0 — 2026-11-24
 
 ### 新：画布音频节点接入 Suno 音乐生成（ZZAI 真真AI 的 `suno-generation`）

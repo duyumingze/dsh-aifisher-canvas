@@ -71,6 +71,7 @@ import {
   isSunoMusicModel,
   layerResultUrls,
   layerStackOf,
+  midjourneyActionSpec,
   midjourneyImageUrls,
   publicChannelReferences,
   readCloudChannels,
@@ -157,6 +158,11 @@ interface FinishContext {
   channel?: { id: string; label: string; dialect?: ChannelDialect };
   /** 图层拆分的几何（远端 URL）；落盘后换成素材库 URL 再回给画布。 */
   layerStack?: ReturnType<typeof layerStackOf>;
+  /**
+   * Midjourney：这批结果属于哪次上游任务、走的是哪个动作。
+   * 落盘时写进每张图的 sidecar（`mjTaskId` / `mjIndex`），二次动作靠它认出父任务。
+   */
+  mj?: { taskId?: string; action?: string };
 }
 
 /** 三条路共用的收尾：文本取 text，媒体取 resultUrl/resultUrls 并落素材库。 */
@@ -220,7 +226,7 @@ async function finishCloudResponse(
     return true;
   }
   const urls: string[] = [];
-  for (const ref of refs) {
+  for (const [index, ref] of refs.entries()) {
     const url = await localizeCloudResult(
       kind,
       ref,
@@ -230,6 +236,10 @@ async function finishCloudResponse(
         ...(prompt ? { prompt } : {}),
         ...(context.model ? { model: context.model } : {}),
         provider: context.provider,
+        // MJ：四宫格里的第几张就是 1-based 下标（二次动作的 `index`），跟着这张图一起存。
+        ...(context.mj
+          ? { mj: { ...context.mj, index: index + 1 } }
+          : {}),
       },
       deps,
     );
@@ -378,7 +388,7 @@ async function resolveChannelResult(input: {
   plan: ChannelRequestPlan;
   fetcher: typeof fetch;
   authHeader: Record<string, string>;
-}): Promise<{ ok: true; parsed: unknown; raw: string } | { ok: false; error: ChannelAttemptError }> {
+}): Promise<{ ok: true; parsed: unknown; raw: string; taskId?: string } | { ok: false; error: ChannelAttemptError }> {
   const { kind, channel, response, plan, fetcher, authHeader } = input;
   let { parsed, raw } = await readUpstreamBody(response);
   if (!response.ok) {
@@ -420,10 +430,9 @@ async function resolveChannelResult(input: {
       authHeader,
     });
     if ('error' in completed) return { ok: false, error: completed.error };
-    parsed = completed.parsed;
-    raw = completed.raw;
+    return { ok: true, parsed: completed.parsed, raw: completed.raw, taskId };
   }
-  return { ok: true, parsed, raw };
+  return { ok: true, parsed, raw, ...(taskId ? { taskId } : {}) };
 }
 
 /** 把一份收尾响应里的结果素材并进 `urls`/`b64`（供按次提交时合并多份结果）。 */
@@ -501,10 +510,18 @@ async function handleChannelGeneration(
   let images: string[] = [];
   let videos: string[] = [];
   let audios: string[] = [];
+  /**
+   * Midjourney 的二次动作（upscale / variation / zoom / pan / remix）**不吃参考图**：
+   * 连过来的那张图只用来认出父任务号（见下面的 mjTask 解析），不该被上传成 image_urls
+   * （多传一张图等于让端点以为这是垫图 imagine）。
+   */
+  const mjActionNeedsNoImages =
+    dialect === 'midjourney' && midjourneyActionSpec(model.id)?.taskId === true;
   // 这几套方言的端点只收**公网直链**（画布本机素材要先过 /files/upload 换链接）：
   // FisherAI、Midjourney（同一网关）、ZZAI 真真AI（api.seedance.nz）。
   const uploadReferences =
-    dialect === 'workfisher' || dialect === 'midjourney' || dialect === 'zhenzhen';
+    (dialect === 'workfisher' || dialect === 'midjourney' || dialect === 'zhenzhen') &&
+    !mjActionNeedsNoImages;
   try {
     if (references.length && (kind === 'image' || kind === 'video')) {
       // FisherAI 只收公网直链：data URL / 本站素材要先 /files/upload 换链接；
@@ -560,6 +577,39 @@ async function handleChannelGeneration(
       return true;
     }
     throw error;
+  }
+
+  /**
+   * Midjourney 二次动作（v1.112）：upscale / variation / zoom / pan / remix 这些
+   * **不是「再画一张」**，而是「对某一格的父任务做一件事」，所以要父任务的 `task_id`。
+   *
+   * 任务号从两处来，优先级从高到低：
+   *   ① 节点高级设置里手填的「MJ 任务号」；
+   *   ② **连过来的那张图自己带的**（出图时已把 `mjTaskId` / `mjIndex` 写进 sidecar，
+   *      见 cloudResult.localizeCloudResult 与 mediaStore.recordForUrl）——
+   *      把 imagine 的四张里任何一张连到 upscale 节点，就自动认它那一次任务与那一格。
+   *
+   * 一个都不给就让 buildChannelPayload 回一条 422（而不是猜一个任务号去花钱）。
+   */
+  const mjSpec = dialect === 'midjourney' ? midjourneyActionSpec(model.id) : null;
+  let mjTask: { taskId?: string; index?: number } | undefined;
+  if (mjSpec?.taskId) {
+    const manual =
+      (typeof body?.mj_task_id === 'string' ? body.mj_task_id.trim() : '') ||
+      (typeof body?.task_id === 'string' ? body.task_id.trim() : '');
+    if (manual) mjTask = { taskId: manual };
+    if (!mjTask && deps.mediaStore) {
+      for (const reference of references) {
+        const record = deps.mediaStore.recordForUrl(reference);
+        const taskId = typeof record?.mjTaskId === 'string' ? record.mjTaskId : '';
+        if (!taskId) continue;
+        mjTask = {
+          taskId,
+          ...(Number.isFinite(Number(record?.mjIndex)) ? { index: Number(record?.mjIndex) } : {}),
+        };
+        break;
+      }
+    }
   }
 
   // 视频超分（Topaz-Upscale-LowPirce / RH-Upscale，v1.100）只收一段源视频：
@@ -653,7 +703,16 @@ async function handleChannelGeneration(
    */
   let plan: ChannelRequestPlan;
   try {
-    plan = buildChannelRequest({ channel, model, kind, body, images, videos, audios });
+    plan = buildChannelRequest({
+      channel,
+      model,
+      kind,
+      body,
+      images,
+      videos,
+      audios,
+      ...(mjTask ? { mjTask } : {}),
+    });
   } catch (error) {
     if (error instanceof ChannelRequestError) {
       sendJson(res, error.status, {
@@ -700,6 +759,8 @@ async function handleChannelGeneration(
 
   let parsed = settled.parsed;
   let raw = settled.raw;
+  /** Midjourney：这次（父）任务号 —— 落盘时写进每张图的 sidecar，供下一张图做二次动作。 */
+  const mjTaskId = settled.taskId;
 
   /**
    * Suno 音乐：一次任务回**两首**，结果埋在 `data.data.result.music[]` 里，而通用收集只认得到
@@ -831,6 +892,10 @@ async function handleChannelGeneration(
     model: model.id,
     channel: { id: channel.id, label: channel.label, dialect: plan.dialect },
     ...(layerStack ? { layerStack } : {}),
+    // 父任务号写进每张结果的 sidecar：下一张图（upscale / variation / …）靠它认出这一格
+    ...(plan.dialect === 'midjourney' && mjTaskId
+      ? { mj: { taskId: mjTaskId, action: mjSpec?.action || 'imagine' } }
+      : {}),
   });
 }
 

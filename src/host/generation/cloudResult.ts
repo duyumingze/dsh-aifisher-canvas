@@ -289,6 +289,11 @@ export interface LocalizeContext {
   extension?: string;
   /** 侧车元数据里的来源标记（默认 'cloud'） */
   provider?: string;
+  /**
+   * Midjourney 的任务上下文：把这个结果的父任务号与它在四宫格里的序号一并写进 sidecar。
+   * 二次动作（upscale / variation / zoom / pan / remix）要的就是这两个值 —— 见 mediaStore.recordForUrl。
+   */
+  mj?: { taskId?: string; action?: string; index?: number };
 }
 
 /** 下载远程结果并存进素材库；失败就原样返回远程 URL（不因为落盘失败把生成判失败）。 */
@@ -317,7 +322,12 @@ export async function localizeCloudResult(
         ...(context.nodeId ? { nodeId: context.nodeId } : {}),
         ...(context.prompt ? { prompt: context.prompt } : {}),
         ...(context.model ? { model: context.model } : {}),
-        extra: { provider: context.provider ?? 'cloud' },
+        extra: {
+          provider: context.provider ?? 'cloud',
+          ...(context.mj?.taskId ? { mjTaskId: context.mj.taskId } : {}),
+          ...(context.mj?.action ? { mjAction: context.mj.action } : {}),
+          ...(context.mj?.index ? { mjIndex: context.mj.index } : {}),
+        },
       })
       .then((record) => record.url);
 
