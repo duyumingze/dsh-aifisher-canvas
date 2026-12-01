@@ -158,6 +158,7 @@ import {
   outpaintModelName,
   outpaintRatios,
   outpaintReport,
+  outpaintResolutions,
   outpaintSourceSize,
   resolveOutpaintModel,
   type OutpaintGeometry,
@@ -510,6 +511,10 @@ interface ImageToolModelSummary {
   ratios: string[];
   defaultRatio: string;
   channelModel: boolean;
+  /** 这个模型能选的像素档（`1K`/`2K`/`4K`…），面板用来显示「生成档位」。 */
+  resolutions: string[];
+  /** 档位 → 输出总面积（只有 ZZAI / FisherAI 的 GPT Image 系带，见 CanvasOutpaint）。 */
+  resolutionPixels?: Record<string, number>;
 }
 
 /** `preview()` 的返回：几何 + 「这两个数是不是原图真实像素」（面板据此决定写不写像素数）。 */
@@ -625,11 +630,16 @@ function summarizeImageToolModel(): ImageToolModelSummary | null {
   const model = resolveOutpaintModel();
   const name = outpaintModelName(model);
   if (!name) return null;
+  const pixels = model?.resolutionPixels;
   return {
     name,
     ratios: outpaintRatios(model),
     defaultRatio: defaultOutpaintRatio(model),
     channelModel: typeof model?.cloudChannelId === 'string',
+    resolutions: outpaintResolutions(model),
+    ...(pixels && typeof pixels === 'object'
+      ? { resolutionPixels: { ...(pixels as Record<string, number>) } }
+      : {}),
   };
 }
 

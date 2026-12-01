@@ -53,6 +53,8 @@ import {
   OUTPAINT_ANCHORS,
   OUTPAINT_MAX_SIDE,
   outpaintGeometry,
+  outpaintOutputSize,
+  outpaintResolutionFor,
   outpaintSourceSize,
   type OutpaintGeometry,
   type OutpaintSource,
@@ -77,7 +79,14 @@ type Runtime = Pick<
 
 /** `__FISHERAI_OUTPAINT__`（装配层 bootstrap.ts 注册）里本页用到的两个方法。 */
 interface OutpaintBridge {
-  model(): { name: string; ratios: string[]; defaultRatio: string; channelModel: boolean } | null;
+  model(): {
+    name: string;
+    ratios: string[];
+    defaultRatio: string;
+    channelModel: boolean;
+    resolutions?: string[];
+    resolutionPixels?: Record<string, number>;
+  } | null;
   preview?(
     source: OutpaintSource,
     options?: { ratio?: string; anchor?: string },
@@ -232,6 +241,14 @@ export function CanvasOutpaintStudio(react: Runtime, props: CanvasOutpaintStudio
       exact: meta.exact,
     };
   }, [node, sourceSize, activeRatio, anchor]);
+
+  /**
+   * 生成节点会用的像素档位：与 `buildOutpaintPlan` 同一份口径（`outpaintResolutionFor`），
+   * 按扩图画面的像素大小自动挑，避免生成结果比原图小（v1.115 用户报的「720 贴在 4K 上」）。
+   */
+  const outputResolution = geometry ? outpaintResolutionFor(geometry, modelInfo) : '';
+  /** 按档位口径估的「生成结果大概多大」（面板上写 ≈，实际由端点取整）。 */
+  const outputSize = geometry ? outpaintOutputSize(geometry, modelInfo) : null;
 
   /** 舞台尺寸跟着容器走：目标画幅按等比塞进中间那块（不裁、不放大到糊）。 */
   const measureStage = react.useCallback(() => {
@@ -602,6 +619,17 @@ export function CanvasOutpaintStudio(react: Runtime, props: CanvasOutpaintStudio
               ]
             : h('span', { className: 'afo-size-n' }, activeRatio || '—'),
           h('span', { className: 'afo-size-from' }, `原图 ${sourceLabel}`),
+          h(
+            'span',
+            {
+              className: 'afo-tier',
+              'data-fisherai-outpaint-resolution': outputResolution || '',
+              title: '生成这一步用的像素档位：按扩图画面大小自动选，档位更低会把原图缩小',
+            },
+            outputResolution
+              ? `生成档位 ${outputResolution}${outputSize ? ` · ≈${outputSize.width}×${outputSize.height}` : ''}`
+              : '生成档位 —',
+          ),
         ),
         h(
           'div',

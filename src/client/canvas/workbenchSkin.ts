@@ -641,6 +641,19 @@ export const WORKBENCH_SKIN_CSS = `
 }
 .afo-size-x { font-size: 12px; color: var(--af-text-muted, #6c7688); }
 .afo-size-from { font-size: 10.5px; color: var(--af-text-muted, #6c7688); }
+/* v1.115：生成档位（扩图按原图像素自动选，别用 1K 把原图缩掉） */
+.afo-tier {
+  flex: 0 0 auto;
+  margin-left: auto;
+  align-self: center;
+  padding: 1px 6px;
+  border: 1px solid rgba(94, 234, 212, .35);
+  border-radius: 5px;
+  color: #5eead4;
+  font-size: 10px;
+  line-height: 16px;
+  white-space: nowrap;
+}
 
 .afo-textarea {
   width: 100%;

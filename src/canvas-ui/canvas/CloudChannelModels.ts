@@ -744,6 +744,28 @@ export function channelModelDisplayName(channel: ChannelLike, model: ChannelMode
   return `${channel.label} · ${model.id}`;
 }
 
+/**
+ * 这一条图像模型的「档位 → 输出总面积」表（**只挂在已实测的型号上**）。
+ *
+ * 这两家的 GPT Image 系不是按长边给档，而是按面积：实测
+ *   - `1K`：1:1 = 1254×1254、21:9 = 1916×821（都 ≈ 1.57MP）
+ *   - `2K`：21:9 = 3840×1648（≈ 6.29MP）
+ * 扩图（`CanvasOutpaint.outpaintResolutionFor`）按它挑「不会把原图缩掉」的档位。
+ *
+ * 为什么不按方言整条挂：同为 GPT Image 系的 flare 等型号 1K 输出更小（实测 768×1024），
+ * 套这张表会**高估**它的面积、反而选到不够的档位。没实测的型号继续走长边表（偏大，安全）。
+ */
+const RELAY_AREA_TIER_MODELS = [
+  /^zhenzhen-image-g-v2\.6-lowprice$/i,
+  /^workfisher-image-g-v2\.5-(?:lowprice|sunburst)$/i,
+];
+
+export function relayTierPixelsForModel(modelId: string): Record<string, number> | null {
+  const id = String(modelId ?? '').trim();
+  if (!id || !RELAY_AREA_TIER_MODELS.some((pattern) => pattern.test(id))) return null;
+  return { '1K': 1572864, '2K': 6291456, '4K': 25165824 };
+}
+
 /** 通道表 → 四个 composer 的模型条目。 */
 export function buildChannelModelEntries(
   channels: readonly ChannelLike[],
@@ -794,10 +816,13 @@ export function buildChannelModelEntries(
             : kind === 'audio'
               ? (builder as typeof audioEntry)(name, channel.label, model.audioProfile, model.musicProfile)
               : builder(name, channel.label);
+      // 扩图选档用：档位 → 输出面积（只有实测过的型号才挂，见 relayTierPixelsForModel）
+      const tierPixels = kind === 'image' ? relayTierPixelsForModel(model.id) : null;
       result[kind].push({
         ...entry,
         cloudChannelId: channel.id,
         cloudModelId: model.id,
+        ...(tierPixels ? { resolutionPixels: tierPixels } : {}),
       });
     }
   }

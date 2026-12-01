@@ -212,10 +212,14 @@ const framesByTitle = (title) =>
     anchorSpec,
     buildOutpaintPlan,
     outpaintGeometry,
+    outpaintOutputSize,
     outpaintPrompt,
     outpaintRatioValue,
     outpaintRatios,
+    outpaintResolutionFor,
+    outpaintResolutions,
     outpaintSourceSize,
+    outpaintTierValue,
     outpaintTitle,
     resolveOutpaintModel,
   } = canvasApp;
@@ -300,6 +304,45 @@ const framesByTitle = (title) =>
     size.width === 320 && size.height === 240 && size.exact === true,
     JSON.stringify(size));
 
+  // v1.115：生成档位跟着扩图画面大小走（用户报「扩图后的图不是原来的分辨率，像 720 贴在 4K 上」）
+  const relayPixels = { '1K': 1572864, '2K': 6291456, '4K': 25165824 };
+  const big = outpaintGeometry({ width: 2944, height: 1648, ratio: '21:9', anchor: 'center' });
+  check('21:9 扩图画面与原图同高（3845×1648，原图不重采样）',
+    big.width === 3845 && big.height === 1648 && big.imageWidth === 2944 && big.imageHeight === 1648,
+    `${big.width}x${big.height} / ${big.imageWidth}x${big.imageHeight}`);
+  check('按面积给档的端点（GPT Image 系）：3845×1648 → 2K（1K 会把它腰斩成 1916×821）',
+    outpaintResolutionFor(big, { resolutions: ['1K', '2K', '4K'], resolutionPixels: relayPixels }) === '2K',
+    outpaintResolutionFor(big, { resolutions: ['1K', '2K', '4K'], resolutionPixels: relayPixels }));
+  check('按长边给档的端点（1K=1024 …）：同样 3845×1648 → 4K',
+    outpaintResolutionFor(big, { resolutions: ['1K', '2K', '4K'] }) === '4K',
+    outpaintResolutionFor(big, { resolutions: ['1K', '2K', '4K'] }));
+  check('小图（427×240）仍用 1K（不白升档、不多花钱）',
+    outpaintResolutionFor(wide, { resolutions: ['1K', '2K', '4K'], resolutionPixels: relayPixels }) === '1K',
+    outpaintResolutionFor(wide, { resolutions: ['1K', '2K', '4K'], resolutionPixels: relayPixels }));
+  check('模型最高只到 2K 时取 2K（不会挑模型不存在的档）',
+    outpaintResolutionFor(big, { resolutions: ['1K', '2K'], resolutionPixels: relayPixels }) === '2K',
+    outpaintResolutionFor(big, { resolutions: ['1K', '2K'], resolutionPixels: relayPixels }));
+  const relayOut = outpaintOutputSize(big, { resolutions: ['1K', '2K', '4K'], resolutionPixels: relayPixels });
+  check('面板估算：2K 档 ≈ 3832×1642（与扩图画面 3845×1648 基本一致，原图不缩）',
+    relayOut?.tier === '2K' &&
+      Math.abs(relayOut.width - 3832) <= 24 &&
+      Math.abs(relayOut.height - 1642) <= 24,
+    JSON.stringify(relayOut));
+  const longOut = outpaintOutputSize(big, { resolutions: ['1K', '2K', '4K'] });
+  check('面板估算：长边端点的 4K = 4096×1755',
+    longOut?.tier === '4K' && longOut.width === 4096 && Math.abs(longOut.height - 1755) <= 2,
+    JSON.stringify(longOut));
+  check('「自动」/ 认不出的词被过滤（只按真像素档排序）',
+    outpaintResolutions({ resolutions: ['自动', '2K', '1K', 'nope'] }).join(',') === '1K,2K' &&
+      outpaintTierValue('1.5K') === 1.5 && outpaintTierValue('自动') === 0,
+    outpaintResolutions({ resolutions: ['自动', '2K', '1K', 'nope'] }).join(','));
+
+  const bigPlan = buildOutpaintPlan(SOURCE_NODE, { anchor: 'center', ratio: '21:9' }, big);
+  check('生成节点不再写死 1K：档位按扩图画面算（这个测试通道按长边 → 4K）',
+    bigPlan.resolution === '4K' && bigPlan.draftPatch.resolution === '4K' &&
+      bigPlan.compositePatch.resolution === '4K',
+    `${bigPlan.resolution} / ${bigPlan.draftPatch.resolution} / ${bigPlan.compositePatch.resolution}`);
+
   const prompt = outpaintPrompt(wide, '16:9', '');
   check(
     '提示词写清「目标比例 16:9」与「扩图画面」（不是空串、也不说黑话）',
@@ -333,6 +376,9 @@ const framesByTitle = (title) =>
   );
   check('①「扩图画面」节点的标题 = 扩图画面', plan.compositePatch.title === '扩图画面',
     String(plan.compositePatch.title));
+  check('小图（427×240）的生成节点仍用 1K（不白升档）',
+    plan.resolution === '1K' && plan.draftPatch.resolution === '1K',
+    String(plan.draftPatch.resolution));
   check('①「扩图画面」记着真实像素比（427/240），刷新后画布按它摆',
     plan.compositePatch.resultAspectRatio === '427/240',
     String(plan.compositePatch.resultAspectRatio));
@@ -468,6 +514,11 @@ let compositeId = '';
     String(panel?.textContent ?? '').includes('427') &&
       String(panel?.querySelector('.afo-size')?.textContent ?? '').includes('240'),
     String(panel?.querySelector('.afo-size')?.textContent ?? '').slice(0, 40));
+  check('参数栏写着这次的生成档位与估算尺寸（427×240 → 1K ≈1024×576）',
+    Boolean(panel?.querySelector('[data-fisherai-outpaint-resolution="1K"]')) &&
+      String(panel?.querySelector('.afo-tier')?.textContent ?? '').includes('生成档位 1K') &&
+      String(panel?.querySelector('.afo-tier')?.textContent ?? '').includes('≈1024×576'),
+    String(panel?.querySelector('.afo-tier')?.textContent ?? ''));
   check('整页工作台有「关闭扩图」按钮（Esc 同效）',
     Boolean(panel?.querySelector('[aria-label="关闭扩图"]')));
   const create = panel?.querySelector('[data-fisherai-outpaint-create="true"]');

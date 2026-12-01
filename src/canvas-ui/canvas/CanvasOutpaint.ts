@@ -186,6 +186,117 @@ export function defaultOutpaintRatio(model: ModelLike | null = resolveOutpaintMo
   return ratios.includes('16:9') ? '16:9' : ratios[0];
 }
 
+/**
+ * 常规图生图端点的档位口径：`1K` / `1.5K` / `2K` / `4K` = **长边** 1024 / 1536 / 2048 / 4096。
+ *
+ * 只有能自己声明「档位 → 输出像素」的模型才不用这张表（见 `resolutionPixels`）：
+ * 魔搭 / 百炼 / 方舟这类端点按长边算档，1K 就是 1024 长边。
+ */
+export const OUTPAINT_TIER_LONG_SIDE: Readonly<Record<string, number>> = {
+  '1K': 1024,
+  '1.5K': 1536,
+  '2K': 2048,
+  '4K': 4096,
+};
+
+/** 「档位 → 输出像素」（总面积，不是长边）—— 只有 ZZAI / FisherAI 的 GPT Image 系带。 */
+export interface OutpaintTierModel {
+  resolutions?: unknown;
+  resolutionPixels?: unknown;
+}
+
+/** 档位名 → 数字（`1.5K` → 1.5；`自动` / 认不出的词 → 0，调用方据此过滤）。 */
+export function outpaintTierValue(tier: unknown): number {
+  const match = /^\s*(\d+(?:\.\d+)?)\s*[kK]\s*$/.exec(String(tier ?? ''));
+  return match ? Number(match[1]) : 0;
+}
+
+/** 这个模型能选的所有像素档（去掉「自动」这类不是像素的词），从小到大排。 */
+export function outpaintResolutions(model: OutpaintTierModel | null | undefined): string[] {
+  const list = Array.isArray(model?.resolutions) ? model.resolutions : [];
+  return list
+    .filter((tier): tier is string => typeof tier === 'string' && outpaintTierValue(tier) > 0)
+    .sort((a, b) => outpaintTierValue(a) - outpaintTierValue(b));
+}
+
+/** 某一档大约能出多少像素（总面积）：模型声明优先，否则按长边平方估。 */
+function tierPixelBudget(tier: string, pixels: Record<string, unknown> | null): number {
+  const declared = Number(pixels?.[tier]);
+  if (Number.isFinite(declared) && declared > 0) return declared;
+  const longSide = OUTPAINT_TIER_LONG_SIDE[tier] ?? 0;
+  return longSide > 0 ? longSide * longSide : 0;
+}
+
+/**
+ * 「扩图生成节点用哪个档位」—— 修的是用户 2026-12-02 报的那条：
+ *
+ * > 用户原话（2026-12-02）：「扩图后的图不是原来的分辨率了，细节以及模糊不清了，
+ * > 像是 720 的图贴在了 4k 图上」。
+ *
+ * 病根：扩图画面（参考图）是**原图像素密度**（实测 2944×1648 的图铺成 3845×1648 的 21:9 画布），
+ * 但生成节点的 `resolution` 被写死成 `1K` —— 1K 的端点只回 ~1916×821，于是原图那一块被腰斩，
+ * 细节自然糊。这里按扩图画面的大小挑一个「至少不把原图缩掉」的档位：
+ *
+ *   ① 模型声明了 `resolutionPixels`（ZZAI / FisherAI 的 GPT Image 系，档位按**总面积**而非长边：
+ *      实测 1K ≈ 1.57MP，2K ≈ 6.29MP）→ 找第一档面积够的。留 3% 余量，
+ *      免得因为取整差几个像素就白跳一档（多花 4 倍面积的钱）。
+ *   ② 其余端点按长边比（1K=1024 → 4K=4096），找第一档长边够的。
+ *   ③ 都不够就取模型支持的最大档 —— 宁可比原图大，也不要再悄悄缩一次。
+ *
+ * 返回 `1K` 只在模型没声明任何像素档时兜底（与旧行为一致）。
+ */
+export function outpaintResolutionFor(
+  geometry: Pick<OutpaintGeometry, 'width' | 'height'>,
+  model: OutpaintTierModel | null | undefined = resolveOutpaintModel(),
+): string {
+  const tiers = outpaintResolutions(model);
+  if (!tiers.length) return '1K';
+  const width = Math.max(1, Math.round(finite(geometry?.width, 1)));
+  const height = Math.max(1, Math.round(finite(geometry?.height, 1)));
+  const needPixels = width * height;
+  const needLongSide = Math.max(width, height);
+  const pixels = (model?.resolutionPixels ?? null) as Record<string, unknown> | null;
+  if (pixels && Object.keys(pixels).length > 0) {
+    for (const tier of tiers) {
+      const budget = tierPixelBudget(tier, pixels);
+      if (budget > 0 && budget >= needPixels * 0.97) return tier;
+    }
+    return tiers[tiers.length - 1];
+  }
+  for (const tier of tiers) {
+    const longSide = OUTPAINT_TIER_LONG_SIDE[tier];
+    if (longSide && longSide >= needLongSide) return tier;
+  }
+  return tiers[tiers.length - 1];
+}
+
+/**
+ * 这次生成大概会出多大（面板读数用）：按选中的档位口径估一个 `宽 × 高`。
+ * 端点的实际取整会差几个像素，所以面板上写 `≈`；算不出来返回 null（面板不编数字）。
+ */
+export function outpaintOutputSize(
+  geometry: Pick<OutpaintGeometry, 'width' | 'height'>,
+  model: OutpaintTierModel | null | undefined = resolveOutpaintModel(),
+): { tier: string; width: number; height: number } | null {
+  const tiers = outpaintResolutions(model);
+  if (!tiers.length) return null;
+  const tier = outpaintResolutionFor(geometry, model);
+  const width = Math.max(1, Math.round(finite(geometry?.width, 1)));
+  const height = Math.max(1, Math.round(finite(geometry?.height, 1)));
+  const aspect = width / height;
+  const pixels = (model?.resolutionPixels ?? null) as Record<string, unknown> | null;
+  const budget = Number(pixels?.[tier]);
+  if (Number.isFinite(budget) && budget > 0) {
+    const outWidth = Math.round(Math.sqrt(budget * aspect));
+    return { tier, width: outWidth, height: Math.max(1, Math.round(outWidth / aspect)) };
+  }
+  const longSide = OUTPAINT_TIER_LONG_SIDE[tier];
+  if (!longSide) return null;
+  return aspect >= 1
+    ? { tier, width: longSide, height: Math.max(1, Math.round(longSide / aspect)) }
+    : { tier, width: Math.max(1, Math.round(longSide * aspect)), height: longSide };
+}
+
 /** `16:9` / `16/9` / `16x9` → 1.777…；解析不到返回 0（调用方自己兜底）。 */
 export function outpaintRatioValue(ratio: unknown): number {
   const match = /^\s*(\d+(?:\.\d+)?)\s*[:/x×]\s*(\d+(?:\.\d+)?)\s*$/i.exec(String(ratio ?? ''));
@@ -364,6 +475,8 @@ export interface OutpaintPlan {
   ratio: string;
   anchor: OutpaintAnchorSpec;
   model: string;
+  /** 生成节点该用的像素档位（`outpaintResolutionFor` 按扩图画面大小算出来的）。 */
+  resolution: string;
   geometry: OutpaintGeometry;
   prompt: string;
   /** 「扩图画面」节点字段（不含 resultUrl：地址要等素材库落盘之后才有）。 */
@@ -402,6 +515,8 @@ export function buildOutpaintPlan(
       : defaultOutpaintRatio(model);
   const anchor = anchorSpec(options.anchor);
   const prompt = outpaintPrompt(geometry, ratio, options.content);
+  // v1.115：档位跟着「扩图画面」的像素走，别再用 1K 把原图腰斩（用户报的糊图根因）。
+  const resolution = outpaintResolutionFor(geometry, model);
   const sourceWidth = Math.max(160, finite(source.width, OUTPAINT_NODE_WIDTH));
   const baseX = finite(source.x, 0);
   const baseY = finite(source.y, 0);
@@ -410,6 +525,7 @@ export function buildOutpaintPlan(
     ratio,
     anchor,
     model: modelName,
+    resolution,
     geometry,
     prompt,
     compositePatch: {
@@ -419,12 +535,12 @@ export function buildOutpaintPlan(
       prompt: '',
       aspectRatio: ratio,
       resultAspectRatio: `${geometry.width}/${geometry.height}`,
-      resolution: '1K',
+      resolution,
     },
     draftPatch: {
       imageModel: modelName,
       imageMode: 'image-to-image',
-      resolution: '1K',
+      resolution,
       aspectRatio: ratio,
       generateCount: 1,
       title: outpaintTitle(ratio),
@@ -451,6 +567,7 @@ export function outpaintReport(): Record<string, unknown> {
     model: outpaintModelName(model),
     channelModel: Boolean(model?.cloudChannelId),
     ratios: outpaintRatios(model),
+    resolutions: outpaintResolutions(model),
     anchors: OUTPAINT_ANCHORS.map((item) => item.value),
     preferredRatios: [...OUTPAINT_PREFERRED_RATIOS],
     maxSide: OUTPAINT_MAX_SIDE,

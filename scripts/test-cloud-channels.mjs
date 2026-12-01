@@ -3070,6 +3070,13 @@ console.log('\n=== 画布：模型目录 + 真发一次生成 ===');
     JSON.stringify({ params: gptParams, cost: gptEntry?.cost ?? null }),
   );
   check(
+    'GPT Image 2.6：条目带「档位 → 输出面积」表（扩图按它挑不把原图缩掉的档）',
+    gptEntry?.resolutionPixels?.['1K'] === 1572864 &&
+      gptEntry?.resolutionPixels?.['2K'] === 6291456 &&
+      gptEntry?.resolutionPixels?.['4K'] === 25165824,
+    JSON.stringify(gptEntry?.resolutionPixels ?? null),
+  );
+  check(
     'GPT Image 2.6：图生图能接 16 张参考图（与官方上限一致）',
     Boolean(gptEntry) &&
       (gptEntry.imageModes ?? []).some(
