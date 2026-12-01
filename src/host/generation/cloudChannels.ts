@@ -517,6 +517,417 @@ export function zzaiImageProfile(modelId: string): ChannelImageProfile | null {
 }
 
 /**
+ * ZZAI 的 **MiniMax Speech 2.8** 语音合成（`minimax-speech-2.8-turbo` / `-hd`）。
+ *
+ * 用户原话（2026-11-24）：「帮我接这个模型 minimax-speech-2.8-turbo」，
+ * 定价页 https://www.zzai.app/pricing?kind=audio&sort=hottest 。
+ *
+ * 官方 llms.txt「音频模型」一节只写了一行 `prompt + metadata.voice_id`，其余全是真机实测
+ * （2026-11-24 两轮，合计约 ¥0.04，钱包实数）：
+ *
+ *   POST {base}/v1/audio/generations
+ *   { model, prompt, metadata:{ voice_id } }
+ *   → 顶层 TaskDto：{ created_at, id, model, status:'queued', task_id }
+ *   GET  {base}/v1/audio/generations/{task_id}
+ *   → { code:'success', data:{ status:'IN_PROGRESS'|'SUCCESS'|'FAILURE', usage:{amount},
+ *        fail_reason, result_url:'https://…/x.mp3',
+ *        data:{ content:{ audio_url:'https://…/<同一份>.mp3' } } } }
+ *
+ * 五处必须照抄 / 必须知道的（错一处就是「提交成功、跑完失败」或画布上多一条重复音频）：
+ *   ① `prompt` 就是**台词本身**（不是风格描述），长度 5–10000 字：1 个字直接 HTTP 400
+ *      `prompt length must be between 5 and 10000 characters`；
+ *   ② 不传 `metadata.voice_id` **不会**退回默认音色 —— 任务能提交，跑完才 FAILURE
+ *      `voice id does not exist`，所以画布上必须给音色下拉、host 兜底填第一个；
+ *   ③ 音色 ID 传错同样是「提交成功、跑完 FAILURE」，但 `usage.amount = 0`（退款）：
+ *      试音色不花钱（下面 10 个 id 就是逐个试出来的）；
+ *   ④ 收尾 mp3 有**两个**地址（`data.result_url` 在 xiaoyaoyou 域名、`data.data.content.audio_url`
+ *      在 COS 域名，指向同一份文件）—— 通用收集按完整 URL 去重会算成两条，画布上就会多出
+ *      一个「同一句话」的音频（见 cloudResult.dedupeResultRefs 的 audio 分支）；
+ *   ⑤ 一个任务固定一条音频（`n` 不参与），「生成数量」由 router 按次提交。
+ */
+const ZZAI_SPEECH_PATTERN = /^minimax-speech-2\.8-(?:turbo|hd)$/i;
+
+/** 是不是 ZZAI 的 MiniMax Speech 2.8 语音合成。 */
+export function isZzaiSpeechModel(modelId: unknown): boolean {
+  return typeof modelId === 'string' && ZZAI_SPEECH_PATTERN.test(modelId.trim());
+}
+
+/** 音频模型随 `/cloud-channels` 下发给界面的参数表（与 imageProfile / videoProfile 同思路）。 */
+export interface ChannelAudioProfile {
+  /** 台词最短/最长字符数（端点对区间外是直接 400，画布上先挡住）。 */
+  minPromptChars?: number;
+  maxPromptChars?: number;
+  /** 音色下拉：`value` 原样进请求体的 `metadata.voice_id`。 */
+  voices?: readonly { label: string; value: string }[];
+  defaultVoice?: string;
+  /** true = 一次任务固定 1 条音频（「生成数量」= 真的提交几次）。 */
+  fixedCount?: boolean;
+  outputNote?: string;
+}
+
+/**
+ * 2026-11-24 逐个真机试过、每个都成功回 mp3 的音色（6 字台词 ¥0.003142/条）。
+ *
+ * 只收 MiniMax 官方的**系统音色**：复刻音色（`minimax-voice-clone` 那套）要在端点侧先训练，
+ * 画布这边没有「先建音色再合成」的两步流程，给了入口只会让人拿到一句 `voice id does not exist`。
+ */
+export const ZZAI_SPEECH_VOICES: readonly { label: string; value: string }[] = Object.freeze([
+  { label: '青涩青年（男）', value: 'male-qn-qingse' },
+  { label: '精英青年（男）', value: 'male-qn-jingying' },
+  { label: '少女（女）', value: 'female-shaonv' },
+  { label: '御姐（女）', value: 'female-yujie' },
+  { label: '甜美女性（女）', value: 'female-tianmei' },
+  { label: '男主持人', value: 'presenter_male' },
+  { label: '女主持人', value: 'presenter_female' },
+  { label: '有声书 · 男声', value: 'audiobook_male_1' },
+  { label: '有声书 · 女声', value: 'audiobook_female_1' },
+  { label: '温暖女声（普通话）', value: 'Chinese (Mandarin)_Warm_Girl' },
+]);
+
+export const ZZAI_SPEECH_PROFILE: ChannelAudioProfile = Object.freeze({
+  minPromptChars: 5,
+  maxPromptChars: 10000,
+  voices: ZZAI_SPEECH_VOICES,
+  defaultVoice: 'male-qn-qingse',
+  fixedCount: true,
+  outputNote: '台词直接写进提示词（5–10000 字），按合成字数计费（6 字实测 ¥0.0031）',
+});
+
+/** 该音频模型在这家端点上的参数表；认不出来回 null = 走普通音频分支。 */
+export function zzaiAudioProfile(modelId: string): ChannelAudioProfile | null {
+  return isZzaiSpeechModel(modelId) ? ZZAI_SPEECH_PROFILE : null;
+}
+
+/**
+ * FisherAI 的 **MiniMax 声音克隆**（`minimax-voice-clone`，v1.110）。
+ *
+ * 画布上的模型名是静态目录里的「MiniMax Voice Clone · API」（vendor 的 relay 条目，
+ * 带「声音克隆」模式：一条参考音频 + 台词），host 侧按名字落到 FisherAI 通道 ——
+ * 因此请求形状必须与这家端点对齐，而不是 vendor 桌面版那套本地 relay。
+ *
+ * 2026-11-24 真机探到的契约（先用**不存在的 URL** 探参数，任务跑完 `usage.amount=0` 全额退款）：
+ *
+ *   POST {base}/v1/audio/generations
+ *   { model:'minimax-voice-clone', prompt:<台词>,
+ *     metadata:{ audio_url:<公网直链>, custom_voice_id:<自建音色 ID>,
+ *                accuracy?, need_noise_reduction?, need_volume_normalization?,
+ *                tts_model?, language_boost? } }
+ *   → { created_at, id, model, status:'queued', task_id }
+ *   GET {base}/v1/audio/generations/{task_id}
+ *   → { code:'success', data:{ status:'IN_PROGRESS'|'SUCCESS'|'FAILURE',
+ *        usage:{amount,currency}, fail_reason, result_url,
+ *        data:{content:{audio_url}} } }
+ *
+ * 四处必须照抄（错一处就是现在这条 400，或者「提交成功、跑完失败」）：
+ *   ① 参考音频在 **`metadata.audio_url`**（字符串，恰好一条）—— 放顶层 `audio_url` /
+ *      `audio_urls` / `audios` 一律回 400 `requires exactly one audio_url`；
+ *   ② `metadata.custom_voice_id` **必填**，且「字母开头 + 至少 8 位字母数字」
+ *      （`probe_voice_001` 会被拒：带下划线；`probevoice001` 才过）—— 画布上这个参数
+ *      默认是空的，所以 host 必须兜底生成一个，否则用户只会拿到一句 400；
+ *   ③ 克隆精度 / 降噪 / 音量标准化 / 合成模型也都在 `metadata` 里（顶层同名参数会被忽略，
+ *      端点仍按默认值跑，不报错也看不出）；
+ *   ④ 参考音频只收**公网直链**：本机素材先 `POST /files/upload` 换链接（见 router）。
+ *
+ * 一次任务 = 克隆 + 合成一条音频（`n` 不参与），失败时 `usage.amount=0`（退款）。
+ */
+const WORKFISHER_VOICE_CLONE_PATTERN = /^minimax-voice-clone$/i;
+
+/** 是不是 FisherAI 的 MiniMax 声音克隆。 */
+export function isWorkfisherVoiceCloneModel(modelId: unknown): boolean {
+  return typeof modelId === 'string' && WORKFISHER_VOICE_CLONE_PATTERN.test(modelId.trim());
+}
+
+/** 端点接受的合成模型（与画布高级设置里的下拉同一份）。 */
+export const VOICE_CLONE_TTS_MODELS = Object.freeze([
+  'speech-2.8-hd',
+  'speech-2.8-turbo',
+  'speech-2.6-hd',
+  'speech-2.6-turbo',
+]);
+
+/** `custom_voice_id` 的校验口径：字母开头、只含字母数字、至少 8 位。 */
+const VOICE_CLONE_ID_PATTERN = /^[A-Za-z][A-Za-z0-9]{7,63}$/;
+
+/**
+ * `custom_voice_id`：用户填了就用（格式不对直接 422，别浪费一次付费提交），
+ * 没填就现生成一个 —— 端点没有默认值，空着必然是 400。
+ *
+ * 生成规则：`vc` + 节点 id 的字母数字 + 时间戳 base36（都满足「字母开头、字母数字」，
+ * 长度 ≥8），保证同一节点反复跑也不会撞上上一次克隆出来的音色 ID。
+ */
+export function voiceCloneVoiceId(body: Record<string, unknown> | null): string {
+  const raw =
+    (typeof body?.custom_voice_id === 'string' && body.custom_voice_id.trim()) ||
+    (typeof body?.customVoiceId === 'string' && body.customVoiceId.trim()) ||
+    '';
+  if (raw) {
+    if (!VOICE_CLONE_ID_PATTERN.test(raw)) {
+      throw new ChannelRequestError(
+        `声音克隆的「自定义音色 ID」不合规：${raw}`,
+        422,
+        'CHANNEL_VOICE_ID_INVALID',
+        '端点要求：字母开头、只含字母和数字、至少 8 位（例：myvoice001）。'
+          + '这个 ID 也是克隆音色在 MiniMax 侧的名字。',
+      );
+    }
+    return raw;
+  }
+  const node = typeof body?.nodeId === 'string' ? body.nodeId.replace(/[^A-Za-z0-9]/g, '') : '';
+  const stamp = Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
+  return `vc${node.slice(0, 8)}${stamp}`.slice(0, 40);
+}
+
+/**
+ * **Suno 音乐生成**（`suno-generation`，v1.111）。
+ *
+ * 用户要的是「在画布上直接出 AI 音乐」，并指定用 ZZAI（https://www.zzai.app，端点
+ * `https://api.seedance.nz/v1`）那条通道。vendor 静态目录里早就有「Suno Generation · API」
+ * 这条（带 Suno 版本 / 纯伴奏 / 曲名 / 风格 / 人声偏好），但 host 的音频分支只会发
+ * `{model, prompt, lyrics?}` —— 端点必填的 `version` 从来没发过，画布上点生成永远是
+ * 一句 400 `version is required`。
+ *
+ * 2026-11-24 真机（ZZAI 与 FisherAI **同一套上游**，两家都实测过，请求体一个字不差）
+ * + apimart 官方文档（https://docs.apib.ai/en/api-reference/audios/suno/generation）对齐后：
+ *
+ *   POST {base}/v1/audio/generations
+ *   { model:'suno-generation',
+ *     version:'v6'|'v6-wild'|'v6-mini',   // 必填；v5 与更早的版本端点已下线（400「已是旧版本」）
+ *     custom,          // false = 灵感模式（prompt 是风格/场景描述，模型自己作词）
+ *                      // true  = 自定义模式（prompt 就是**歌词**）
+ *     instrumental,    // true = 纯伴奏，此时 prompt 可省
+ *     prompt,          // 灵感模式 ≤3000 字；自定义模式（歌词）≤5000 字
+ *     title?,          // 曲名，仅 custom=true 生效，≤80 字
+ *     style?,          // 风格标签，仅 custom=true 生效，≤1000 字
+ *     vocal_gender?,   // Male / Female（两种模式都生效）
+ *     audio_format? }  // mp3 / m4a / wav
+ *   → { code:200, data:[{ status:'submitted', task_id:'task_…' }] }
+ *
+ *   GET {base}/v1/audio/generations/{task_id}     ← **不是** /music/tasks/{id}（那是 apimart 自家的）
+ *   → { code:'success', data:{ status:'NOT_START|IN_PROGRESS|SUCCESS|FAILURE',
+ *        result_url:'…mp3',                      ← 只有**第一首**，别拿它当全部结果
+ *        data:{ data:{ result:{ music:[{ audio_url, title, lyrics, duration, … }] } } } } }
+ *
+ * 三处照抄（错一处就是 400 或「只出一首」）：
+ *   ① 提交与轮询都走 **`/audio/generations`**：用静态目录里那条 `/music/generations` 提交也能过，
+ *      但轮询 `GET /music/generations/{id}` 实测 404，任务永远等不到结果；
+ *   ② 一次任务**固定出 2 首**，「生成数量」在这条路上没有意义（多提交一次 = 多付一次钱）；
+ *   ③ 结果在 `data.data.result.music[]`（两首，各有 audio_url / title / lyrics / duration），
+ *      通用收集只会捡到 `result_url`（第一首），第二首靠 `sunoMusicTracks()` 单独收（见 router）。
+ */
+const SUNO_MUSIC_PATTERN = /^suno-generation$/i;
+
+/** 是不是 Suno 音乐生成（FisherAI 的 `suno-generation`）。 */
+export function isSunoMusicModel(modelId: unknown): boolean {
+  return typeof modelId === 'string' && SUNO_MUSIC_PATTERN.test(modelId.trim());
+}
+
+/** 端点当前在售的 Suno 版本；旧版本（v5 / v4.5+ / v4 / v3.5）已下线，发过去是 400。 */
+export const SUNO_MUSIC_VERSIONS: readonly { label: string; value: string }[] = Object.freeze([
+  { label: 'Suno v6', value: 'v6' },
+  { label: 'Suno v6 Wild', value: 'v6-wild' },
+  { label: 'Suno v6 Mini', value: 'v6-mini' },
+]);
+
+/** 音乐模型随 `/cloud-channels` 下发给界面的参数表（与 imageProfile / audioProfile 同思路）。 */
+export interface ChannelMusicProfile {
+  versions: readonly { label: string; value: string }[];
+  defaultVersion: string;
+  /** 一次任务固定出几首（Suno = 2，于是「生成数量」在这条路上没有意义）。 */
+  tracksPerJob: number;
+  fixedCount: boolean;
+  /** 灵感模式（描述词）的字数上限与自定义模式（歌词）的字数上限 —— 端点对越界直接 400。 */
+  maxPromptChars: number;
+  maxLyricsChars: number;
+  outputNote?: string;
+}
+
+export const SUNO_MUSIC_PROFILE: ChannelMusicProfile = Object.freeze({
+  versions: SUNO_MUSIC_VERSIONS,
+  defaultVersion: 'v6',
+  tracksPerJob: 2,
+  fixedCount: true,
+  maxPromptChars: 3000,
+  maxLyricsChars: 5000,
+  outputNote: '一次任务固定出 2 首（按任务计费）；写风格/场景会自动作词，也可以自己给歌词',
+});
+
+/** 该音频模型是不是音乐生成；是就回它的参数表，否则 null（走语音/克隆那几条分支）。 */
+export function sunoMusicProfile(modelId: string): ChannelMusicProfile | null {
+  return isSunoMusicModel(modelId) ? SUNO_MUSIC_PROFILE : null;
+}
+
+/**
+ * Suno 的请求体 —— 与语音/克隆那两条分支的差别不只是字段名：
+ * `version` 必填、`prompt` 的语义由 `custom` 决定（描述 or 歌词），且这两条都是**端点先校验、
+ * 不合格直接 400**。所以在提交前把「版本不认识 / 缺提示词 / 缺歌词 / 超字数」都挡成 422，
+ * 文案说清该在画布上改哪个控件 —— 否则用户只会拿到一句英文 400，还得猜是缺哪一项。
+ */
+export function sunoMusicPayload(
+  model: { id: string },
+  body: Record<string, unknown> | null,
+): Record<string, unknown> {
+  const mode = typeof body?.audioMode === 'string' ? body.audioMode.trim() : '';
+  // 画布的音频节点用「模式」表达意图；直接调接口的调用方可以用 custom / instrumental 两个开关。
+  const instrumental = body?.instrumental === true || mode === 'instrumental';
+  const custom = body?.custom === true || mode === 'lyrics-to-music';
+  const description = promptOf(body).trim();
+  const lyrics = (typeof body?.lyrics === 'string' ? body.lyrics : '').trim();
+  const profile = SUNO_MUSIC_PROFILE;
+
+  const allowed = profile.versions.map((item) => item.value);
+  const rawVersion = typeof body?.version === 'string' ? body.version.trim().toLowerCase() : '';
+  if (rawVersion && !allowed.includes(rawVersion)) {
+    throw new ChannelRequestError(
+      `Suno 版本「${rawVersion}」不可用：端点只接受 ${allowed.join(' / ')}` +
+        '（v5 与更早的版本已下线）。',
+      422,
+      'CHANNEL_MUSIC_VERSION_INVALID',
+      '在音频节点的「高级设置 → Suno 版本」里选一个；清空该参数就用默认的 v6。',
+    );
+  }
+  const version = rawVersion || profile.defaultVersion;
+
+  const payload: Record<string, unknown> = { model: model.id, version, custom, instrumental };
+
+  if (instrumental) {
+    // 纯伴奏：prompt 可省（自定义纯音乐省略即可）；给了就按描述发，别当歌词。
+    if (description) {
+      payload.prompt = clampMusicText(description, profile.maxPromptChars, '描述词');
+    }
+  } else if (custom) {
+    // 自定义模式：端点把 prompt 当歌词（`prompt is required when custom=true and instrumental=false`）。
+    const source = lyrics || description;
+    if (!source) {
+      throw new ChannelRequestError(
+        '自定义歌词模式需要先写歌词：Suno 在这个模式下把提示词当歌词用。',
+        422,
+        'CHANNEL_MUSIC_LYRICS_REQUIRED',
+        '在音频节点的歌词框里写歌词（带 [Verse] / [Chorus] 段落标记效果更好）；' +
+          '想让模型自己作词就把模式换成「音乐生成」。',
+      );
+    }
+    payload.prompt = clampMusicText(source, profile.maxLyricsChars, '歌词');
+    // 风格：高级设置里的「风格」优先；没填就把提示词框那段描述当风格（歌词模式下它就是风格描述）。
+    const styleHint = (typeof body?.style === 'string' ? body.style.trim() : '') || description;
+    if (styleHint && styleHint !== payload.prompt) payload.style = styleHint.slice(0, 1000);
+  } else {
+    if (!description) {
+      throw new ChannelRequestError(
+        '音乐生成需要先写提示词：描述想要的风格、情绪或场景（例：温暖的城市 lo-fi 钢琴，带雨声）。',
+        422,
+        'CHANNEL_MUSIC_PROMPT_REQUIRED',
+        '提示词框写风格/场景，模型会按它自己作词；想自己给歌词就把模式换成「自定义歌词」。',
+      );
+    }
+    payload.prompt = clampMusicText(description, profile.maxPromptChars, '描述词');
+  }
+
+  const title = typeof body?.title === 'string' ? body.title.trim() : '';
+  if (title && !instrumental) payload.title = title.slice(0, 80);
+  const gender = sunoVocalGender(body?.vocal_gender);
+  if (gender) payload.vocal_gender = gender;
+  return payload;
+}
+
+/** 超字数直接 422（不偷偷截断：被截掉的那半句歌词是用户自己的东西）。 */
+function clampMusicText(value: string, max: number, label: string): string {
+  if (value.length <= max) return value;
+  throw new ChannelRequestError(
+    `Suno 的${label}最多 ${max} 字，现在是 ${value.length} 字（端点对超长直接 400）。`,
+    422,
+    'CHANNEL_MUSIC_TEXT_TOO_LONG',
+    label === '歌词' ? '删到 5000 字以内（一首歌的歌词通常远不到这个量）。' : '把描述删短一些。',
+  );
+}
+
+/** 人声偏好归一（端点接受 Male/Female，也接受 m/f/male/female；别的一律当「不指定」）。 */
+function sunoVocalGender(value: unknown): string {
+  const raw = typeof value === 'string' ? value.trim().toLowerCase() : '';
+  if (!raw) return '';
+  if (raw === 'male' || raw === 'm' || raw === '男声') return 'Male';
+  if (raw === 'female' || raw === 'f' || raw === '女声') return 'Female';
+  throw new ChannelRequestError(
+    `Suno 的人声偏好只支持 Male / Female，收到的是「${raw}」。`,
+    422,
+    'CHANNEL_MUSIC_GENDER_INVALID',
+    '在音频节点的「高级设置 → 人声偏好」里选「不指定 / 男声 / 女声」。',
+  );
+}
+
+export interface SunoMusicTrack {
+  url: string;
+  title?: string;
+  lyrics?: string;
+  durationSeconds?: number;
+  coverUrl?: string;
+}
+
+/**
+ * 从 Suno 的收尾回执里取出**每一首**（`data.data.result.music[]`）。
+ *
+ * 为什么不能交给通用收集：`collectResultRefs` 会捡到 `data.result_url`（第一首的 mp3），
+ * 但它不认识 `music[]` 这一层，于是「一次出 2 首」在画布上永远只回来 1 首 —— 而钱是按
+ * 一次任务（2 首）付的。`result_url` 作为兜底保留（万一某次回执只有它）。
+ */
+export function sunoMusicTracks(parsed: unknown): SunoMusicTrack[] {
+  const root = (parsed ?? {}) as Record<string, unknown>;
+  /**
+   * 收尾的层数**两层 `data` 起步**（真机：`{code,data:{status,result_url,data:{code,data:{result:{music}}}}}`），
+   * 而中转站偶尔会少包一层/多包一层。所以不写死路径：一路沿着 `data` / `output` 往下走，
+   * 谁先出现 `result.music[]` 就用谁（最多 5 层，够所有见过的形状）。
+   */
+  let node: Record<string, unknown> | null = root;
+  let music: unknown[] = [];
+  for (let depth = 0; node && depth < 6; depth += 1) {
+    const result = node.result;
+    if (result && typeof result === 'object' && !Array.isArray(result)) {
+      const list = (result as Record<string, unknown>).music;
+      if (Array.isArray(list) && list.length) {
+        music = list;
+        break;
+      }
+    }
+    const next: unknown = node.data ?? node.output;
+    node = next && typeof next === 'object' && !Array.isArray(next)
+      ? (next as Record<string, unknown>)
+      : null;
+  }
+  const tracks: SunoMusicTrack[] = [];
+  for (const item of music) {
+    if (!item || typeof item !== 'object') continue;
+    const record = item as Record<string, unknown>;
+    const url = typeof record.audio_url === 'string' ? record.audio_url.trim() : '';
+    if (!url) continue;
+    const duration = Number(record.duration);
+    tracks.push({
+      url,
+      ...(typeof record.title === 'string' && record.title.trim()
+        ? { title: record.title.trim() }
+        : {}),
+      ...(typeof record.lyrics === 'string' && record.lyrics.trim()
+        ? { lyrics: record.lyrics.trim() }
+        : {}),
+      ...(Number.isFinite(duration) && duration > 0 ? { durationSeconds: duration } : {}),
+      ...(typeof record.image_url === 'string' && record.image_url.trim()
+        ? { coverUrl: record.image_url.trim() }
+        : {}),
+    });
+  }
+  if (tracks.length) return tracks;
+  // 兜底：真机里 `data.result_url` 是第一首的 mp3（只有它时至少别把任务判成没结果）。
+  let task: Record<string, unknown> | null = root;
+  for (let depth = 0; task && depth < 3; depth += 1) {
+    const value = task.result_url;
+    if (typeof value === 'string' && value.trim()) return [{ url: value.trim() }];
+    const next: unknown = task.data;
+    task = next && typeof next === 'object' && !Array.isArray(next)
+      ? (next as Record<string, unknown>)
+      : null;
+  }
+  return [];
+}
+
+/**
  * 图层拆分的**结果顺序与去重**。
  *
  * 2026-11-21 真机实测的坑：一次拆分回的 JSON 里同一个底图会出现**两次**，而且 URL 不同 ——
@@ -1124,6 +1535,14 @@ export function publicChannel(channel: CloudChannel): Record<string, unknown> {
       if (model.kind === 'image') {
         const profile = zhenzhen ? zzaiImageProfile(model.id) : null;
         return profile ? { ...model, imageProfile: profile } : model;
+      }
+      // 音频侧：语音合成要带音色下拉与台词长度区间（不传 voice_id 的请求会跑完才 FAILURE）；
+      // 音乐生成（Suno）带的是版本词表 + 「一次固定 2 首」的语义（见 ChannelMusicProfile）。
+      if (model.kind === 'audio') {
+        const music = sunoMusicProfile(model.id);
+        if (music) return { ...model, musicProfile: music };
+        const profile = zhenzhen ? zzaiAudioProfile(model.id) : null;
+        return profile ? { ...model, audioProfile: profile } : model;
       }
       return model;
     }),
@@ -1926,6 +2345,101 @@ export function buildChannelPayload(input: {
     }
     if (Object.keys(metadata).length) payload.metadata = metadata;
     return payload;
+  }
+  if (kind === 'audio' && isSunoMusicModel(model.id)) {
+    /**
+     * Suno 音乐生成：提交与轮询都走 `/audio/generations`（见 sunoMusicPayload 上方那段契约），
+     * 请求体与「描述词 / 歌词」的语义也完全是它自己的 —— 走下面通用的 `{model, prompt, lyrics}`
+     * 只会拿到 400 `version is required`。
+     *
+     * 两家都能接（同一套上游）：FisherAI（api.work-fisher.com）与 ZZAI（api.seedance.nz）
+     * 都用 `/v1/audio/generations` 提交、`…/{task_id}` 轮询，请求体一个字不差。
+     */
+    if (dialect !== 'workfisher' && dialect !== 'zhenzhen') {
+      throw new ChannelRequestError(
+        `「${model.label ?? model.id}」只能接在 FisherAI / ZZAI 这类通道上：` +
+          '音乐任务的提交与轮询都挂在 /audio/generations 上，别的方言没有这条路径。',
+        422,
+        'CHANNEL_MUSIC_DIALECT',
+        '到「设置 → 闭源服务 → OpenAI 通道」把这条模型挪到 FisherAI（https://api.work-fisher.com/v1）' +
+          '或 ZZAI（https://api.seedance.nz/v1）通道。',
+      );
+    }
+    return sunoMusicPayload(model, body);
+  }
+  if (kind === 'audio' && dialect === 'workfisher' && isWorkfisherVoiceCloneModel(model.id)) {
+    /**
+     * 声音克隆：一条参考音频 + 台词 → 克隆音色并合成（契约见 isWorkfisherVoiceCloneModel 上方）。
+     *
+     * 参考音频已经由 router 过 `/files/upload` 换成了公网直链；这里只认第一条 ——
+     * 端点「恰好一条」，多传不是 400 就是静默只用一条，两种都不该让画布猜。
+     */
+    const source = audios[0];
+    if (!source) {
+      throw new ChannelRequestError(
+        '声音克隆需要先连接一段参考音频（10 秒以上的清晰人声）。',
+        422,
+        'CHANNEL_VOICE_SAMPLE_REQUIRED',
+        '把「上传音频」或任意音频节点的输出连到克隆节点的输入端；端点只认一条公网直链。',
+      );
+    }
+    if (!prompt.trim()) {
+      throw new ChannelRequestError(
+        '声音克隆的提示词就是要念的台词，现在是空的。',
+        422,
+        'CHANNEL_VOICE_TEXT_REQUIRED',
+        '在节点里写要念的台词（不是音色描述），再点生成。',
+      );
+    }
+    const metadata: Record<string, unknown> = {
+      audio_url: source,
+      custom_voice_id: voiceCloneVoiceId(body),
+    };
+    // 克隆精度：画布滑杆是 0–1（步进 0.05），越界就夹住 —— 端点对越界值直接 400。
+    const accuracy = Number(body?.accuracy);
+    if (Number.isFinite(accuracy)) {
+      metadata.accuracy = Math.min(1, Math.max(0, accuracy));
+    }
+    if (typeof body?.need_noise_reduction === 'boolean') {
+      metadata.need_noise_reduction = body.need_noise_reduction;
+    }
+    if (typeof body?.need_volume_normalization === 'boolean') {
+      metadata.need_volume_normalization = body.need_volume_normalization;
+    }
+    // 合成模型：只发端点列过的那四档，认不出来退回默认（HD），别把画布里的怪词原样透传。
+    const tts = typeof body?.tts_model === 'string' ? body.tts_model.trim().toLowerCase() : '';
+    metadata.tts_model = (VOICE_CLONE_TTS_MODELS as readonly string[]).includes(tts)
+      ? tts
+      : 'speech-2.8-hd';
+    const boost = typeof body?.language_boost === 'string' ? body.language_boost.trim() : '';
+    if (boost) metadata.language_boost = boost.slice(0, 32);
+    return { model: model.id, prompt, metadata };
+  }
+  if (kind === 'audio' && dialect === 'zhenzhen') {
+    /*
+     * ZZAI 的异步音频任务（`POST /v1/audio/generations` → `GET /v1/audio/generations/{id}`）。
+     *
+     * 目前只翻 MiniMax Speech 2.8（2026-11-24 用户要的 `minimax-speech-2.8-turbo`）：
+     * 请求体就三件 —— `model` / `prompt`（= 台词）/ `metadata.voice_id`。
+     * 认不出来的音频模型（Mureka、Qwen3 TTS、doubao-seed-audio…）**不在这里猜字段**，
+     * 落到下面通用的 `{model, prompt, lyrics}`：猜错的代价是「提交成功、跑完失败」，
+     * 报错里还看不出是哪一层的问题。
+     *
+     * 音色兜底用参数表里的第一个：不传 voice_id 时端点**不会**用默认音色，
+     * 而是跑完回 FAILURE `voice id does not exist`（画布上看起来就像「模型坏了」）。
+     */
+    const profile = zzaiAudioProfile(model.id);
+    if (profile) {
+      const voice =
+        (typeof body?.voice_id === 'string' && body.voice_id.trim()) ||
+        (typeof body?.voiceId === 'string' && body.voiceId.trim()) ||
+        (typeof body?.voice === 'string' && body.voice.trim()) ||
+        profile.defaultVoice ||
+        '';
+      const payload: Record<string, unknown> = { model: model.id, prompt };
+      if (voice) payload.metadata = { voice_id: voice };
+      return payload;
+    }
   }
   const payload: Record<string, unknown> = { model: model.id, prompt };
   if (count > 1 && dialect !== 'modelscope') payload.n = count;

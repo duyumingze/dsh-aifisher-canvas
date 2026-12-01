@@ -6,10 +6,10 @@
 一块专业级 AI 创作无限画布 —— 你说一句话，DSH 原生 Agent 在画布上替你搭好整条流水线；<br>
 而按下「生成」的那一下（费用授权），永远由你自己按。</p>
 
-**Version**: v1.108.0 | **Node**: ≥22.19 | **React**: 19 | **TypeScript**: 5.8 | **License**: AIFISHER Noncommercial
+**Version**: v1.111.0 | **Node**: ≥22.19 | **React**: 19 | **TypeScript**: 5.8 | **License**: AIFISHER Noncommercial
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v1.108.0-5eead4?style=flat-square" alt="version">
+  <img src="https://img.shields.io/badge/version-v1.111.0-5eead4?style=flat-square" alt="version">
   <img src="https://img.shields.io/badge/Node-%E2%89%A522.19-3c873a?style=flat-square" alt="node">
   <img src="https://img.shields.io/badge/React-19-61dafb?style=flat-square" alt="react">
   <img src="https://img.shields.io/badge/TypeScript-5.8-3178c6?style=flat-square" alt="typescript">
@@ -122,11 +122,13 @@
 | OpenAI 兼容接口 | 任意符合 OpenAI schema 的生图端点都能接 |
 | 魔搭 ModelScope | 一键预设，支持参考图数组传入 |
 | FisherAI | 异步任务轮询，自动上传参考图公网直链 |
+| FisherAI 声音克隆 | 预置 `minimax-voice-clone`（v1.110）：跑在**音频节点**上 —— 连一段参考音频 + 台词，一次任务完成「克隆音色 + 合成」；参考音频自动上传公网直链，克隆精度 / 参考音降噪 / 音量标准化 / 合成模型在高级设置里，音色 ID 没填时 host 兜底生成 |
 | 阿里云百炼（DashScope） | 一键预设，可灵 v3 / v3-omni 图像；`X-DashScope-Async` 异步任务 + `output.task_id` 轮询 |
 | Midjourney | 一键预设（`/v1/midjourney/*`）：`midjourney-imagine` 文生图 / 垫图，一个任务 4 张候选，版本与 relax/fast/turbo 速度可选 |
 | ZZAI 真真AI | 一键预设（`api.seedance.nz`）：MiniMax H3 ComfyUI 系列 —— 通用 / WF漫剧 15 步 / JY特调 12 步 / 武戏 / 文戏 / 角色替换；异步任务轮询，档位·宽高比·时长按每个工作流真收的范围出下拉 |
 | ZZAI 图层拆分 | 两条一键预设：`dola-seedream-5.0-flash-layer-decomposition`（拆得更细）与 `dola-seedream-5.0-pro-layer-decomposition`（v1.104，更粗更语义化；及 5.5 同族）：一张图拆成 **1 张底图 + 最多 16 个透明 PNG 图层**，提示词可留空（自动识别主要元素），档位 `自动/1K/1.5K/2K`，按实际输出张数计费。结果落成**一个图层文档节点**（`N 层` 徽标，不堆卡片）：点「转成 PSD」合成扁平预览、点「下载 PSD」导出真 `.psd`（一层一个图层、位置/顺序/透明度原样，可直接进 Photoshop）；接调色节点时输入口**一层一个**，合成器自动铺「放置 → Alpha 上叠」链按原位叠加 |
 | ZZAI GPT Image 2.6 | 一键预置（v1.105）：`zhenzhen-image-g-v2.6-lowprice` 文生图 / 参考图编辑（最多 16 张参考图）；档位 `1K/2K/4K` + 画质（`auto`…`max`）+ 输出格式（`png/jpeg/webp`）；1K 固定 ¥0.044/张、2K/4K 按用量结算；端点 `n` 固定 1（节点上没有「生成数量」），`size/quality/output_format` 走请求体顶层 |
+| ZZAI MiniMax 语音 2.8 | 一键预置（v1.109）：`minimax-speech-2.8-turbo` / `-hd` 语音合成，跑在**音频节点**上 —— 提示词就是台词本身（5–10000 字），音色在「高级设置 → 音色」里选（10 个系统音色，默认 `male-qn-qingse`）；异步 `POST /v1/audio/generations` → 轮询，结果 mp3 落素材库；不传音色/音色写错是「跑完失败」，所以 host 兜底默认音色 |
 
 - 新建节点自动沿用上一次你选过的模型，不用每次重新下拉
 - 视频节点的参考图按模式给：**多图参考最多 9 张参考图**（与 MiniMax H3 参考模式同口径），首帧 1 张、首尾帧 2 张
@@ -302,6 +304,8 @@ vendor/aifisher/        # 上游 AIFISHER 源码树，零修改
 - 输入节点双口 + 缩略图可拖可拉 v1.106（2026-11-22）：用户「接入调色节点之后这里输入的图间距大一点，可以解散自由调整。并且加上阿尔法透明输出端口。输出来的是遮罩图；出现一个 bug，shift+ctrl+鼠标右键接到了输出端，我之前的要求是接到预览」。① 缩略图**行距 6 → 14px**，按住缩略图上下拖可以**换顺序**（连线跟着图走，颜色口与 α 口一起重映射，顺序存进节点 `params.order`，`Ctrl+Z` 一起回退）；② 卡片**右下角加了行高把手**：上下拖动改缩略图高度（40–260px、双击复位 96px），节点总高与端口位置跟着动；③ 每张图现在有**两个输出口**（Blender Image 节点的 Color / Alpha）—— `0..N-1` 是彩色口（老图不变），`N..2N-1` 是新增的 **α 遮罩口**（虚线边 + `α` 小字），吐的是**黑白遮罩**（透明处黑、不透明处白），接混合的系数口或 Alpha 上叠都对；④ 修键位：`Shift+点击` / `Shift+Ctrl+左键` = 接**预览**，`Shift+Ctrl+右键` = 接**输出**。
 - 浏览更顺 v1.107（2026-11-22）：用户「现在画布浏览起来还是有点卡」。先量体量：素材 615MB / 178 张 PNG 合计 270.8 MPix（≈1.01GB 位图），最大项目 54 节点 —— 卡不在节点数，在**每张卡的渲染开销**。① **手势降载**：平移/缩放/拖拽期间把全屏玻璃模糊（`backdrop-filter: blur(18–20px)`）、卡片大阴影、连线高斯模糊、点阵提亮层整体关掉，停手 180ms 恢复（`data-canvas-gesture`，见 `src/client/canvas/gesture.ts`）；② **缩略图管线**：节点卡里的图换成 host 侧 `?w=1024` 的缩略图（有就回缩略图，没有就让浏览器用已解码的图生成 webp 落盘 —— 零原生依赖，不需要 sharp/ffmpeg），`naturalWidth < 1600` 的小图与远程直链不动，双击进图片预览仍是原图（`src/client/canvas/thumbs.ts` + `mediaRouter` 的 `GET ?w=` / `POST /media/thumb`）。排查读数在 `canvasAppBuildInfo()` 的 `gesture` / `thumbs` 两段。
 - 拖起来更稳 v1.108（2026-11-23）：用户问「现在感觉是帧率的问题，你说 gpu 渲染有效果吗？」—— 画布是 DOM+SVG，平移写 `translate3d`，合成/光栅本来就在 GPU 上，**没有「开 GPU 渲染」这个开关**；换 WebGL 内核（Pixi/Konva）要重写节点内的文本编辑/视频/按钮，否决。真正能省的是每帧开销：每个 wheel tick 都 `setState` 重渲染整棵树（连线可见性 memo 依赖 `viewport.x/y/zoom`，每 tick 全量重算）。现在 **手势期间只写 DOM transform，React 状态按 90ms 合并**（首发立即、停手补齐），且状态换成「活快照」（`x/y/zoom` 是 getter 读最新值）—— 任何因别的原因发生的渲染都不会把 transform 写回旧位置；指针按下前同步补齐，框选/建节点/连线不会偏。实现在 vendor 整文件覆盖 `scripts/patches/aifisher/src/stable/canvas/canvasViewport.ts`；读数 `__FISHERAI_CANVAS_VIEWPORT_STATS__()`（`wheelTicks` / `stateSyncs`）。**没解决的**：大图本身的光栅/解码开销（LOD 三档仍是下一步）。
+- 语音合成 v1.109（2026-11-24）：用户「帮我接这个模型minimax-speech-2.8-turbo」。ZZAI 的 MiniMax Speech 2.8 接在**音频节点**上：异步 `POST /v1/audio/generations` → 轮询，请求体就 `{model, prompt, metadata:{voice_id}}`。三个静默坑都堵了：① `prompt` 是**台词本身**、端点只收 5–10000 字（少了直接 400，host 提交前先 422）；② 不传 `voice_id` 不是「用默认音色」，而是**跑完才 FAILURE**（`voice id does not exist`，失败退款）——所以 host 兜底默认音色、画布上给 10 个系统音色的下拉；③ 收尾同一份 mp3 挂在两个域名上（`result_url` / `content.audio_url`），按完整 URL 去重会变成两条音频，新增 `dedupeResultRefs` 按文件名只对音频去重。真机付费验证（约 ¥0.053）：22 字台词 6 秒出片 ¥0.01157、6 字 ¥0.003142、19 字 ¥0.01，10 个音色逐个试通、传错音色确认 `usage.amount=0` 全额退款；HD 只跑 estimate（约 ¥0.0129）。
+- 声音克隆 v1.110（2026-11-24）：用户「声音克隆报错了帮我看看」。画布上的克隆节点报 `HTTP 400 minimax voice clone requires exactly one audio_url` —— 根因是 host 只给**视频**节点收参考音频，音频节点连的那条线在提交前被丢了，请求体里只剩 `{model, prompt}`。真机探到 FisherAI 的契约：`metadata.audio_url`（恰好一条公网直链）+ `metadata.custom_voice_id`（必填、字母开头 ≥8 位字母数字）+ 精度/降噪/音量标准化/合成模型全在 `metadata`（放顶层会被静默忽略）。现在参考音频走 `/files/upload` 换直链、参数搬进 `metadata`、音色 ID 没填时兜底生成、填错提交前 422。探测用的两条任务都 `usage.amount=0` 全额退款；付费真跑留给用户在画布上确认。host 改动需重启 DSH。
 
 
 

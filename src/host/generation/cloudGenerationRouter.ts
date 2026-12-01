@@ -32,6 +32,7 @@ import type { ServerResponse } from 'node:http';
 import { sendJson } from '../http/httpUtil';
 import {
   collectResultRefs,
+  dedupeResultRefs,
   extractText,
   isObject,
   localizeCloudResult,
@@ -64,14 +65,19 @@ import {
   isConnectLevelFetchFailure,
   isLayerDecompositionModel,
   isVideoUpscaler,
+  isWorkfisherVoiceCloneModel,
   isZzaiGptImageModel,
+  isZzaiSpeechModel,
+  isSunoMusicModel,
   layerResultUrls,
   layerStackOf,
   midjourneyImageUrls,
   publicChannelReferences,
   readCloudChannels,
   resolveChannelModel,
+  sunoMusicTracks,
   uploadChannelReferences,
+  zzaiAudioProfile,
   type ChannelDialect,
   type ChannelRequestPlan,
   type CloudChannel,
@@ -201,7 +207,9 @@ async function finishCloudResponse(
     return true;
   }
 
-  const refs = collectResultRefs(parsed);
+  // 音频结果的「别名地址」去重（同一份 mp3 两个域名，见 dedupeResultRefs）；
+  // 图片/视频原样返回 —— 它们同名的两个 URL 真的是两张不同的素材。
+  const refs = dedupeResultRefs(collectResultRefs(parsed), kind);
   if (!refs.length) {
     sendJson(res, 502, {
       error: '云端返回里没有可识别的结果素材（既没有 url 也没有 b64_json）。',
@@ -419,8 +427,8 @@ async function resolveChannelResult(input: {
 }
 
 /** 把一份收尾响应里的结果素材并进 `urls`/`b64`（供按次提交时合并多份结果）。 */
-function collectInto(parsed: unknown, urls: string[], b64: string[]): void {
-  for (const ref of collectResultRefs(parsed)) {
+function collectInto(parsed: unknown, urls: string[], b64: string[], kind: CloudKind): void {
+  for (const ref of dedupeResultRefs(collectResultRefs(parsed), kind)) {
     if (ref.url) urls.push(ref.url);
     else if (ref.base64) b64.push(ref.base64);
   }
@@ -458,7 +466,10 @@ async function handleChannelGeneration(
     ]),
   ];
   const videoReferences = kind === 'video' ? urlList(body?.videos) : [];
-  const audioReferences = kind === 'video' ? urlList(body?.audios) : [];
+  // 参考音频有两条用处：视频节点的「参考音频」和**声音克隆节点的克隆样本**。
+  // 以前只认第一条，于是克隆节点连着参考音频、发出去的请求却一条音频都没有 ——
+  // 端点在 2026-11-24 直接回 400 `minimax voice clone requires exactly one audio_url`。
+  const audioReferences = kind === 'video' || kind === 'audio' ? urlList(body?.audios) : [];
   const dialect = channelDialect(channel);
   // 百炼方言目前只翻了图像（可灵 v3 系）与文本（兼容模式）两条路；视频/音频的提交形状不同，
   // 与其打到 `/videos/generations` 拿一个 404，不如在这里说清楚。
@@ -516,14 +527,20 @@ async function handleChannelGeneration(
             });
     }
     // 待编辑视频 / 参考音频同样只在 FisherAI / ZZAI 那两套请求体里出现，也只收公网直链。
-    if (kind === 'video' && uploadReferences && (videoReferences.length || audioReferences.length)) {
-      videos = videoReferences.length
-        ? await uploadChannelReferences(channel, videoReferences, {
-            ...(deps.mediaStore ? { mediaStore: deps.mediaStore } : {}),
-            fetcher,
-            maxBytes: VIDEO_REFERENCE_MAX_BYTES,
-          })
-        : [];
+    // 声音克隆（audio + minimax-voice-clone）的参考音频走同一条上传口，见 buildChannelPayload。
+    if (
+      uploadReferences &&
+      (kind === 'video' || kind === 'audio') &&
+      (videoReferences.length || audioReferences.length)
+    ) {
+      videos =
+        kind === 'video' && videoReferences.length
+          ? await uploadChannelReferences(channel, videoReferences, {
+              ...(deps.mediaStore ? { mediaStore: deps.mediaStore } : {}),
+              fetcher,
+              maxBytes: VIDEO_REFERENCE_MAX_BYTES,
+            })
+          : [];
       audios = audioReferences.length
         ? await uploadChannelReferences(channel, audioReferences, {
             ...(deps.mediaStore ? { mediaStore: deps.mediaStore } : {}),
@@ -576,7 +593,81 @@ async function handleChannelGeneration(
     return true;
   }
 
-  const plan = buildChannelRequest({ channel, model, kind, body, images, videos, audios });
+  // 声音克隆（FisherAI 的 `minimax-voice-clone`）：端点要求「恰好一条」参考音频。
+  // 没连音频时在提交前就挡住 —— 否则端点只回一句 `requires exactly one audio_url`，
+  // 从画布上看不出是「少连了一条线」。
+  if (kind === 'audio' && isWorkfisherVoiceCloneModel(model.id)) {
+    if (dialect !== 'workfisher') {
+      sendJson(res, 422, {
+        error:
+          `「${model.label ?? model.id}」只能接在 FisherAI（workfisher 方言）通道上：` +
+          '它的参考音频要走这家的 /files/upload 换直链，请求体也是这家的形状。',
+        code: 'CHANNEL_VOICE_CLONE_DIALECT',
+        channel: channel.id,
+        channelLabel: channel.label,
+        model: model.id,
+        hint: '到「设置 → 自定义通道」把这条模型挪到 FisherAI 通道（Base URL 填 https://api.work-fisher.com/v1）。',
+      });
+      return true;
+    }
+    if (!audioReferences.length) {
+      sendJson(res, 422, {
+        error: '声音克隆需要先连接一段参考音频（10 秒以上的清晰人声），它不会凭空克隆。',
+        code: 'CHANNEL_VOICE_SAMPLE_REQUIRED',
+        channel: channel.id,
+        channelLabel: channel.label,
+        model: model.id,
+        hint: '把「上传音频」或任意音频节点的输出连到克隆节点的输入端，再点生成。',
+      });
+      return true;
+    }
+  }
+
+  // 语音合成（ZZAI 的 MiniMax Speech 2.8，v1.109）：提示词就是**台词本身**，端点对区间外
+  // 直接 400（`prompt length must be between 5 and 10000 characters`）。提交前挡住，
+  // 省得用户对着一句 HTTP 400 猜是不是模型/通道坏了。
+  if (kind === 'audio' && isZzaiSpeechModel(model.id)) {
+    const profile = zzaiAudioProfile(model.id);
+    const min = profile?.minPromptChars ?? 5;
+    const max = profile?.maxPromptChars ?? 10000;
+    const text = typeof body?.prompt === 'string' ? body.prompt.trim() : '';
+    if (text.length < min || text.length > max) {
+      sendJson(res, 422, {
+        error:
+          `「${model.label ?? model.id}」是语音合成：提示词就是台词本身，长度必须在 ${min}–${max} 字之间` +
+          `（现在是 ${text.length} 字）。`,
+        code: 'CHANNEL_SPEECH_TEXT_INVALID',
+        channel: channel.id,
+        channelLabel: channel.label,
+        model: model.id,
+        hint: '把要念的台词写进提示词（不是描述音色）；音色在节点的「高级设置 → 音色」里选。',
+      });
+      return true;
+    }
+  }
+
+  /**
+   * 请求体由 buildChannelPayload 拼；它会在「参数根本发不出去」时抛 ChannelRequestError
+   * （例：声音克隆的 custom_voice_id 格式不合规）。这类错误必须在提交前回给界面 ——
+   * 让它冒到外层会变成一条未处理异常，用户只看到节点转圈或整条连接断掉。
+   */
+  let plan: ChannelRequestPlan;
+  try {
+    plan = buildChannelRequest({ channel, model, kind, body, images, videos, audios });
+  } catch (error) {
+    if (error instanceof ChannelRequestError) {
+      sendJson(res, error.status, {
+        error: error.message,
+        code: error.code,
+        ...(error.hint ? { hint: error.hint } : {}),
+        channel: channel.id,
+        channelLabel: channel.label,
+        model: model.id,
+      });
+      return true;
+    }
+    throw error;
+  }
   const authHeader: Record<string, string> = channel.apiKey
     ? { authorization: `Bearer ${channel.apiKey}` }
     : {};
@@ -609,6 +700,19 @@ async function handleChannelGeneration(
 
   let parsed = settled.parsed;
   let raw = settled.raw;
+
+  /**
+   * Suno 音乐：一次任务回**两首**，结果埋在 `data.data.result.music[]` 里，而通用收集只认得到
+   * `data.result_url`（第一首的 mp3）。这里改成「两首都在」，否则画布上永远只回来一首，
+   * 而钱是按一次任务（两首）付的。
+   */
+  if (kind === 'audio' && isSunoMusicModel(model.id)) {
+    const tracks = sunoMusicTracks(parsed);
+    if (tracks.length) {
+      parsed = { audios: tracks.map((track) => track.url) };
+      raw = JSON.stringify(parsed);
+    }
+  }
 
   /**
    * Midjourney：一个 Imagine 任务**固定出 4 张候选**（`n` 传了也无效，计费按任务）。
@@ -676,6 +780,8 @@ async function handleChannelGeneration(
     kind === 'text' ||
     (kind === 'video' && isVideoUpscaler(model.id)) ||
     (kind === 'image' && isLayerDecompositionModel(model.id)) ||
+    // Suno 音乐：一次任务固定出 2 首、按任务计费 —— 「生成数量」再提交一次就是多付一次钱。
+    (kind === 'audio' && isSunoMusicModel(model.id)) ||
     // GPT Image 2.6 低价版：端点 n 只收 1（n=2 是 400），「生成数量」不能变成多次付费提交
     (kind === 'image' && isZzaiGptImageModel(model.id));
   const wanted = singleShot ? 1 : channelRequestCount(body);
@@ -688,7 +794,7 @@ async function handleChannelGeneration(
   ) {
     const urls: string[] = [];
     const b64: string[] = [];
-    collectInto(parsed, urls, b64);
+    collectInto(parsed, urls, b64, kind);
     // 只补「还差几张」：万一某个模型一次就回了多张，别再画蛇添足多提交
     const missing = Math.max(0, wanted - (urls.length + b64.length));
     const rest = await Promise.all(
@@ -698,7 +804,7 @@ async function handleChannelGeneration(
     );
     const failures = rest.filter((item) => !item.ok) as Array<{ ok: false; error: ChannelAttemptError }>;
     for (const item of rest) {
-      if (item.ok) collectInto(item.parsed, urls, b64);
+      if (item.ok) collectInto(item.parsed, urls, b64, kind);
     }
     if (!urls.length && !b64.length) {
       return fail(

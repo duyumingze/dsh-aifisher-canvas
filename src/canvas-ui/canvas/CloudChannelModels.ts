@@ -52,6 +52,40 @@ export interface ChannelModelLike {
    * 一次产出底图 + N 个图层并按时输出张数计费）。
    */
   imageProfile?: ChannelImageProfileLike;
+  /**
+   * 音频参数表（目前只有 ZZAI 的 MiniMax Speech 2.8 带）：音色下拉 + 台词长度区间。
+   * 没有它时音频节点只能给一条「生成音频 / 背景音乐」的通用壳，而语音合成
+   * **不传 metadata.voice_id 会跑完才 FAILURE**（不是 400），界面上看不出来。
+   */
+  audioProfile?: ChannelAudioProfileLike;
+  /**
+   * 音乐参数表（目前只有 FisherAI 的 Suno `suno-generation` 带）：
+   * 版本词表（v6 / v6-wild / v6-mini）+「一次任务固定出 2 首」。
+   * 有它就按**音乐条目**出界面（模式 = 音乐生成 / 自定义歌词 / 纯伴奏），
+   * 而不是语音合成那条「台词 + 音色」的壳。
+   */
+  musicProfile?: ChannelMusicProfileLike;
+}
+
+/** 与 host 的 `ChannelMusicProfile` 同形（只取界面用得到的那几个字段）。 */
+export interface ChannelMusicProfileLike {
+  versions?: readonly { label: string; value: string }[];
+  defaultVersion?: string;
+  tracksPerJob?: number;
+  fixedCount?: boolean;
+  maxPromptChars?: number;
+  maxLyricsChars?: number;
+  outputNote?: string;
+}
+
+/** 与 host 的 `ChannelAudioProfile` 同形（只取界面用得到的那几个字段）。 */
+export interface ChannelAudioProfileLike {
+  minPromptChars?: number;
+  maxPromptChars?: number;
+  voices?: readonly { label: string; value: string }[];
+  defaultVoice?: string;
+  fixedCount?: boolean;
+  outputNote?: string;
 }
 
 /** 与 host 的 `ChannelImageProfile` 同形（只取界面用得到的那几个字段）。 */
@@ -447,9 +481,92 @@ function textEntry(name: string, channelLabel: string) {
   };
 }
 
-function audioEntry(name: string, channelLabel: string) {
+/**
+ * 音乐生成条目（FisherAI 的 Suno `suno-generation`，v1.111）。
+ *
+ * 与语音合成只差三处界面语义，但三处都决定「能不能用对」：
+ *   - **模式**：`music-generation`（描述词 → 自动作词）/ `lyrics-to-music`（歌词框自己写词）/
+ *     `instrumental`（纯伴奏）。host 按这个值决定 `custom` / `instrumental` 两个开关；
+ *   - **版本**：端点必填且只认 v6 / v6-wild / v6-mini（v5 那批已下线），默认 v6；
+ *   - **不要「生成数量」**：一次任务固定出 2 首、按任务计费，多提交一次就是多付一次钱。
+ *
+ * `cost` 写 0：不写会被 canvasAudioNode 硬编码成 0.2（假的 ¥0.20），真实价格以端点账单为准。
+ */
+function musicEntry(name: string, channelLabel: string, music: ChannelMusicProfileLike) {
+  const versions = music.versions?.length
+    ? music.versions
+    : [{ label: 'Suno v6', value: 'v6' }];
+  const tracks = music.tracksPerJob ?? 2;
   return {
     ...baseEntry(name, channelLabel),
+    description:
+      `自配通道「${channelLabel}」提供的 Suno 音乐生成：提示词写风格/场景就自动作词，` +
+      `也可以切「自定义歌词」自己写词，或「纯伴奏」只要音乐。` +
+      `一次任务固定出 ${tracks} 首（按任务计费）。`,
+    maxInputs: 1,
+    supportedReferenceTypes: ['text'],
+    supportedAudioFormats: ['mp3'],
+    resolutions: [],
+    aspectRatios: [],
+    cost: 0,
+    audioModes: [
+      { label: '音乐生成', value: 'music-generation', allowedInputs: { text: 10 } },
+      { label: '自定义歌词', value: 'lyrics-to-music', allowedInputs: { text: 10 } },
+      { label: '纯伴奏', value: 'instrumental', allowedInputs: { text: 10 } },
+    ],
+    advancedParams: [
+      {
+        key: 'version',
+        label: 'Suno 版本',
+        type: 'select',
+        default: music.defaultVersion ?? versions[0]?.value ?? 'v6',
+        options: versions.map((item) => ({ label: item.label, value: item.value })),
+      },
+      { key: 'title', label: '曲名', type: 'text' },
+      // 风格标签只在「自定义歌词」模式生效（灵感模式下端点会忽略它），文案里写清楚。
+      { key: 'style', label: '风格标签', type: 'text' },
+      {
+        key: 'vocal_gender',
+        label: '人声偏好',
+        type: 'select',
+        default: '',
+        options: [
+          { label: '不指定', value: '' },
+          { label: '男声', value: 'Male' },
+          { label: '女声', value: 'Female' },
+        ],
+      },
+    ],
+  };
+}
+
+function audioEntry(
+  name: string,
+  channelLabel: string,
+  profile?: ChannelAudioProfileLike,
+  music?: ChannelMusicProfileLike,
+) {
+  if (music) return musicEntry(name, channelLabel, music);
+  /**
+   * 语音合成（v1.109，ZZAI 的 `minimax-speech-2.8-turbo` / `-hd`）与「生成音频 / 背景音乐」
+   * 那条通用壳只差三件界面语义，但三件都是必须的：
+   *   - 提示词就是**台词**，端点只收 5–10000 字（少了是 400），所以描述里写清楚；
+   *   - 音色走 `metadata.voice_id`，不传**不会**用默认音色、而是跑完 FAILURE ——
+   *     所以高级设置里必须有一个音色下拉（值从 host 的 `audioProfile.voices` 来）；
+   *   - 一个任务固定 1 条音频，「生成数量」= 提交几次（与图片那套按次提交一致）。
+   */
+  const speech = (profile?.voices?.length ?? 0) > 0;
+  const minChars = profile?.minPromptChars ?? 5;
+  const maxChars = profile?.maxPromptChars ?? 10000;
+  return {
+    ...baseEntry(name, channelLabel),
+    ...(speech
+      ? {
+          description:
+            `自配通道「${channelLabel}」提供的 MiniMax 语音合成：把台词直接写进提示词` +
+            `（${minChars}–${maxChars} 字），音色在高级设置里选，音色不对时端点跑完才报失败。`,
+        }
+      : {}),
     maxInputs: 1,
     supportedReferenceTypes: ['text'],
     supportedAudioFormats: ['mp3', 'wav', 'm4a'],
@@ -457,11 +574,27 @@ function audioEntry(name: string, channelLabel: string) {
     aspectRatios: [],
     // 不写 cost 会被 canvasAudioNode 硬编码成 0.2（假的 ¥0.20）
     cost: 0,
-    audioModes: [
-      { label: '生成音频', value: 'generate-audio', allowedInputs: { text: 10 } },
-      { label: '背景音乐', value: 'instrumental', allowedInputs: { text: 10 } },
-    ],
+    audioModes: speech
+      ? [{ label: '语音合成', value: 'generate-audio', allowedInputs: { text: 10 } }]
+      : [
+          { label: '生成音频', value: 'generate-audio', allowedInputs: { text: 10 } },
+          { label: '背景音乐', value: 'instrumental', allowedInputs: { text: 10 } },
+        ],
     advancedParams: [
+      ...(speech
+        ? [
+            {
+              key: 'voice_id',
+              label: '音色',
+              type: 'select',
+              default: profile?.defaultVoice ?? profile?.voices?.[0]?.value,
+              options: (profile?.voices ?? []).map((voice) => ({
+                label: voice.label,
+                value: voice.value,
+              })),
+            },
+          ]
+        : []),
       { key: 'generateCount', label: '生成数量', type: 'number', default: 1, min: 1, step: 1 },
     ],
   };
@@ -522,7 +655,9 @@ export function buildChannelModelEntries(
             )
           : kind === 'image'
             ? (builder as typeof imageEntry)(name, channel.label, dialect, model.imageProfile)
-            : builder(name, channel.label);
+            : kind === 'audio'
+              ? (builder as typeof audioEntry)(name, channel.label, model.audioProfile, model.musicProfile)
+              : builder(name, channel.label);
       result[kind].push({
         ...entry,
         cloudChannelId: channel.id,

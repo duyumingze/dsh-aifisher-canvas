@@ -192,6 +192,45 @@ export function collectResultRefs(body: unknown): ResultRef[] {
   });
 }
 
+/**
+ * 同一份结果的「别名地址」去重 —— **只对音频生效，按文件名判**。
+ *
+ * 来由（2026-11-24 真机，接 ZZAI 的 `minimax-speech-2.8-turbo`）：语音合成的收尾回执里
+ * 同一份 mp3 出现两次、域名不同 ——
+ *   `data.result_url`             = `https://rh-images.xiaoyaoyou.com/…/db2f8d6c.mp3`
+ *   `data.data.content.audio_url` = `https://rh-images-1252422369.cos.ap-beijing.myqcloud.com/…/db2f8d6c.mp3`
+ * 通用收集按完整 URL 去重，于是「一句话」在画布上变成两条音频（第二条链接过期就是一块哑巴）。
+ * 图层拆分（图片）踩过同一个坑，但它有 zindex 顺序需要保，另有 layerResultUrls 单独处理。
+ *
+ * 为什么只按文件名、且只对音频：图片/视频的同名文件可能真的是两张不同的图（同名不同签名域），
+ * 而音频这边一任务一条、文件名是上游的一次性 uuid，同名即同一份。
+ */
+function audioAliasKey(ref: ResultRef): string {
+  if (!ref.url) return `base64:${ref.base64?.slice(0, 64) ?? ''}`;
+  try {
+    const parsed = new URL(ref.url);
+    const name = parsed.pathname.split('/').pop() ?? ref.url;
+    return name.toLowerCase();
+  } catch {
+    const name = ref.url.split('?')[0].split('/').pop() ?? ref.url;
+    return name.toLowerCase();
+  }
+}
+
+/** 按媒体类型对结果去重（音频去掉「同一份文件的两个域名」，其余类型原样返回）。 */
+export function dedupeResultRefs(refs: readonly ResultRef[], kind: CloudKind): ResultRef[] {
+  if (kind !== 'audio') return [...refs];
+  const seen = new Set<string>();
+  const result: ResultRef[] = [];
+  for (const ref of refs) {
+    const key = audioAliasKey(ref);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(ref);
+  }
+  return result;
+}
+
 /** 从任意形状的响应里取文本结果。 */
 export function extractText(body: unknown): string | null {
   if (!isObject(body)) return null;

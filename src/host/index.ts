@@ -2348,3 +2348,11 @@ export {
   zzaiImageOutputFormat,
   zzaiImageQuality,
 } from './generation/cloudChannels';
+// v1.109：MiniMax Speech 2.8 语音合成（ZZAI 的 minimax-speech-2.8-turbo / -hd）纯函数出口 ——
+// 回归直接 import 产物验「prompt = 台词 + metadata.voice_id」的请求体、音色表与台词长度区间。
+export {
+  isZzaiSpeechModel,
+  ZZAI_SPEECH_PROFILE,
+  ZZAI_SPEECH_VOICES,
+  zzaiAudioProfile,
+} from './generation/cloudChannels';

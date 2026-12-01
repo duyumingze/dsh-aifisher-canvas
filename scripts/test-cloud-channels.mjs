@@ -109,6 +109,36 @@ const layerPolls = new Map();
 const GPT_IMAGE_MODEL_ID = 'zhenzhen-image-g-v2.6-lowprice';
 let gptImageSeq = 0;
 const gptImagePolls = new Map();
+/**
+ * v1.109 语音合成（`minimax-speech-2.8-turbo`）：异步 `POST /v1/audio/generations`
+ * → 顶层 TaskDto → 轮询 `GET /v1/audio/generations/{id}`。
+ * 收尾同一份 mp3 给两个地址（不同签名、同文件名），用来验 `dedupeResultRefs` 的音频分支。
+ */
+const SPEECH_MODEL_ID = 'minimax-speech-2.8-turbo';
+const SPEECH_MODEL_NAME = 'MiniMax 语音 2.8 Turbo';
+let speechSeq = 0;
+const speechPolls = new Map();
+/**
+ * v1.110 声音克隆（FisherAI 的 `minimax-voice-clone`）：同一套异步音频路径，
+ * 但参考音频与克隆参数都在 `metadata` 里，`custom_voice_id` 必填。
+ */
+const CLONE_MODEL_ID = 'minimax-voice-clone';
+let cloneSeq = 0;
+const clonePolls = new Map();
+/**
+ * v1.111 Suno 音乐生成（FisherAI 的 `suno-generation`）：同一套异步音频路径，
+ * 但请求体是它自己的（`version` 必填、`prompt` 的语义由 `custom` 决定），
+ * 收尾一次回**两首**（`data.data.result.music[]`），`data.result_url` 只是第一首。
+ */
+const SUNO_MODEL_ID = 'suno-generation';
+let sunoSeq = 0;
+const sunoPolls = new Map();
+/** v1.111：画布那一段要验 Suno 的音频条目，通道在「收尾」那块建、验完就删。 */
+let musicEntryChannelId = '';
+/** 假 mp3 字节（落盘只验字节与后缀，内容不必是真音频）。 */
+const MP3_BYTES = Buffer.from('dsh-aifisher-canvas fake mp3 payload');
+/** 假 wav 字节（克隆样本：只要能被 /files/upload 读出来即可）。 */
+const WAV_BYTES = Buffer.from('RIFF....WAVEfmt fake wav payload');
 
 // ---------------------------------------------------------------- 假 OpenAI 兼容端点
 
@@ -156,6 +186,11 @@ const upstream = createServer((req, res) => {
     if (req.method === 'GET' && /^\/result-[\w-]+\.png$/.test(req.url)) {
       res.writeHead(200, { 'content-type': 'image/png' });
       return res.end(PNG_BYTES);
+    }
+    // 音频结果（带签名查询串：同一份 mp3 的两个别名地址就是靠 `?sig=` 区分的）
+    if (req.method === 'GET' && /^\/result-[\w-]+\.mp3(\?.*)?$/.test(req.url)) {
+      res.writeHead(200, { 'content-type': 'audio/mpeg' });
+      return res.end(MP3_BYTES);
     }
     // ---- FisherAI 视频：提交回 {id,task_id,status:'queued'}，轮询回**图片那套两层 data**
     //      （data.status 大写 IN_PROGRESS/SUCCESS，收尾地址在 data.result_url 与
@@ -395,6 +430,157 @@ const upstream = createServer((req, res) => {
           progress: '100%',
           usage: { amount: 0.044, currency: '¥' },
           result_url: `${base}/result-${taskId}.png`,
+        },
+      });
+    }
+    // ---- v1.109 ZZAI MiniMax Speech 2.8 语音合成：真实形状（2026-11-24 实测）----
+    //   POST /v1/audio/generations { model, prompt, metadata:{ voice_id } }
+    //     → **顶层 TaskDto**：{ created_at, id, model, status:'queued', task_id }
+    //   GET  /v1/audio/generations/{id}
+    //     → { code:'success', data:{ status:'SUCCESS', usage, result_url,
+    //          data:{ content:{ audio_url } } } }（两个地址 = 同一份 mp3 的两个签名域名）
+    if (
+      req.method === 'POST' &&
+      req.url === '/v1/audio/generations' &&
+      body?.model === SPEECH_MODEL_ID
+    ) {
+      const taskId = `sp-${++speechSeq}`;
+      return json(200, {
+        created_at: Math.floor(Date.now() / 1000),
+        id: taskId,
+        task_id: taskId,
+        model: SPEECH_MODEL_ID,
+        status: 'queued',
+      });
+    }
+    if (req.method === 'GET' && /^\/v1\/audio\/generations\/sp-\d+$/.test(req.url)) {
+      const taskId = req.url.split('/').pop();
+      const polls = (speechPolls.get(taskId) ?? 0) + 1;
+      speechPolls.set(taskId, polls);
+      // 第一次故意 IN_PROGRESS：证明等到了终态，而不是把提交回执当结果
+      if (polls === 1) {
+        return json(200, {
+          code: 'success',
+          message: '',
+          data: { task_id: taskId, status: 'IN_PROGRESS', progress: '50%' },
+        });
+      }
+      return json(200, {
+        code: 'success',
+        message: '',
+        data: {
+          task_id: taskId,
+          status: 'SUCCESS',
+          progress: '100%',
+          usage: { amount: 0.003142, currency: '¥' },
+          fail_reason: '',
+          // 同一份文件的**两个签名地址**（真机：result_url 在 xiaoyaoyou 域、content.audio_url 在 COS 域）
+          result_url: `${base}/result-${taskId}.mp3?sig=a`,
+          data: { content: { audio_url: `${base}/result-${taskId}.mp3?sig=b` } },
+        },
+      });
+    }
+    // ---- v1.110 FisherAI MiniMax 声音克隆（`minimax-voice-clone`）：真机形状（2026-11-24）----
+    //   POST /v1/audio/generations { model, prompt,
+    //     metadata:{ audio_url, custom_voice_id, accuracy, need_noise_reduction,
+    //                need_volume_normalization, tts_model } }
+    //     → 顶层 TaskDto；参考音频只收公网直链（先 POST /files/upload）
+    //   GET  /v1/audio/generations/{id} → data.status=SUCCESS + result_url / content.audio_url
+    if (
+      req.method === 'POST' &&
+      req.url === '/v1/audio/generations' &&
+      body?.model === CLONE_MODEL_ID
+    ) {
+      const taskId = `vc-${++cloneSeq}`;
+      return json(200, {
+        created_at: Math.floor(Date.now() / 1000),
+        id: taskId,
+        task_id: taskId,
+        model: CLONE_MODEL_ID,
+        status: 'queued',
+      });
+    }
+    if (req.method === 'GET' && /^\/v1\/audio\/generations\/vc-\d+$/.test(req.url)) {
+      const taskId = req.url.split('/').pop();
+      const polls = (clonePolls.get(taskId) ?? 0) + 1;
+      clonePolls.set(taskId, polls);
+      if (polls === 1) {
+        return json(200, {
+          code: 'success',
+          message: '',
+          data: { task_id: taskId, status: 'IN_PROGRESS', progress: '50%' },
+        });
+      }
+      return json(200, {
+        code: 'success',
+        message: '',
+        data: {
+          task_id: taskId,
+          status: 'SUCCESS',
+          progress: '100%',
+          usage: { amount: 4.16, currency: '¥' },
+          fail_reason: '',
+          result_url: `${base}/result-${taskId}.mp3?sig=a`,
+          data: { content: { audio_url: `${base}/result-${taskId}.mp3?sig=b` } },
+        },
+      });
+    }
+    // ---- v1.111 FisherAI Suno 音乐（`suno-generation`）：真机 + apimart 文档形状（2026-11-24）----
+    //   POST /v1/audio/generations { model, version, custom, instrumental,
+    //     prompt, title?, style?, vocal_gender? } → { code:200, data:[{ status:'submitted', task_id }] }
+    //   GET  /v1/audio/generations/{id} → data.status=SUCCESS + data.data.result.music[2 首]
+    if (
+      req.method === 'POST' &&
+      req.url === '/v1/audio/generations' &&
+      body?.model === SUNO_MODEL_ID
+    ) {
+      const taskId = `mu-${++sunoSeq}`;
+      return json(200, { code: 200, data: [{ status: 'submitted', task_id: taskId }] });
+    }
+    if (req.method === 'GET' && /^\/v1\/audio\/generations\/mu-\d+$/.test(req.url)) {
+      const taskId = req.url.split('/').pop();
+      const polls = (sunoPolls.get(taskId) ?? 0) + 1;
+      sunoPolls.set(taskId, polls);
+      if (polls === 1) {
+        return json(200, {
+          code: 'success',
+          message: '',
+          data: { task_id: taskId, status: 'IN_PROGRESS', progress: '50%' },
+        });
+      }
+      return json(200, {
+        code: 'success',
+        message: '',
+        data: {
+          task_id: taskId,
+          status: 'SUCCESS',
+          progress: '100%',
+          usage: { amount: 0.407532, currency: '¥' },
+          fail_reason: '',
+          // 真机：`result_url` 只有**第一首**；两首都在 `data.data.result.music[]` 里，
+          // 每首还带一张封面图（`image_url`）—— 封面不能被当成音频结果收下来。
+          result_url: `${base}/result-${taskId}-a.mp3`,
+          data: {
+            code: 200,
+            data: {
+              result: {
+                music: [
+                  {
+                    audio_url: `${base}/result-${taskId}-a.mp3`,
+                    title: 'The Wrong Pie',
+                    duration: 113.6,
+                    image_url: `${base}/cover-${taskId}-a.jpeg`,
+                  },
+                  {
+                    audio_url: `${base}/result-${taskId}-b.mp3`,
+                    title: "It'll Hold",
+                    duration: 114.4,
+                    image_url: `${base}/cover-${taskId}-b.jpeg`,
+                  },
+                ],
+              },
+            },
+          },
         },
       });
     }
@@ -1774,6 +1960,591 @@ console.log('\n=== 通道表：读取 / 探测 / 保存 ===');
     await channelsApi('POST', '', { action: 'delete', id: gptChannel.id });
   }
 
+  // ---- 3f. 音频通道：ZZAI MiniMax Speech 2.8 语音合成（v1.109）----------------
+  //
+  // 用户原话（2026-11-24）：「帮我接这个模型 minimax-speech-2.8-turbo」，
+  // 定价页 https://www.zzai.app/pricing?kind=audio&sort=hottest
+  //
+  // 官方 llms.txt 只有一行 `prompt + metadata.voice_id`，其余全是真机实测（2026-11-24）：
+  //   POST /v1/audio/generations { model, prompt, metadata:{ voice_id } } → 顶层 TaskDto；
+  //   GET  /v1/audio/generations/{id} → data.status='SUCCESS'、data.result_url 与
+  //   data.data.content.audio_url 指向**同一份 mp3**（两个签名域名）；
+  //   prompt 是台词本身、长度 5–10000（1 个字直接 400）；不传 voice_id 是「跑完 FAILURE」
+  //   （不是 400、也不会退回默认音色）。
+  //
+  // 这里钉住四件配错就白花钱/白等的事：路径与顶层 TaskDto、prompt/voice_id 的摆放、
+  // 「同一份文件两个地址」只算一条结果、台词长度不足时提交前就 422。
+  console.log('\n=== 音频通道：ZZAI MiniMax Speech 2.8（minimax-speech-2.8-turbo） ===');
+  {
+    const savedSpeech = await channelsApi('POST', '', {
+      action: 'save',
+      channel: {
+        label: 'ZZAI 语音',
+        baseUrl: CHANNEL_BASE_URL,
+        apiKey: 'sk-speech',
+        dialect: 'zhenzhen',
+        models: [{ id: SPEECH_MODEL_ID, kind: 'audio' }],
+      },
+    });
+    const speechChannel =
+      (savedSpeech.json().channels ?? []).find((item) => item.label === 'ZZAI 语音') ?? {};
+    const speechModel =
+      (speechChannel.models ?? []).find((model) => model.id === SPEECH_MODEL_ID) ?? {};
+    check(
+      '语音合成：通道表带 audioProfile（10 个音色 + 台词 5–10000 字 + 一任务一条）',
+      speechModel.audioProfile?.voices?.length === 10 &&
+        speechModel.audioProfile?.defaultVoice === 'male-qn-qingse' &&
+        speechModel.audioProfile?.minPromptChars === 5 &&
+        speechModel.audioProfile?.maxPromptChars === 10000 &&
+        speechModel.audioProfile?.fixedCount === true,
+      JSON.stringify(speechModel.audioProfile ?? null).slice(0, 260),
+    );
+
+    const speechName = `ZZAI 语音 · ${SPEECH_MODEL_ID}`;
+    const beforeSpeech = received.length;
+    const speechGen = await host.dispatch('POST', '/api/aifisher/canvas/generate-audio', {
+      projectId: PROJECT_ID,
+      nodeId: 'node-speech',
+      prompt: '盐镇的早晨，雾还没散。',
+      audioModel: speechName,
+      audioMode: 'generate-audio',
+      voice_id: 'female-yujie',
+      generateCount: 1,
+    });
+    const speechBody = JSON.parse(speechGen.body);
+    const speechCalls = received.slice(beforeSpeech);
+    const speechPosts = speechCalls.filter(
+      (item) => item.method === 'POST' && item.url === '/v1/audio/generations',
+    );
+    const speechPost = speechPosts[0];
+    check(
+      '语音合成：打到 /v1/audio/generations（baseUrl 带 /v1 不叠层，也不是同步的 /audio/speech）',
+      speechPosts.length === 1 &&
+        !speechCalls.some(
+          (item) => item.url.includes('/v1/v1/') || item.url.includes('/audio/speech'),
+        ),
+      JSON.stringify(speechCalls.map((item) => [item.method, item.url])),
+    );
+    check(
+      '语音合成：请求体只有 model / prompt（= 台词）/ metadata.voice_id（没有 n/size/images）',
+      speechPost?.body?.model === SPEECH_MODEL_ID &&
+        speechPost?.body?.prompt === '盐镇的早晨，雾还没散。' &&
+        speechPost?.body?.metadata?.voice_id === 'female-yujie' &&
+        !('n' in (speechPost?.body ?? {})) &&
+        !('size' in (speechPost?.body ?? {})) &&
+        !('images' in (speechPost?.body ?? {})),
+      JSON.stringify(speechPost?.body ?? null).slice(0, 260),
+    );
+    check(
+      '语音合成：任务号在顶层 task_id → 轮询 /v1/audio/generations/{id} 直到终态',
+      speechCalls.some(
+        (item) => item.method === 'GET' && /^\/v1\/audio\/generations\/sp-\d+$/.test(item.url),
+      ),
+      JSON.stringify(speechCalls.filter((item) => item.method === 'GET').map((item) => item.url)),
+    );
+    check(
+      '语音合成：同一份 mp3 的两个签名地址只算一条结果（按文件名去重，落盘成素材库 audio）',
+      speechGen.status === 200 &&
+        speechBody.resultUrls?.length === 1 &&
+        /\/media\/.+\/audios\/.+\.mp3$/.test(String(speechBody.resultUrl)),
+      `${speechGen.status} ${JSON.stringify(speechBody.resultUrls ?? null).slice(0, 200)}`,
+    );
+    check(
+      '语音合成：回执带 channelDialect=zhenzhen',
+      speechBody.channelDialect === 'zhenzhen' && speechBody.channelLabel === 'ZZAI 语音',
+      `${speechBody.channelDialect} ${speechBody.model}`,
+    );
+
+    // 没选音色 → 兜底 audioProfile.defaultVoice（端点那边不传是「跑完 FAILURE」）
+    const beforeDefaultVoice = received.length;
+    await host.dispatch('POST', '/api/aifisher/canvas/generate-audio', {
+      projectId: PROJECT_ID,
+      nodeId: 'node-speech-default',
+      prompt: '这一段没有选音色，也要能出声。',
+      audioModel: speechName,
+      audioMode: 'generate-audio',
+    });
+    const defaultVoicePost = received
+      .slice(beforeDefaultVoice)
+      .find((item) => item.method === 'POST' && item.url === '/v1/audio/generations');
+    check(
+      '语音合成：没选音色时兜底第一个（不传 voice_id 端点不会用默认音色，只会跑完失败）',
+      defaultVoicePost?.body?.metadata?.voice_id === 'male-qn-qingse',
+      JSON.stringify(defaultVoicePost?.body?.metadata ?? null),
+    );
+
+    // 台词太短：**提交前**挡住（端点那边是一句 HTTP 400 prompt length...）
+    const shortPrompt = await host.dispatch('POST', '/api/aifisher/canvas/generate-audio', {
+      projectId: PROJECT_ID,
+      nodeId: 'node-speech-short',
+      prompt: '好',
+      audioModel: speechName,
+    });
+    const shortBody = JSON.parse(shortPrompt.body);
+    check(
+      '语音合成：台词不足 5 字 → 提交前 422 CHANNEL_SPEECH_TEXT_INVALID（说清是台词长度）',
+      shortPrompt.status === 422 &&
+        shortBody.code === 'CHANNEL_SPEECH_TEXT_INVALID' &&
+        /5–10000/.test(String(shortBody.error)) &&
+        /台词/.test(String(shortBody.hint)),
+      `${shortPrompt.status} ${shortPrompt.body.slice(0, 200)}`,
+    );
+
+    // 生成数量 2：端点一任务只出一条音频，所以**真的提交两次**再合并
+    const beforeTwo = received.length;
+    const twoAudios = await host.dispatch('POST', '/api/aifisher/canvas/generate-audio', {
+      projectId: PROJECT_ID,
+      nodeId: 'node-speech-two',
+      prompt: '这一句要出两条，用来验按次提交。',
+      audioModel: speechName,
+      generateCount: 2,
+    });
+    const twoBody = JSON.parse(twoAudios.body);
+    const twoPosts = received
+      .slice(beforeTwo)
+      .filter((item) => item.method === 'POST' && item.url === '/v1/audio/generations');
+    check(
+      '语音合成：「生成数量 2」真的按次提交两次，合并成两条音频',
+      twoPosts.length === 2 &&
+        twoBody.resultUrls?.length === 2 &&
+        new Set(twoBody.resultUrls).size === 2,
+      `POST 次数=${twoPosts.length} 结果=${JSON.stringify(twoBody.resultUrls ?? null).slice(0, 160)}`,
+    );
+
+    await channelsApi('POST', '', { action: 'delete', id: speechChannel.id });
+  }
+
+  // ---- 3g. 音频通道：FisherAI MiniMax 声音克隆（minimax-voice-clone，v1.110）------
+  //
+  // 用户原话（2026-11-24）：「声音克隆报错了帮我看看」，节点上挂着「克隆试音｜旁白 01」，
+  // 错误是 `HTTP 400 ... minimax voice clone requires exactly one audio_url`。
+  //
+  // 真机探到的契约（先用**不存在的 URL** 探参数，任务跑完 usage.amount=0 全额退款）：
+  //   ① 参考音频在 `metadata.audio_url`（恰好一条，公网直链）；放顶层一律 400；
+  //   ② `metadata.custom_voice_id` 必填、字母开头 + ≥8 位字母数字；
+  //   ③ 精度/降噪/音量标准化/合成模型也都在 `metadata`（顶层同名参数被静默忽略）。
+  //
+  // 这里钉住：参考音频真的被上传并放进 metadata、voice id 兜底/校验、参数全在 metadata、
+  // 收尾两个签名地址只算一条音频。
+  console.log('\n=== 音频通道：FisherAI MiniMax 声音克隆（minimax-voice-clone） ===');
+  {
+    const savedClone = await channelsApi('POST', '', {
+      action: 'save',
+      channel: {
+        label: 'FisherAI 克隆',
+        baseUrl: CHANNEL_BASE_URL,
+        apiKey: 'sk-clone',
+        dialect: 'workfisher',
+        models: [{ id: CLONE_MODEL_ID, kind: 'audio', label: 'MiniMax Voice Clone · API' }],
+      },
+    });
+    const cloneChannel =
+      (savedClone.json().channels ?? []).find((item) => item.label === 'FisherAI 克隆') ?? {};
+    check(
+      '声音克隆：通道存得住（workfisher 方言 + 独立显示名）',
+      cloneChannel.dialectDetected === 'workfisher' &&
+        (cloneChannel.models ?? []).some((model) => model.id === CLONE_MODEL_ID),
+      JSON.stringify(cloneChannel).slice(0, 240),
+    );
+
+    const cloneName = 'MiniMax Voice Clone · API';
+    const cloneScript = '大山曾经是他想要逃离的地方。';
+
+    // 没连参考音频：提交前就 422（端点那边只回一句 requires exactly one audio_url）
+    const noSample = await host.dispatch('POST', '/api/aifisher/canvas/generate-audio', {
+      projectId: PROJECT_ID,
+      nodeId: 'node-clone-empty',
+      prompt: cloneScript,
+      audioModel: cloneName,
+      audioMode: 'voice-clone',
+    });
+    const noSampleBody = JSON.parse(noSample.body);
+    check(
+      '声音克隆：没连参考音频 → 提交前 422 CHANNEL_VOICE_SAMPLE_REQUIRED（说清要连一条音频）',
+      noSample.status === 422 &&
+        noSampleBody.code === 'CHANNEL_VOICE_SAMPLE_REQUIRED' &&
+        /参考音频/.test(String(noSampleBody.error)) &&
+        /上传音频/.test(String(noSampleBody.hint)),
+      `${noSample.status} ${noSample.body.slice(0, 220)}`,
+    );
+
+    const cloneSample = seedLibraryFile('audios', 'clone-sample.wav', WAV_BYTES);
+    const beforeClone = received.length;
+    const cloneGen = await host.dispatch('POST', '/api/aifisher/canvas/generate-audio', {
+      projectId: PROJECT_ID,
+      nodeId: 'node-clone-1',
+      prompt: cloneScript,
+      audioModel: cloneName,
+      audioMode: 'voice-clone',
+      accuracy: 0.85,
+      need_noise_reduction: true,
+      need_volume_normalization: true,
+      tts_model: 'speech-2.8-hd',
+      audios: [cloneSample],
+      generateCount: 1,
+    });
+    const cloneBody = JSON.parse(cloneGen.body);
+    const cloneCalls = received.slice(beforeClone);
+    const cloneUpload = cloneCalls.find(
+      (item) => item.method === 'POST' && item.url === '/v1/files/upload',
+    );
+    const clonePost = cloneCalls.find(
+      (item) => item.method === 'POST' && item.url === '/v1/audio/generations',
+    );
+    check(
+      '声音克隆：参考音频先 POST /files/upload 换公网直链（端点只收直链）',
+      Boolean(cloneUpload),
+      JSON.stringify(cloneCalls.map((item) => [item.method, item.url])),
+    );
+    check(
+      '声音克隆：audio_url 在 metadata 里（不是顶层），且恰好一条',
+      Boolean(clonePost) &&
+        typeof clonePost.body?.metadata?.audio_url === 'string' &&
+        /^https?:\/\//.test(String(clonePost.body?.metadata?.audio_url)) &&
+        !('audio_url' in (clonePost.body ?? {})) &&
+        !('audio_urls' in (clonePost.body ?? {})),
+      JSON.stringify(clonePost?.body ?? null).slice(0, 320),
+    );
+    check(
+      '声音克隆：custom_voice_id 没填时兜底生成「字母开头 + 字母数字 ≥8 位」的 id',
+      /^[A-Za-z][A-Za-z0-9]{7,}$/.test(String(clonePost?.body?.metadata?.custom_voice_id ?? '')),
+      String(clonePost?.body?.metadata?.custom_voice_id ?? '(missing)'),
+    );
+    check(
+      '声音克隆：精度/降噪/音量标准化/合成模型都在 metadata 里（顶层会被静默忽略）',
+      clonePost?.body?.metadata?.accuracy === 0.85 &&
+        clonePost?.body?.metadata?.need_noise_reduction === true &&
+        clonePost?.body?.metadata?.need_volume_normalization === true &&
+        clonePost?.body?.metadata?.tts_model === 'speech-2.8-hd' &&
+        !('accuracy' in (clonePost?.body ?? {})),
+      JSON.stringify(clonePost?.body?.metadata ?? null).slice(0, 320),
+    );
+    check(
+      '声音克隆：任务号在顶层 task_id → 轮询 /v1/audio/generations/{id} 直到终态',
+      cloneCalls.some(
+        (item) => item.method === 'GET' && /^\/v1\/audio\/generations\/vc-\d+$/.test(item.url),
+      ),
+      JSON.stringify(cloneCalls.filter((item) => item.method === 'GET').map((item) => item.url)),
+    );
+    check(
+      '声音克隆：result_url 与 content.audio_url 是同一份 mp3 的两个签名地址 → 只算一条结果',
+      cloneGen.status === 200 &&
+        cloneBody.resultUrls?.length === 1 &&
+        /\/media\/.+\/audios\/.+\.mp3$/.test(String(cloneBody.resultUrl)),
+      `${cloneGen.status} ${JSON.stringify(cloneBody.resultUrls ?? null).slice(0, 200)}`,
+    );
+    check(
+      '声音克隆：回执带 channelDialect=workfisher',
+      cloneBody.channelDialect === 'workfisher' && cloneBody.channelLabel === 'FisherAI 克隆',
+      `${cloneBody.channelDialect} ${cloneBody.model}`,
+    );
+
+    // 用户自己填的 custom_voice_id 原样透传（可用它固定音色名）
+    const beforeNamed = received.length;
+    await host.dispatch('POST', '/api/aifisher/canvas/generate-audio', {
+      projectId: PROJECT_ID,
+      nodeId: 'node-clone-2',
+      prompt: cloneScript,
+      audioModel: cloneName,
+      audioMode: 'voice-clone',
+      custom_voice_id: 'narrator001',
+      audios: [cloneSample],
+    });
+    const namedPost = received
+      .slice(beforeNamed)
+      .find((item) => item.method === 'POST' && item.url === '/v1/audio/generations');
+    check(
+      '声音克隆：用户填的 custom_voice_id 原样透传',
+      namedPost?.body?.metadata?.custom_voice_id === 'narrator001',
+      JSON.stringify(namedPost?.body?.metadata ?? null),
+    );
+
+    // 不合规的 id：提交前 422（否则是端点一句 400，钱没花但看不懂）
+    const badVoiceId = await host.dispatch('POST', '/api/aifisher/canvas/generate-audio', {
+      projectId: PROJECT_ID,
+      nodeId: 'node-clone-3',
+      prompt: cloneScript,
+      audioModel: cloneName,
+      audioMode: 'voice-clone',
+      custom_voice_id: 'probe_voice_001',
+      audios: [cloneSample],
+    });
+    const badVoiceBody = JSON.parse(badVoiceId.body);
+    check(
+      '声音克隆：custom_voice_id 不合规 → 提交前 422 CHANNEL_VOICE_ID_INVALID',
+      badVoiceId.status === 422 &&
+        badVoiceBody.code === 'CHANNEL_VOICE_ID_INVALID' &&
+        /字母开头/.test(String(badVoiceBody.hint)),
+      `${badVoiceId.status} ${badVoiceId.body.slice(0, 220)}`,
+    );
+
+    await channelsApi('POST', '', { action: 'delete', id: cloneChannel.id });
+  }
+
+  // ---- 3h. 音频通道：FisherAI Suno 音乐生成（suno-generation，v1.111）-----------
+  //
+  // 用户原话（2026-11-24）：「suno-generation 帮我接这个模型到画布里，我要生成 AI 音乐」。
+  //
+  // 契约（真机 + apimart 官方文档，2026-11-24）：
+  //   POST {base}/v1/audio/generations
+  //   { model:'suno-generation', version:'v6'|'v6-wild'|'v6-mini',
+  //     custom:false → prompt 是**风格/场景描述**（≤3000 字，模型自己作词）
+  //     custom:true  → prompt 就是**歌词**（≤5000 字；instrumental=true 时可省）
+  //     title?（仅 custom 生效，≤80）/ style?（仅 custom 生效，≤1000）/ vocal_gender?（两种模式都生效） }
+  //   → { code:200, data:[{ status:'submitted', task_id }] }（任务号在 **data[] 数组**里）
+  //   GET {base}/v1/audio/generations/{id}（**不是** /music/tasks/{id}，那条只有 apimart 自家有）
+  //   → data.status=SUCCESS，两首在 `data.data.result.music[]`，`data.result_url` 只是第一首
+  //
+  // 这里钉住五件配错就白花钱/白等的事：版本必填（v5 已下线）、custom 决定 prompt 的语义、
+  // 一次任务出 2 首（「生成数量」不能再提交）、两首都要回来、非 FisherAI 通道直接说清。
+  console.log('\n=== 音频通道：FisherAI Suno 音乐生成（suno-generation） ===');
+  {
+    const savedMusic = await channelsApi('POST', '', {
+      action: 'save',
+      channel: {
+        label: 'FisherAI 音乐',
+        baseUrl: CHANNEL_BASE_URL,
+        apiKey: 'sk-music',
+        dialect: 'workfisher',
+        models: [{ id: SUNO_MODEL_ID, kind: 'audio', label: 'Suno 音乐生成' }],
+      },
+    });
+    const musicChannel =
+      (savedMusic.json().channels ?? []).find((item) => item.label === 'FisherAI 音乐') ?? {};
+    const musicModel =
+      (musicChannel.models ?? []).find((model) => model.id === SUNO_MODEL_ID) ?? {};
+    check(
+      'Suno：通道表带 musicProfile（3 个版本 / 默认 v6 / 一次固定 2 首）',
+      musicModel.musicProfile?.versions?.length === 3 &&
+        musicModel.musicProfile?.defaultVersion === 'v6' &&
+        musicModel.musicProfile?.tracksPerJob === 2 &&
+        musicModel.musicProfile?.fixedCount === true,
+      JSON.stringify(musicModel.musicProfile ?? null).slice(0, 240),
+    );
+
+    const musicName = 'Suno 音乐生成';
+    const musicPrompt = '温暖的城市 lo-fi 钢琴，带雨声，适合深夜写作';
+
+    // 灵感模式（custom=false）：提示词写风格/场景，模型自己作词。
+    // 故意带 generateCount:2 —— 一次任务本来就出 2 首，绝不能变成「提交两次、付两份钱」。
+    const beforeMusic = received.length;
+    const musicGen = await host.dispatch('POST', '/api/aifisher/canvas/generate-audio', {
+      projectId: PROJECT_ID,
+      nodeId: 'node-suno-1',
+      prompt: musicPrompt,
+      audioModel: musicName,
+      audioMode: 'music-generation',
+      version: 'v6',
+      vocal_gender: 'Female',
+      generateCount: 2,
+    });
+    const musicBody = JSON.parse(musicGen.body);
+    const musicCalls = received.slice(beforeMusic);
+    const musicPosts = musicCalls.filter(
+      (item) => item.method === 'POST' && item.url === '/v1/audio/generations',
+    );
+    const musicPost = musicPosts[0];
+    check(
+      'Suno：走 /v1/audio/generations，且「生成数量 2」只提交一次（一次任务固定出 2 首）',
+      musicPosts.length === 1 &&
+        !musicCalls.some((item) => item.method === 'POST' && item.url === '/v1/music/generations'),
+      `POST 次数=${musicPosts.length} ${JSON.stringify(musicCalls.map((item) => [item.method, item.url])).slice(0, 200)}`,
+    );
+    check(
+      'Suno 灵感模式：{model, version, custom:false, instrumental:false, prompt, vocal_gender}，不带 lyrics/n',
+      musicPost?.body?.model === SUNO_MODEL_ID &&
+        musicPost?.body?.version === 'v6' &&
+        musicPost?.body?.custom === false &&
+        musicPost?.body?.instrumental === false &&
+        musicPost?.body?.prompt === musicPrompt &&
+        musicPost?.body?.vocal_gender === 'Female' &&
+        !('lyrics' in (musicPost?.body ?? {})) &&
+        !('n' in (musicPost?.body ?? {})),
+      JSON.stringify(musicPost?.body ?? null).slice(0, 320),
+    );
+    check(
+      'Suno：任务号在 data[0].task_id → 轮询 /v1/audio/generations/{id} 直到终态',
+      musicCalls.some(
+        (item) => item.method === 'GET' && /^\/v1\/audio\/generations\/mu-\d+$/.test(item.url),
+      ),
+      JSON.stringify(musicCalls.filter((item) => item.method === 'GET').map((item) => item.url)),
+    );
+    check(
+      'Suno：两首都要回来（music[] 里的 audio_url），封面图不能混成音频结果',
+      musicGen.status === 200 &&
+        musicBody.resultUrls?.length === 2 &&
+        new Set(musicBody.resultUrls).size === 2 &&
+        musicBody.resultUrls.every((url) => /\/audios\/.+\.mp3$/.test(String(url))),
+      `${musicGen.status} ${JSON.stringify(musicBody.resultUrls ?? null).slice(0, 240)}`,
+    );
+    check(
+      'Suno：回执带 channelDialect=workfisher 与端点模型 id',
+      musicBody.channelDialect === 'workfisher' && musicBody.model === SUNO_MODEL_ID,
+      `${musicBody.channelDialect} ${musicBody.model}`,
+    );
+
+    // 自定义歌词（custom=true）：端点把 prompt 当歌词，所以提示词框那段描述要挪到 style。
+    const beforeLyrics = received.length;
+    const lyricsText = '[Verse]\n霓虹在雨里化开\n[Chorus]\n再走一条街就到家';
+    await host.dispatch('POST', '/api/aifisher/canvas/generate-audio', {
+      projectId: PROJECT_ID,
+      nodeId: 'node-suno-2',
+      prompt: 'city pop，复古合成器',
+      lyrics: lyricsText,
+      audioModel: musicName,
+      audioMode: 'lyrics-to-music',
+      version: 'v6-wild',
+      style: 'synthwave, female vocal',
+      title: '夜行',
+    });
+    const lyricsPost = received
+      .slice(beforeLyrics)
+      .find((item) => item.method === 'POST' && item.url === '/v1/audio/generations');
+    check(
+      'Suno 自定义歌词：custom=true、prompt = 歌词、风格进 style、曲名进 title',
+      lyricsPost?.body?.custom === true &&
+        lyricsPost?.body?.instrumental === false &&
+        lyricsPost?.body?.prompt === lyricsText &&
+        lyricsPost?.body?.style === 'synthwave, female vocal' &&
+        lyricsPost?.body?.title === '夜行' &&
+        lyricsPost?.body?.version === 'v6-wild',
+      JSON.stringify(lyricsPost?.body ?? null).slice(0, 320),
+    );
+
+    // 自定义歌词但没给歌词：提交前 422（端点那边是 prompt is required when custom=true...）
+    const noLyrics = await host.dispatch('POST', '/api/aifisher/canvas/generate-audio', {
+      projectId: PROJECT_ID,
+      nodeId: 'node-suno-3',
+      prompt: '',
+      audioModel: musicName,
+      audioMode: 'lyrics-to-music',
+      version: 'v6',
+    });
+    const noLyricsBody = JSON.parse(noLyrics.body);
+    check(
+      'Suno：自定义歌词却没歌词 → 提交前 422 CHANNEL_MUSIC_LYRICS_REQUIRED',
+      noLyrics.status === 422 &&
+        noLyricsBody.code === 'CHANNEL_MUSIC_LYRICS_REQUIRED' &&
+        /歌词/.test(String(noLyricsBody.hint)),
+      `${noLyrics.status} ${noLyrics.body.slice(0, 240)}`,
+    );
+
+    // 旧版本（静态目录里的默认 v5）：端点已下线，host 要在提交前说清选哪个
+    const oldVersion = await host.dispatch('POST', '/api/aifisher/canvas/generate-audio', {
+      projectId: PROJECT_ID,
+      nodeId: 'node-suno-4',
+      prompt: musicPrompt,
+      audioModel: musicName,
+      version: 'v5',
+    });
+    const oldVersionBody = JSON.parse(oldVersion.body);
+    check(
+      'Suno：v5 这类已下线版本 → 提交前 422 CHANNEL_MUSIC_VERSION_INVALID（列出 v6 / v6-wild / v6-mini）',
+      oldVersion.status === 422 &&
+        oldVersionBody.code === 'CHANNEL_MUSIC_VERSION_INVALID' &&
+        /v6-wild/.test(String(oldVersionBody.error)) &&
+        /下线/.test(String(oldVersionBody.error)),
+      `${oldVersion.status} ${oldVersion.body.slice(0, 240)}`,
+    );
+
+    // 纯伴奏：提示词可以留空（端点：自定义纯音乐可省略 prompt）
+    const beforeInstrumental = received.length;
+    const instrumental = await host.dispatch('POST', '/api/aifisher/canvas/generate-audio', {
+      projectId: PROJECT_ID,
+      nodeId: 'node-suno-5',
+      prompt: '',
+      audioModel: musicName,
+      audioMode: 'instrumental',
+    });
+    const instrumentalPost = received
+      .slice(beforeInstrumental)
+      .find((item) => item.method === 'POST' && item.url === '/v1/audio/generations');
+    check(
+      'Suno 纯伴奏：提示词留空也能提交，instrumental=true 且版本兜底 v6',
+      instrumental.status === 200 &&
+        instrumentalPost?.body?.instrumental === true &&
+        instrumentalPost?.body?.version === 'v6' &&
+        !('prompt' in (instrumentalPost?.body ?? {})),
+      `${instrumental.status} ${JSON.stringify(instrumentalPost?.body ?? null).slice(0, 240)}`,
+    );
+
+    // 同一条模型挂在 ZZAI（用户指定的 https://www.zzai.app 那条通道）上也要能跑：
+    // 两家是同一套上游（提交/轮询都在 /audio/generations），差别只在方言认的路径前缀。
+    const savedZzMusic = await channelsApi('POST', '', {
+      action: 'save',
+      channel: {
+        label: 'ZZAI 音乐',
+        baseUrl: CHANNEL_BASE_URL,
+        apiKey: 'sk-music-zz',
+        dialect: 'zhenzhen',
+        models: [{ id: SUNO_MODEL_ID, kind: 'audio', label: 'ZZAI Suno 音乐' }],
+      },
+    });
+    const zzMusicChannel =
+      (savedZzMusic.json().channels ?? []).find((item) => item.label === 'ZZAI 音乐') ?? {};
+    const beforeZzMusic = received.length;
+    const zzMusicGen = await host.dispatch('POST', '/api/aifisher/canvas/generate-audio', {
+      projectId: PROJECT_ID,
+      nodeId: 'node-suno-zz',
+      prompt: '复古 city pop，夜里开车',
+      audioModel: 'ZZAI Suno 音乐',
+      audioMode: 'music-generation',
+      version: 'v6-mini',
+    });
+    const zzMusicBody = JSON.parse(zzMusicGen.body);
+    const zzCalls = received.slice(beforeZzMusic);
+    const zzPost = zzCalls.find(
+      (item) => item.method === 'POST' && item.url === '/v1/audio/generations',
+    );
+    check(
+      'Suno（ZZAI 方言）：同一条模型同样打到 /v1/audio/generations（baseUrl 带 /v1 不叠层）',
+      Boolean(zzPost) &&
+        zzPost.body?.version === 'v6-mini' &&
+        !zzCalls.some((item) => item.url.includes('/v1/v1/')),
+      JSON.stringify(zzCalls.map((item) => [item.method, item.url])).slice(0, 240),
+    );
+    check(
+      'Suno（ZZAI 方言）：两首都回来、回执带 channelDialect=zhenzhen',
+      zzMusicGen.status === 200 &&
+        zzMusicBody.resultUrls?.length === 2 &&
+        zzMusicBody.channelDialect === 'zhenzhen',
+      `${zzMusicGen.status} ${JSON.stringify(zzMusicBody.resultUrls ?? null).slice(0, 200)}`,
+    );
+    await channelsApi('POST', '', { action: 'delete', id: zzMusicChannel.id });
+
+    // 走错通道（非 workfisher / zhenzhen）：这套 music 路径只在上面两家，提交前直接说清
+    const savedWrong = await channelsApi('POST', '', {
+      action: 'save',
+      channel: {
+        label: '音乐走错通道',
+        baseUrl: CHANNEL_BASE_URL,
+        apiKey: 'sk-music-wrong',
+        dialect: 'openai',
+        models: [{ id: SUNO_MODEL_ID, kind: 'audio', label: 'Suno 走错通道' }],
+      },
+    });
+    const wrongChannel =
+      (savedWrong.json().channels ?? []).find((item) => item.label === '音乐走错通道') ?? {};
+    const wrongDialect = await host.dispatch('POST', '/api/aifisher/canvas/generate-audio', {
+      projectId: PROJECT_ID,
+      nodeId: 'node-suno-6',
+      prompt: musicPrompt,
+      audioModel: 'Suno 走错通道',
+    });
+    const wrongBody = JSON.parse(wrongDialect.body);
+    check(
+      'Suno：非 FisherAI / ZZAI 通道 → 提交前 422 CHANNEL_MUSIC_DIALECT（指路改到那两家）',
+      wrongDialect.status === 422 &&
+        wrongBody.code === 'CHANNEL_MUSIC_DIALECT' &&
+        /work-fisher/.test(String(wrongBody.hint)) &&
+        /seedance/.test(String(wrongBody.hint)),
+      `${wrongDialect.status} ${wrongDialect.body.slice(0, 240)}`,
+    );
+
+    await channelsApi('POST', '', { action: 'delete', id: wrongChannel.id });
+    await channelsApi('POST', '', { action: 'delete', id: musicChannel.id });
+  }
+
   // ---- 3e. 端点额度不足（403）：原话照传 + 补一句人话 -------------------------
   //
   // 2026-10-17 实测 FisherAI 真的会回 `403 insufficient_user_quota`（「用户额度不足，无法预扣 ¥0.048752」）。
@@ -2072,7 +2843,11 @@ console.log('\n=== 通道表：读取 / 探测 / 保存 ===');
       baseUrl: CHANNEL_BASE_URL,
       apiKey: 'sk-gpt-entry',
       dialect: 'zhenzhen',
-      models: [{ id: GPT_IMAGE_MODEL_ID, kind: 'image', label: 'GPT Image 2.6 低价版' }],
+      models: [
+        { id: GPT_IMAGE_MODEL_ID, kind: 'image', label: 'GPT Image 2.6 低价版' },
+        // v1.109：同通道再挂一条音频模型 —— 画布那一段验「音频条目带音色下拉」
+        { id: SPEECH_MODEL_ID, kind: 'audio', label: SPEECH_MODEL_NAME },
+      ],
     },
   });
   const savedGptChannel =
@@ -2083,6 +2858,35 @@ console.log('\n=== 通道表：读取 / 探测 / 保存 ===');
       savedGptChannel.models?.[0]?.imageProfile?.resolutions?.join(',') === '1K,2K,4K',
     JSON.stringify(savedGptChannel.models?.[0]?.imageProfile ?? null),
   );
+  check(
+    '同一通道的语音合成带 audioProfile（画布条目靠它出音色下拉）',
+    savedGptChannel.models?.[1]?.audioProfile?.voices?.length === 10 &&
+      savedGptChannel.models?.[1]?.audioProfile?.defaultVoice === 'male-qn-qingse',
+    JSON.stringify(savedGptChannel.models?.[1]?.audioProfile ?? null).slice(0, 200),
+  );
+
+  // v1.111：再挂一条 Suno 音乐（workfisher 方言，与真实用法一致）——
+  // 画布那一段验「音频条目出音乐模式 + 版本下拉 + 没有生成数量」。
+  const musicEntryChannel = await channelsApi('POST', '', {
+    action: 'save',
+    channel: {
+      label: 'FisherAI 音乐',
+      baseUrl: CHANNEL_BASE_URL,
+      apiKey: 'sk-music-entry',
+      dialect: 'workfisher',
+      models: [{ id: SUNO_MODEL_ID, kind: 'audio', label: 'Suno 音乐生成' }],
+    },
+  });
+  const savedMusicChannel =
+    (musicEntryChannel.json().channels ?? []).find((item) => item.label === 'FisherAI 音乐') ?? {};
+  check(
+    'Suno 音乐：通道表带 musicProfile（3 个版本 / 默认 v6 / 一次 2 首）',
+    savedMusicChannel.models?.[0]?.musicProfile?.versions?.length === 3 &&
+      savedMusicChannel.models?.[0]?.musicProfile?.defaultVersion === 'v6' &&
+      savedMusicChannel.models?.[0]?.musicProfile?.tracksPerJob === 2,
+    JSON.stringify(savedMusicChannel.models?.[0]?.musicProfile ?? null).slice(0, 220),
+  );
+  musicEntryChannelId = savedMusicChannel.id ?? '';
 }
 
 // ---------------------------------------------------------------- 画布侧
@@ -2277,6 +3081,54 @@ console.log('\n=== 画布：模型目录 + 真发一次生成 ===');
       modes: (gptEntry?.imageModes ?? []).map((mode) => [mode?.value, mode?.allowedInputs]),
     }),
   );
+  const speechEntry = registry?.audio?.find((entry) => entry?.name === SPEECH_MODEL_NAME);
+  const speechParams = (speechEntry?.advancedParams ?? []).map((item) => item?.key);
+  const voiceParam = (speechEntry?.advancedParams ?? []).find((item) => item?.key === 'voice_id');
+  check(
+    '语音合成：画布条目只有「语音合成」一档 + 音色下拉（10 个音色，默认 male-qn-qingse）',
+    Boolean(speechEntry) &&
+      (speechEntry.audioModes ?? []).length === 1 &&
+      speechEntry.audioModes?.[0]?.label === '语音合成' &&
+      speechParams[0] === 'voice_id' &&
+      voiceParam?.type === 'select' &&
+      (voiceParam?.options ?? []).length === 10 &&
+      voiceParam?.default === 'male-qn-qingse',
+    JSON.stringify({
+      modes: (speechEntry?.audioModes ?? []).map((mode) => mode?.label),
+      params: speechParams,
+      options: (voiceParam?.options ?? []).length,
+      default: voiceParam?.default ?? null,
+    }).slice(0, 240),
+  );
+  check(
+    '语音合成：画布条目说清「提示词就是台词」（5–10000 字），不是风格描述',
+    /台词/.test(String(speechEntry?.description ?? '')) &&
+      /10000/.test(String(speechEntry?.description ?? '')),
+    String(speechEntry?.description ?? ''),
+  );
+  // v1.111：Suno 音乐条目 —— 三档模式（音乐生成 / 自定义歌词 / 纯伴奏）+ 版本下拉，
+  // 而且**没有「生成数量」**（一次任务固定 2 首，多提交一次就是多付一次钱）。
+  const musicEntry = registry?.audio?.find((entry) => entry?.name === 'Suno 音乐生成');
+  const musicParams = (musicEntry?.advancedParams ?? []).map((item) => item?.key);
+  const versionParam = (musicEntry?.advancedParams ?? []).find((item) => item?.key === 'version');
+  check(
+    'Suno 音乐：画布条目三档模式（音乐生成 / 自定义歌词 / 纯伴奏）',
+    Boolean(musicEntry) &&
+      (musicEntry.audioModes ?? []).map((mode) => mode?.value).join(',') ===
+        'music-generation,lyrics-to-music,instrumental',
+    JSON.stringify((musicEntry?.audioModes ?? []).map((mode) => mode?.label)),
+  );
+  check(
+    'Suno 音乐：版本下拉只给 v6 / v6-wild / v6-mini（默认 v6），且没有「生成数量」',
+    versionParam?.type === 'select' &&
+      versionParam?.default === 'v6' &&
+      (versionParam?.options ?? []).map((item) => item?.value).join(',') ===
+        'v6,v6-wild,v6-mini' &&
+      !musicParams.includes('generateCount'),
+    JSON.stringify({ params: musicParams, options: versionParam?.options ?? null }).slice(0, 240),
+  );
+
+  await channelsApi('POST', '', { action: 'delete', id: musicEntryChannelId });
   const modelShown = await waitFor(
     async () => ((nodeElement()?.textContent ?? '').includes(IMAGE_MODEL_ALIAS) ? true : null),
     8000,
@@ -2927,8 +3779,10 @@ console.log('\n=== 图层拆分（纯函数 + vendor 补丁） ===');
   );
   check(
     'vendor 补丁 3.13：图片 composer 认 promptOptional（空提示词可生成）',
+    // 行尾不写死 LF：这个工作副本是 Windows 拷贝（CRLF），而仓库里 `* text=auto` 是 LF ——
+    // 按字面量比 `\n` 会在 CRLF 的机器上假红（2026-11-24 升级 v1.108 后实测撞到）。
     imageComposerSource.includes('const promptOptional') &&
-      imageComposerSource.includes('const hasInput =\n    promptOptional ||'),
+      /const hasInput =\r?\n\s+promptOptional \|\|/.test(imageComposerSource),
     imageComposerSource.includes('const promptOptional') ? 'ok' : '补丁缺失',
   );
 }
@@ -3036,6 +3890,92 @@ console.log('\n=== GPT Image 2.6 低价版（纯函数） ===');
       gptNoRatio.payload.n === 1 &&
       !('images' in gptNoRatio.payload),
     JSON.stringify(gptNoRatio.payload).slice(0, 220),
+  );
+}
+
+console.log('\n=== MiniMax Speech 2.8（纯函数） ===');
+{
+  const hostMod = await import(pathToFileURL(join(process.cwd(), 'lib/index.js')).href);
+  check(
+    'MiniMax 语音：只认 minimax-speech-2.8-turbo / -hd（大小写/首尾空格都收，不误伤 Mureka / Qwen3 / 语音克隆）',
+    hostMod.isZzaiSpeechModel('minimax-speech-2.8-turbo') &&
+      hostMod.isZzaiSpeechModel('  MINIMAX-SPEECH-2.8-HD  ') &&
+      !hostMod.isZzaiSpeechModel('mureka-v9-song') &&
+      !hostMod.isZzaiSpeechModel('qwen3-tts-flash') &&
+      !hostMod.isZzaiSpeechModel('minimax-voice-clone') &&
+      !hostMod.isZzaiSpeechModel('minimax-music-2.6') &&
+      !hostMod.isZzaiSpeechModel(''),
+  );
+  check(
+    'MiniMax 语音：参数表 = 10 个音色 + 台词 5–10000 字 + 一任务一条',
+    hostMod.ZZAI_SPEECH_PROFILE.voices.length === 10 &&
+      hostMod.ZZAI_SPEECH_PROFILE.defaultVoice === 'male-qn-qingse' &&
+      hostMod.ZZAI_SPEECH_PROFILE.minPromptChars === 5 &&
+      hostMod.ZZAI_SPEECH_PROFILE.maxPromptChars === 10000 &&
+      hostMod.ZZAI_SPEECH_PROFILE.fixedCount === true &&
+      hostMod.zzaiAudioProfile('minimax-speech-2.8-hd') === hostMod.ZZAI_SPEECH_PROFILE &&
+      hostMod.zzaiAudioProfile('mureka-v9-song') === null,
+    JSON.stringify({
+      voices: hostMod.ZZAI_SPEECH_PROFILE.voices.length,
+      default: hostMod.ZZAI_SPEECH_PROFILE.defaultVoice,
+      range: [hostMod.ZZAI_SPEECH_PROFILE.minPromptChars, hostMod.ZZAI_SPEECH_PROFILE.maxPromptChars],
+    }),
+  );
+  const zzChannel = {
+    id: 'zzai-speech',
+    label: 'ZZAI 语音',
+    baseUrl: 'https://api.seedance.nz/v1',
+    apiKey: 'sk-speech-test',
+    paths: {},
+    dialect: 'zhenzhen',
+    timeoutMs: 900000,
+    models: [],
+  };
+  const withVoice = hostMod.buildChannelRequest({
+    channel: zzChannel,
+    model: { id: 'minimax-speech-2.8-turbo', kind: 'audio' },
+    kind: 'audio',
+    body: {
+      prompt: '盐镇的早晨，雾还没散。',
+      voice_id: 'female-yujie',
+      // 音频节点也会把 count 送进来：语音合成**不能**把它变成请求体里的 n
+      generateCount: 3,
+    },
+  });
+  check(
+    'MiniMax 语音：请求体只有 model / prompt（= 台词）/ metadata.voice_id（没有 n / size / lyrics）',
+    withVoice.url === 'https://api.seedance.nz/v1/audio/generations' &&
+      withVoice.dialect === 'zhenzhen' &&
+      withVoice.payload.model === 'minimax-speech-2.8-turbo' &&
+      withVoice.payload.prompt === '盐镇的早晨，雾还没散。' &&
+      JSON.stringify(withVoice.payload.metadata) === '{"voice_id":"female-yujie"}' &&
+      !('n' in withVoice.payload) &&
+      !('lyrics' in withVoice.payload),
+    `${withVoice.url} ${JSON.stringify(withVoice.payload).slice(0, 240)}`,
+  );
+  const noVoice = hostMod.buildChannelRequest({
+    channel: zzChannel,
+    model: { id: 'minimax-speech-2.8-hd', kind: 'audio' },
+    kind: 'audio',
+    body: { prompt: '这一段没有选音色，也要能出声。' },
+  });
+  check(
+    'MiniMax 语音：没给 voice_id 时兜底默认音色（端点不传是「跑完 FAILURE」，不会用默认值）',
+    JSON.stringify(noVoice.payload.metadata) === '{"voice_id":"male-qn-qingse"}',
+    JSON.stringify(noVoice.payload).slice(0, 200),
+  );
+  const otherAudio = hostMod.buildChannelRequest({
+    channel: zzChannel,
+    model: { id: 'mureka-v9-song', kind: 'audio' },
+    kind: 'audio',
+    body: { prompt: 'warm acoustic pop', lyrics: '[Verse]\nCity lights' },
+  });
+  check(
+    'MiniMax 语音：别的音频模型不猜字段（落回通用的 model/prompt/lyrics，不硬塞 metadata.voice_id）',
+    otherAudio.payload.model === 'mureka-v9-song' &&
+      otherAudio.payload.lyrics === '[Verse]\nCity lights' &&
+      !('metadata' in otherAudio.payload),
+    JSON.stringify(otherAudio.payload).slice(0, 200),
   );
 }
 

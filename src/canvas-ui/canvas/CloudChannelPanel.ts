@@ -245,6 +245,21 @@ const ZHENZHEN_PRESET = Object.freeze({
       kind: 'image' as ChannelKind,
       label: 'GPT Image 2.6 低价版',
     },
+    // v1.109：MiniMax Speech 2.8 语音合成（2026-11-24 用户原话「帮我接这个模型
+    // minimax-speech-2.8-turbo」，定价页 /pricing?kind=audio&sort=hottest）——
+    // 异步 `POST /v1/audio/generations`，提示词 = 台词（5–10000 字）、音色走 metadata.voice_id；
+    // 音色不传/传错都是「提交成功、跑完 FAILURE」（usage 0，退款），所以画布上必须给音色下拉。
+    // HD 同形状、只贵在音质（6 字实测 ¥0.0129 vs ¥0.0031），一并给个能直接勾的入口。
+    {
+      id: 'minimax-speech-2.8-turbo',
+      kind: 'audio' as ChannelKind,
+      label: 'MiniMax 语音 2.8 Turbo',
+    },
+    {
+      id: 'minimax-speech-2.8-hd',
+      kind: 'audio' as ChannelKind,
+      label: 'MiniMax 语音 2.8 HD',
+    },
   ]),
 });
 

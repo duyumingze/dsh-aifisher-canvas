@@ -72,6 +72,7 @@ vendor/aifisher/            上游源码（构建时由 scripts/vendor-aifisher.
 | 「工作流节点」面板（配置好的工作流按图卡片陈列，点卡片放上画布） | ➕ 新增（v1.28） | `CanvasWorkflowLibrary.tsx` + `CanvasWorkflowLibraryStore.ts` |
 | 工作流自定义配图（每份工作流一张封面图，卡片与节点共用） | ➕ 新增（v1.28） | `src/host/comfyui/workflowCovers.ts` + `src/host/canvas/workflowCoversRouter.ts` |
 | 云端生图/生视频（方舟直连 + OpenAI 兼容通道，多通道多模型） | ➕ 新增（v1.4 / v1.11） | `src/host/generation/**`, `CloudChannelPanel.ts` |
+| **AI 音乐（Suno）**（音频节点选「Suno 音乐生成」：风格描述自动作词 / 自定义歌词 / 纯伴奏，一次出 2 首；ZZAI 与 FisherAI 同一套上游） | ➕ 新增（v1.111） | `src/host/generation/cloudChannels.ts`（`sunoMusicPayload` / `sunoMusicTracks`）, `CloudChannelModels.ts`, `scripts/verify-live-suno.mjs` |
 | **视频生成历史**（每次生成并进 `resultUrls`，节点头部「历史 N」，摊开可悬停预览 / 下载 / 设为主视频） | ➕ 新增（v1.64） | `src/canvas-ui/canvas/CanvasVideoHistory.ts`, `scripts/patches/aifisher/.../canvasVideoPlayer.tsx`, `scripts/vendor-aifisher.mjs`（3.8w） |
 | **视频参考图数量**（自配通道的视频条目：总输入上限按各模式 `allowedInputs` 之和算，多图参考 = MiniMax H3 的 9 个图片槽；修「只能拖入三张」） | ➕ 修复（v1.65） | `src/canvas-ui/canvas/CloudChannelModels.ts` |
 | **视频截帧**（底部工具条三项菜单：截取首帧 / 截取尾帧 / 首尾帧各一张；单截不造多余节点、尾帧空白自动后退、输出 ≤2048、贴右避让落位、截完聚焦） | ➕ 新增（v1.66） | `src/canvas-ui/canvas/CanvasVideoFrames.ts`, `src/canvas-ui/canvas/CanvasFrameLayout.ts`, `scripts/patches/aifisher/.../canvasVideoPlayer.tsx`, `scripts/vendor-aifisher.mjs`（3.8x） |

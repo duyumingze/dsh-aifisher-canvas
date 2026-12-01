@@ -6,6 +6,144 @@
 > 对不上的（v1.70–v1.76 调色面板迭代、v1.82–v1.83 整页扩图）按批次合并并保留日期，
 > 不再写「未发布」这种既不是版本也不是日期的标题。
 
+## v1.111.0 — 2026-11-24
+
+### 新：画布音频节点接入 Suno 音乐生成（ZZAI 真真AI 的 `suno-generation`）
+
+用户原话（2026-11-24）：**「suno-generation 帮我接这个模型到画布里，我要生成 AI 音乐」**，
+紧接着补了一句 **「https://www.zzai.app 就用这个网站里的」**（即端点 `https://api.seedance.nz/v1`）。
+
+vendor 静态目录里早就有「Suno Generation · API」这一条（带版本 / 纯伴奏 / 曲名 / 风格 / 人声偏好），
+但 host 的 workfisher 音频分支只会发 `{model, prompt, lyrics?}` —— 端点必填的 `version`
+从来没发过，所以在画布上点生成永远是一句 `400 version is required`，界面上看不出缺的是哪一项。
+
+- **真机 + 官方文档对齐的契约**（apimart 的 Suno 文档 + 拿真 key 打 `api.work-fisher.com` 实测）：
+  ```
+  POST {base}/v1/audio/generations
+  { model:'suno-generation', version:'v6'|'v6-wild'|'v6-mini',     ← 必填；v5 那批已下线
+    custom:false → prompt 是风格/场景描述（≤3000 字，模型自己作词）
+    custom:true  → prompt 就是**歌词**（≤5000 字；instrumental=true 时可省）
+    title?（仅 custom 生效，≤80）/ style?（仅 custom 生效，≤1000）/ vocal_gender?（两种模式都生效） }
+  → { code:200, data:[{ status:'submitted', task_id }] }
+  GET {base}/v1/audio/generations/{id}
+  → data.status=SUCCESS，两首在 `data.data.result.music[]`，`data.result_url` 只是第一首
+  ```
+  三处照抄：① 提交与轮询都走 `/audio/generations`（静态目录里那条 `/music/generations`
+  提交能过，但 `GET /music/generations/{id}` 实测 **404**，任务永远等不到结果）；
+  ② 一次任务**固定出 2 首**；③ 结果埋在两层 `data` 里的 `music[]`，只认 `result_url` 会丢一首。
+- **host**（`src/host/generation/cloudChannels.ts` / `cloudGenerationRouter.ts`）：
+  `isSunoMusicModel` + `ChannelMusicProfile`（版本词表 / 一次 2 首 / 字数上限）+
+  `sunoMusicPayload()`（按 `audioMode` 把「描述词 / 歌词」摆到对的位置，版本兜底 v6）+
+  `sunoMusicTracks()`（沿 `data`/`output` 往下找 `result.music[]`，两首都收，封面图不算音频）。
+  提交前把「版本不认识 / 缺描述词 / 缺歌词 / 超字数 / 人声偏好非法 / 通道不是 FisherAI」
+  都挡成 422（各自带可操作 hint）——否则用户只会拿到一句英文 400 或「只回来一首」。
+  「生成数量」在这条路上**强制按一次提交**（多提交一次就是多付一次钱）。
+- **画布**（`src/canvas-ui/canvas/CloudChannelModels.ts`）：音频条目按 `musicProfile` 出
+  **三档模式**（音乐生成 / 自定义歌词 / 纯伴奏）+ 高级设置里的 Suno 版本 / 曲名 / 风格标签 /
+  人声偏好，且**不给「生成数量」**；`cost: 0` 只用于显示（真实价格以端点账单为准）。
+- **通道表**：模型登记在 **ZZAI 真真AI** 那条通道里
+  （`{id:'suno-generation', kind:'audio', label:'Suno 音乐生成'}`）—— 画布音频节点上选
+  「Suno 音乐生成」即可。FisherAI 是同一套上游、同一套请求体，想换成它也只需把这条模型
+  挪到 FisherAI 通道（host 两家都认，`dialect` 决定路径前缀）。
+- **验证**：typecheck src 0；`test-cloud-channels` 260 → **276**（+16：musicProfile / 只提交一次 /
+  请求体字段与语义 / 轮询路径 / 两首都回来 / 自定义歌词把描述挪进 style / 缺歌词 422 /
+  v5 已下线 422 / 纯伴奏免提示词 / **ZZAI 方言同样跑通** / 走错通道 422 / 画布条目的模式与版本下拉）；
+  `test-cloud-generation` 41、`test-canvas-cloud-generation` 26、`test-canvas-generation` 65、
+  `test-canvas-pages` 91、`test-canvas-last-model` 39、`test-canvas-ui-services` 75、
+  `test-cloud-channels-dashscope` 39、`test-cloud-channels-midjourney` 40 全过。
+  **真机跑通两次**（`pnpm verify:suno`）：
+  - ZZAI（用户指定的那家）：灵感模式，**60s**，HTTP 200，回 **2 首 mp3（3.7MB + 3.5MB）**，都落进素材库；
+    轮询中途撞了一次 HTTP 429，退避重试后照常拿到终态（那条重试逻辑本来就是为这种抖动写的）；
+  - FisherAI（同上游对照）：73s，回 2 首（4.0MB + 4.2MB）。
+  另外为探契约花了约 ¥1.2（`custom=true` + `instrumental=true` + 空 prompt 是**合法请求**，
+  见下「踩坑」）。
+- **踩坑记录**：探参数时 `custom=true` + `instrumental=true` + 空 `prompt` 是**合法请求**
+  （会立即建任务并计费），不像别的字段那样 400 —— 以后探 Suno 要用「故意写错的 version」
+  来逼出校验错误，别用「少写字段」的办法。
+- **已知取舍**：音频节点只播 `resultUrl`（第一首），所以画布上「一次出 2 首」你只会看到/听到
+  第一首；**第二首并没有丢** —— 它和第一首一起落进了本项目的 `media/<项目>/audios/`
+  （侧车元数据带 prompt / model，`GET /api/aifisher/canvas/assets/audios?projectId=` 能列出来），
+  素材库里找得到。要像视频那样在节点上「历史 2」翻看，得给音频节点也补一套 history（下一版）。
+- ⚠️ 这轮改了 host 半：**要重启一次 DSH**，然后刷新画布页。
+
+## v1.110.0 — 2026-11-24
+
+### 修：FisherAI 声音克隆（`minimax-voice-clone`）报 `requires exactly one audio_url`
+
+用户原话（2026-11-24）：**「声音克隆报错了帮我看看」**。画布上「克隆试音｜旁白 01」节点失败，
+节点里存的错误是
+`云端通道「FisherAI」生成失败（HTTP 400）：{"code":"invalid_parameter","message":"minimax voice clone requires exactly one audio_url"}`。
+
+- **根因不在模型**：画布音频节点把参考音频放在 `body.audios` 里，但 host 的通道分支只给
+  **视频**节点收参考音频（`kind === 'video'`），音频节点连的那条线在提交前就被丢掉了 ——
+  请求体里只剩 `{model, prompt}`，端点当然说「没有 audio_url」。这个模型是 vendor 静态目录里的
+  条目（带「声音克隆」模式和精度/降噪等高级参数），host 按同名落到 FisherAI 通道，
+  两边对「音频输入怎么发」的理解不一致。
+- **真机探到的契约**（2026-11-24，先用不存在的 URL 探参数，两次任务都 `usage.amount=0` 全额退款，
+  没花克隆的钱）：
+  ① 参考音频在 **`metadata.audio_url`**（字符串、恰好一条、公网直链）—— 放顶层 `audio_url` /
+  `audio_urls` / `audios` 一律 400 `requires exactly one audio_url`；
+  ② `metadata.custom_voice_id` **必填**，且「字母开头 + 至少 8 位字母数字」（`probe_voice_001`
+  带下划线被拒，`probevoice001` 才过）；
+  ③ 克隆精度 / 参考音降噪 / 音量标准化 / 合成模型也都在 `metadata` 里 —— 放顶层不报错，
+  但会被静默忽略、按默认值跑；
+  ④ 收尾是 `data.status` + `data.result_url` + `data.data.content.audio_url`（同一份 mp3 两个签名域）。
+- **改法**：`cloudGenerationRouter.ts` 的参考音频改成视频与音频都收，走同一个
+  `POST /files/upload` 换公网直链；`cloudChannels.ts` 新增 `isWorkfisherVoiceCloneModel` /
+  `voiceCloneVoiceId` 与 workfisher 音频分支 —— 参数全部搬进 `metadata`，
+  `custom_voice_id` 没填时兜底生成（`vc` + 节点 id + 时间戳 base36），填了不合规则**提交前**
+  422 `CHANNEL_VOICE_ID_INVALID`（否则只是端点一句 400）。`buildChannelPayload` 抛出的
+  `ChannelRequestError` 现在会转成 422 回给界面，不再冒成未处理异常。
+- **验证**：typecheck src 0；`test-cloud-channels` 新增 **12 项**（没连音频 422 / 参考音频先上传 /
+  `audio_url` 在 metadata / 兜底与透传 `custom_voice_id` / 非法 id 422 / 参数全在 metadata /
+  轮询顶层 task_id / 两个签名地址只算一条），该套 **260 项全过**；
+  `test-cloud-generation` 41、`test-canvas-cloud-generation` 26、`test-canvas-generation` 65 全过。
+  **没有真跑一次付费克隆**（¥4.16/次）：请求形状是按端点自己的校验信息逐条探出来的，
+  最后一次真生成请用户在画布上按「确认本批生成与费用」。host 改动**需重启 DSH**。
+
+## v1.109.0 — 2026-11-24
+
+### 新：接入 ZZAI 的 MiniMax Speech 2.8 语音合成（`minimax-speech-2.8-turbo` / `-hd`）
+
+用户原话（2026-11-24）：**「帮我接这个模型minimax-speech-2.8-turbo」**，附定价页
+`https://www.zzai.app/pricing?kind=audio&sort=hottest`。
+
+- **一条音频模型**：异步 `POST /v1/audio/generations` → 轮询 `GET /v1/audio/generations/{id}`。
+  画布音频节点上选「MiniMax 语音 2.8 Turbo」即可：台词直接写进提示词，音色在
+  「高级设置 → 音色」里选（10 个系统音色，默认 `male-qn-qingse`）。
+- **请求体就三件**：`{model, prompt, metadata:{voice_id}}`。`prompt` 是**台词本身**（不是风格描述），
+  端点对 5–10000 字之外直接 400（`prompt length must be between 5 and 10000 characters`），
+  所以 host 在提交前先挡成 422 `CHANNEL_SPEECH_TEXT_INVALID`，文案说清是台词长度。
+- **不传 `voice_id` 不会退回默认音色**：任务能提交、跑完才 FAILURE
+  （`voice id does not exist`）。所以 host 兜底 `audioProfile.defaultVoice`，画布上同时给音色下拉 ——
+  否则用户看到的是一句「模型坏了」，而真正缺的是一个字段。
+- **同一份 mp3 的两个地址只算一条结果**：收尾里 `data.result_url`（xiaoyaoyou 域名）与
+  `data.data.content.audio_url`（COS 域名）指向同一份文件，通用收集按完整 URL 去重会算成两条 →
+  画布上多出一个「同一句话」的音频。新增 `dedupeResultRefs`：**只对音频**按文件名去重
+  （图片/视频不动，它们同名的两个 URL 真是两张不同素材）；按次提交的合并路径也走同一套。
+- **真机付费验证**（本次合计约 **¥0.053**，钱包实数）：
+  ① 22 字台词 → 约 6 秒回 mp3（`data.result_url` + `data.data.content.audio_url` 两个地址），
+  扣 **¥0.01157**；
+  ② 6 字台词扣 **¥0.003142**（10 个音色各试一条，全成功）—— 短台词基本就是最低消费；
+  ③ 第一轮拿 1 个字试 14 个候选音色 → 全部 HTTP 400（**顺带确认了台词下限 5 字**，
+  这一轮不花钱）；
+  ④ 故意传错音色 → 提交成功、跑完 FAILURE `voice id does not exist`，`usage.amount = 0`（退款）——
+  这就是「试音色不花钱」的依据；
+  ⑤ 收尾又用**产物里的同一个构造器**真跑了一条 19 字台词：7.1 秒成功，扣 **¥0.01**，
+  两个地址文件名一致（去重后正好 1 条）；
+  ⑥ HD 只跑了 estimate（¥0.0129/条，约为 Turbo 的 2–4 倍），没真跑。
+- 落点：`cloudChannels.ts`（`isZzaiSpeechModel` / `ZZAI_SPEECH_PROFILE` / `ZZAI_SPEECH_VOICES` /
+  `zzaiAudioProfile` + zhenzhen 音频分支 + `publicChannel` 的 `audioProfile`）、
+  `cloudResult.ts`（`dedupeResultRefs`）、`cloudGenerationRouter.ts`（台词长度 422 + 音频去重）、
+  `CloudChannelModels.ts`（`audioEntry` 带音色下拉）、`CloudChannelPanel.ts`（ZZAI 预设补两条音频）、
+  `src/host/index.ts`（纯函数出口）；本机 `cloud-channels.json` 的 zzai 通道加第 11 条模型
+  （备份 `.bak-v1109`）。host 改动**需重启 DSH**；client 产物刷新画布页即生效。
+- **验证**：typecheck src 0；`test-cloud-channels` 新增 **17 项**（`audioProfile` / 请求体三件 /
+  顶层 TaskDto 轮询 / 两个地址去重 / 兜底音色 / 台词长度 422 / 「生成数量 2」按次提交 /
+  画布条目的音色下拉与文案 / 5 条纯函数断言），全量 **244 项通过**。顺手把一条按 LF 写死的
+  vendor 断言（补丁 3.13）改成不吃行尾 —— 这个工作副本是 Windows 拷贝（CRLF），
+  升级 v1.108 之后它会假红。
+
 ## v1.108.0 — 2026-11-23
 
 ### 性能：手势期不再 setState（P0 v2）

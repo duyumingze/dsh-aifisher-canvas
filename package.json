@@ -1,6 +1,6 @@
 {
   "name": "dsh-aifisher-canvas",
-  "version": "1.108.0",
+  "version": "1.111.0",
   "description": "把专业 AI 创作无限画布做成 DSH 插件：DSH 原生 Agent 通过 canvas_control 直接接管画布（建节点、连线、填参、整理素材），支持本地 ComfyUI 与多云端生成。",
   "keywords": [
     "dsh",
@@ -110,6 +110,7 @@
     "test:cloud-channels-dashscope": "node scripts/test-cloud-channels-dashscope.mjs",
     "test:cloud-channels-midjourney": "node scripts/test-cloud-channels-midjourney.mjs",
     "verify:channel": "node scripts/verify-live-channel.mjs",
+    "verify:suno": "node scripts/verify-live-suno.mjs",
     "verify:modelscope": "node scripts/verify-live-modelscope.mjs",
     "verify:zoom": "node scripts/verify-live-zoom.mjs",
     "verify:workflow-library": "node scripts/verify-live-workflow-library.mjs",
