@@ -27,7 +27,7 @@ import { installSaveTelemetry } from './saveTelemetry';
 import { canvasGridReport, mountCanvasGrid } from './canvasGrid';
 import { canvasGestureReport, installCanvasGesture } from './gesture';
 import { canvasThumbsReport, installCanvasThumbs } from './thumbs';
-import { mountBootSplash } from './bootSplash';
+import { mountBootSplash, bootSplashReport } from './bootSplash';
 import { generationDotsReport, installCanvasGenerationDots } from './genDots';
 import {
   canvasUiScaleReport,
@@ -157,6 +157,9 @@ export function canvasAppBuildInfo(): Record<string, unknown> {
     pages: canvasPagesReport(),
     // 画布首屏（v1.85）：底下是不是 vendor 旧看板、自动开过项目库没有、拦下过几次开设置请求
     home: canvasHomeReport(),
+    // 启动动画（v1.91 / 开关 v1.110）：开关、本次页面播过没有、层现在在不在 DOM 里
+    // （「动画没出来 / 又播了一次」时先看这一段）
+    bootSplash: bootSplashReport(),
     // 打开画布的当前屏（null = 画布视图）
     page: currentCanvasPage()?.id ?? null,
   };

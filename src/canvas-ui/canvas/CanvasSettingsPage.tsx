@@ -76,6 +76,12 @@ import {
   subscribeUiScale,
 } from '../../client/canvas/uiScale';
 import {
+  bootSplashEnabled,
+  resetBootSplashEnabled,
+  subscribeBootSplash,
+  toggleBootSplashEnabled,
+} from '../../client/canvas/bootSplashSettings';
+import {
   canvasEffects,
   resetCanvasEffects,
   setCanvasEffect,
@@ -194,6 +200,12 @@ export function CanvasSettingsPage(react: Runtime, props: CanvasSettingsPageProp
 
   const scale = react.useSyncExternalStore(subscribeUiScale, currentUiScale, currentUiScale);
   const effects = react.useSyncExternalStore(subscribeCanvasEffects, canvasEffects, canvasEffects);
+  // 启动动画开关（v1.110）：播放侧在 client/canvas/bootSplash.ts，与这里共用同一个 localStorage 键。
+  const bootSplash = react.useSyncExternalStore(
+    subscribeBootSplash,
+    bootSplashEnabled,
+    bootSplashEnabled,
+  );
 
   const [comfy, setComfy] = react.useState<ComfyStatus | null>(null);
   const [dataDir, setDataDir] = react.useState<DataDirInfo | null>(null);
@@ -367,10 +379,26 @@ export function CanvasSettingsPage(react: Runtime, props: CanvasSettingsPageProp
       .finally(() => setBusy(''));
   }, [say]);
 
+  /**
+   * 启动动画开关（v1.110）。
+   *
+   * 回执不承诺「立刻再播一遍」：播放侧是**一次页面加载只播一次**（切对话再进来不重播，
+   * 刷新页面才算新的一次启动）。同一次运行里已经播过的话，打开开关也不会当场重播。
+   */
+  const onBootSplash = react.useCallback(() => {
+    const next = toggleBootSplashEnabled();
+    say(
+      next
+        ? '启动动画已开启（每次启动只播一次）'
+        : '启动动画已关闭（打开无限画布时不再播放开场动画）',
+    );
+  }, [say]);
+
   const onReset = react.useCallback(() => {
     resetUiScale();
     resetCanvasEffects();
-    say('界面缩放与画布互动已恢复默认（背景图与目录不受影响）');
+    resetBootSplashEnabled();
+    say('界面缩放、画布互动与启动动画已恢复默认（背景图与目录不受影响）');
   }, [say]);
 
   const onClearLastModel = react.useCallback(() => {
@@ -800,6 +828,48 @@ export function CanvasSettingsPage(react: Runtime, props: CanvasSettingsPageProp
       ),
     );
 
+  /**
+   * 启动动画（v1.110）：用户 2026-11-26「添加一个是否播放启动动画的设置按钮」。
+   *
+   * 开关只写 localStorage（`aifisher.bootSplash`），不进画布数据目录 —— 这是本机观感偏好，
+   * 跟项目、生成结果无关。「这一次页面已经播过」不在设置里表达：那是播放状态、不是偏好
+   * （见 src/client/canvas/bootSplash.ts 的 playedThisPageLoad）。
+   */
+  const bootSplashRow = visible('启动动画', '开场 播放 关闭 打开画布 重播') &&
+    h(
+      'div',
+      {
+        className: 'afs-row',
+        key: 'boot-splash',
+        'data-fisherai-settings-boot-splash': bootSplash ? 'on' : 'off',
+      },
+      h(
+        'div',
+        { className: 'afs-row-main' },
+        h('div', { className: 'afs-row-t' }, '启动动画'),
+        h(
+          'div',
+          { className: 'afs-row-h' },
+          '打开无限画布时先播一段开场动画；每次启动只播一次，切到别的对话再点回来不会重播',
+        ),
+      ),
+      h(
+        'div',
+        { className: 'afs-row-ctl' },
+        h('span', { className: 'afg-f11 afg-dim' }, bootSplash ? '播放' : '已关闭'),
+        h('button', {
+          type: 'button',
+          role: 'switch',
+          'aria-checked': bootSplash,
+          'aria-label': '启动动画',
+          title: bootSplash ? '关闭启动动画' : '打开启动动画',
+          'data-fisherai-settings-boot-splash-toggle': bootSplash ? 'on' : 'off',
+          className: bootSplash ? 'afg-switch afg-on' : 'afg-switch',
+          onClick: onBootSplash,
+        }),
+      ),
+    );
+
   const backgroundRow = visible('画布背景图', '替换点阵底色 JPG PNG WebP') &&
     h(
       'div',
@@ -860,7 +930,7 @@ export function CanvasSettingsPage(react: Runtime, props: CanvasSettingsPageProp
       h('h2', {}, '外观与主题'),
       h('span', { className: 'afg-hint' }, '与调色合成器共用一套皮肤'),
     ),
-    h('div', { className: 'afs-rows' }, themeRow, scaleRow, gridRow, backgroundRow),
+    h('div', { className: 'afs-rows' }, themeRow, scaleRow, gridRow, bootSplashRow, backgroundRow),
     themePreview,
   );
 

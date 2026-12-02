@@ -8,48 +8,37 @@
  *   - 只用一支 rAF 画点阵 + CSS 过渡，无图片、无音频、无第三方依赖。
  *   - 固定 1280×720 设计稿整体等比缩放，面板多大都不变形。
  *
- * 三条硬约束（踩过的坑都在这儿）：
+ * 四条硬约束（踩过的坑都在这儿）：
  *   1. **失败一律放行**：任一步抛错、或总时长超 6s，都必须把这一层摘掉，
  *      绝不能留下黑屏把画布锁死（dsh-startup-screen 修了三版才修好这个）。
- *   2. 只加 DOM，不碰 vendor 树；层挂成 container 的最后一个孩子 + 高 z-index。
+ *   2. 只加 DOM，不碰 vendor 树；层挂到 body 上、position:fixed + 高 z-index（见下方挂载点注释）。
  *   3. 卸载时把 rAF / 定时器 / 监听器 / 样式全撤掉，否则退出画布会留下孤儿。
+ *   4. **一次页面加载只播一次**（见 playedThisPageLoad 的注释）。
  */
+
+import { bootSplashEnabled, bootSplashSettingReport } from './bootSplashSettings';
 
 const STYLE_ID = 'afb-style';
 const ROOT_ID = 'afb-root';
-const SESSION_KEY = 'aifisher.boot-splash.played';
 
-/** 想改成「一个会话只播一次」，把它打开即可。 */
-const ONCE_PER_SESSION = false;
+/**
+ * 本次**页面加载**里播过没有。
+ *
+ * 用户 2026-11-26 报的 bug：「打开插件后的启动动画在切换左侧对话之后再次点击会重新播放一次」。
+ * 根因不在动画本身，而在 DSH 的导航语义：点左侧会话走 `replaceMain(…, 'reveal')`
+ * → `layout.selectPanel(null)`，画布面板**整个卸载**，再点侧边栏图标是**一次新的 mountCanvas**。
+ * 旧实现在每次挂载时都无脑播，所以切一次对话 = 又看一遍 4 秒开场。
+ *
+ * 用模块级布尔而不是 sessionStorage：画布应用（lib/canvas/canvas-app.js）由
+ * canvas-app-loader 按页面缓存一次，卸载面板不会重新 import 这个模块 —— 所以
+ *   - 同一次页面里：切对话 / 退出再进来 **不重播**（修的正是这个）；
+ *   - 刷新页面（等于重新启动）：模块重新求值，**照常播**（开场动画的语义还在）。
+ * 不落盘、不跨页面：换一个标签页 / 重开 DSH 都算新的一次启动。
+ */
+let playedThisPageLoad = false;
 /** 总时长（与时间轴末幕对齐）+ 兜底上限。 */
 const TOTAL_MS = 4200;
 const HARD_CAP_MS = 6000;
-
-/** 关掉的开关：设置里写 localStorage aifisher.bootSplash = '0' 即不播。 */
-function disabledByUser(): boolean {
-  try {
-    return window.localStorage.getItem('aifisher.bootSplash') === '0';
-  } catch {
-    return false;
-  }
-}
-
-function playedThisSession(): boolean {
-  if (!ONCE_PER_SESSION) return false;
-  try {
-    return window.sessionStorage.getItem(SESSION_KEY) === '1';
-  } catch {
-    return false;
-  }
-}
-
-function markPlayed(): void {
-  try {
-    window.sessionStorage.setItem(SESSION_KEY, '1');
-  } catch {
-    /* 隐私模式下写不进去，忽略 */
-  }
-}
 
 const CSS = `
 #${ROOT_ID}{
@@ -193,7 +182,7 @@ function arcPath(radius: number, from: number, sweep: number): string {
 export function mountBootSplash(container: HTMLElement): () => void {
   try {
     if (!container.isConnected) return () => {};
-    if (disabledByUser() || playedThisSession()) return () => {};
+    if (!bootSplashEnabled() || playedThisPageLoad) return () => {};
     if (document.getElementById(ROOT_ID)) return () => {};
 
     const style = el('style');
@@ -476,7 +465,6 @@ export function mountBootSplash(container: HTMLElement): () => void {
       if (finished) return;
       finished = true;
       alive = false;
-      markPlayed();
       window.cancelAnimationFrame(raf);
       timers.forEach((id) => window.clearTimeout(id));
       window.clearTimeout(hardCap);
@@ -496,6 +484,12 @@ export function mountBootSplash(container: HTMLElement): () => void {
       }, 640);
     }
 
+    /*
+     * 全部装好了才记「播过」：前面任何一步抛错都还没到这一行，
+     * catch 里会把层摘掉，用户下次再点进来还能重试（而不是被永久跳过）。
+     */
+    playedThisPageLoad = true;
+
     return () => {
       try {
         finish();
@@ -513,4 +507,17 @@ export function mountBootSplash(container: HTMLElement): () => void {
     console.error('[aifisher-canvas] 启动动画挂载失败，已跳过', error);
     return () => {};
   }
+}
+
+/**
+ * 排查/回归读数：开关、本次页面播过没有、现在 DOM 里有没有那一层。
+ * 由 mount.tsx 塞进 `canvasAppBuildInfo()`，agent 读诊断接口就能判断
+ * 「是设置关了、还是已经播过、还是根本没挂上」。
+ */
+export function bootSplashReport(): Record<string, unknown> {
+  return {
+    ...bootSplashSettingReport(),
+    playedThisPageLoad,
+    mounted: Boolean(document.getElementById(ROOT_ID)),
+  };
 }

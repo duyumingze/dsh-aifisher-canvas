@@ -454,6 +454,23 @@ const setInputValue = (element, value) => {
   }
   check('关掉辉光后落盘 pointerGlow=false', effects.pointerGlow === false, JSON.stringify(effects));
 
+  // 启动动画开关（v1.110）：默认 on；关掉写 aifisher.bootSplash='0'；恢复默认删键回到「播」
+  const splash = doc.querySelector('[data-fisherai-settings-boot-splash]');
+  check(
+    '启动动画行在，初始为 on',
+    splash?.getAttribute('data-fisherai-settings-boot-splash') === 'on',
+    String(splash?.getAttribute('data-fisherai-settings-boot-splash')),
+  );
+  click(doc.querySelector('[data-fisherai-settings-boot-splash-toggle]'));
+  await settle(200);
+  check(
+    '关掉启动动画后落盘 aifisher.bootSplash=0',
+    window.localStorage.getItem('aifisher.bootSplash') === '0',
+    window.localStorage.getItem('aifisher.bootSplash'),
+  );
+  const splashInfo = canvasApp.canvasAppBuildInfo?.()?.bootSplash ?? {};
+  check('构建信息 bootSplash.enabled=false', splashInfo.enabled === false, JSON.stringify(splashInfo));
+
   // 旧版设置（v1.85）：入口整块移除，里面还在用的面板改由这一页给宿主
   check('不再有「高级设置 / 打开旧版设置」入口', !doc.querySelector('[data-fisherai-settings-advanced]'));
   check(
@@ -478,6 +495,14 @@ const setInputValue = (element, value) => {
   click(doc.querySelector('[data-fisherai-settings-reset]'));
   await settle(220);
   check('恢复默认把缩放写回 1', window.localStorage.getItem('af.uiScale') === '1', window.localStorage.getItem('af.uiScale'));
+  check(
+    '恢复默认把启动动画删回默认（播）',
+    window.localStorage.getItem('aifisher.bootSplash') === null &&
+      doc.querySelector('[data-fisherai-settings-boot-splash]')?.getAttribute('data-fisherai-settings-boot-splash') === 'on',
+    `${window.localStorage.getItem('aifisher.bootSplash')} / ${doc
+      .querySelector('[data-fisherai-settings-boot-splash]')
+      ?.getAttribute('data-fisherai-settings-boot-splash')}`,
+  );
 
   // 页面里能跳回项目库
   const toProjects = [...page?.querySelectorAll('button') ?? []].find(
