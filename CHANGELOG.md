@@ -6,6 +6,34 @@
 > 对不上的（v1.70–v1.76 调色面板迭代、v1.82–v1.83 整页扩图）按批次合并并保留日期，
 > 不再写「未发布」这种既不是版本也不是日期的标题。
 
+## v1.117.0 — 2026-12-02
+
+### 新：ZZAI 接上 GPT Image 2.5 三档（低价 / Sunburst / Flare）
+
+用户原话（2026-12-02）：**「接一下zhenzhen-image-g-v2.5-lowprice这个模型」**、
+**「zhenzhen-image-g-v2.5-sunburst」**、**「zhenzhen-image-g-v2.5-flare」**、**「这三个模型」**
+（定价页 https://www.zzai.app/pricing?kind=image&sort=hottest ）。
+
+三条 SKU 与 v1.105 接的 `zhenzhen-image-g-v2.6-lowprice` 共用一套请求形状
+（`POST /v1/image/generations`，`size` / `resolution` / `quality` / `output_format` / `n=1`
+都在**顶层**），所以 host 侧把识别从「单个 2.6 低价版」扩成「GPT Image g 系」：
+
+- **识别**：`/^zhenzhen-image-g-v2\.(?:5-(?:lowprice|sunburst|flare)|6-lowprice)$/i`。
+  不误伤 `zhenzhen-image-g-v2-lowprice` / `-preview` 这类同前缀的别的模型。
+- **参数表按 SKU 分开**（`zzaiImageProfile`）：
+  - **2.5 低价版**：1K/2K/4K；1K ≈¥0.045、2K ≈¥0.105、4K ≈¥0.158；
+    **不发 `quality` / `output_format`** —— 定价表没有这两个维度，少一个字段少一处 400 的可能。
+  - **2.5 Sunburst 精修版 / Flare 快速版**：画质六档（auto…max）+ 输出格式三档照旧给；
+    单价按「档位 × 画质 × 有无参考图」浮动，界面只给一句区间说明，不写死一个数。
+- **画布条目**：显示名、价格、描述都读 host 参数表（不再写死「GPT Image 2.6 低价版」）；
+  「生成数量」仍然不给（端点 `n` 固定 1，多提交就是多付费）。
+- **设置页「+ ZZAI 真真AI」预设**多了这三条；本机已有通道也已补齐（备份
+  `cloud-channels.json.bak-v25-20261202`）。
+- host 半（`lib/index.js`）变了，**要重启 DSH 才生效**；画布页刷新即可。
+- 回归：`test:cloud-channels` 新增 6 项（族识别 / 2.5 三档参数表 / 低价版请求不带画质 /
+  Sunburst 带画质 / 画布条目没有画质下拉 / 通道表带 imageProfile），
+  `test:model-hints` 抽查 30 → 33 条。
+
 ## v1.116.0 — 2026-12-02
 
 ### 新：设置里可以关掉启动动画；同一次页面加载只播一次

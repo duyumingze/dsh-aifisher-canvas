@@ -245,6 +245,26 @@ const ZHENZHEN_PRESET = Object.freeze({
       kind: 'image' as ChannelKind,
       label: 'GPT Image 2.6 低价版',
     },
+    // v1.117：GPT Image 2.5 三档（2026-12-02 用户原话「接一下 zhenzhen-image-g-v2.5-lowprice
+    // 这个模型」+「zhenzhen-image-g-v2.5-sunburst」「zhenzhen-image-g-v2.5-flare」「这三个模型」，
+    // 定价页 https://www.zzai.app/pricing?kind=image&sort=hottest ）——
+    // 与 2.6 低价版同一套 `POST /v1/image/generations` 顶层参数，差别只在价格与画质档：
+    // 低价版最便宜（1K ≈¥0.045）；Sunburst 精细编辑、Flare 日常快出，两者可按画质/输出格式选。
+    {
+      id: 'zhenzhen-image-g-v2.5-lowprice',
+      kind: 'image' as ChannelKind,
+      label: 'GPT Image 2.5 低价版',
+    },
+    {
+      id: 'zhenzhen-image-g-v2.5-sunburst',
+      kind: 'image' as ChannelKind,
+      label: 'GPT Image 2.5 Sunburst 精修版',
+    },
+    {
+      id: 'zhenzhen-image-g-v2.5-flare',
+      kind: 'image' as ChannelKind,
+      label: 'GPT Image 2.5 Flare 快速版',
+    },
     // v1.109：MiniMax Speech 2.8 语音合成（2026-11-24 用户原话「帮我接这个模型
     // minimax-speech-2.8-turbo」，定价页 /pricing?kind=audio&sort=hottest）——
     // 异步 `POST /v1/audio/generations`，提示词 = 台词（5–10000 字）、音色走 metadata.voice_id；

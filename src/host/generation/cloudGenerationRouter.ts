@@ -836,14 +836,14 @@ async function handleChannelGeneration(
   // （每次都会按秒计费，而同一个源视频再超分一次没有意义）。
   // 图层拆分同理：一次请求就产出「1 张底图 + 最多 16 个图层」并按**实际输出张数**计费
   // （2026-11-21 实测 11 张 ¥1.232），「生成数量」在这条路上等于「把同一张图拆 N 遍、付 N 次钱」。
-  // GPT Image 2.6 低价版再同理：端点 n 固定 1，多出来的「张数」只可能是重复付费提交。
+  // GPT Image「g」系（2.5 三档 + 2.6 低价版）再同理：端点 n 固定 1，「张数」只可能是重复付费提交。
   const singleShot =
     kind === 'text' ||
     (kind === 'video' && isVideoUpscaler(model.id)) ||
     (kind === 'image' && isLayerDecompositionModel(model.id)) ||
     // Suno 音乐：一次任务固定出 2 首、按任务计费 —— 「生成数量」再提交一次就是多付一次钱。
     (kind === 'audio' && isSunoMusicModel(model.id)) ||
-    // GPT Image 2.6 低价版：端点 n 只收 1（n=2 是 400），「生成数量」不能变成多次付费提交
+    // GPT Image「g」系：端点 n 只收 1（n=2 是 400），「生成数量」不能变成多次付费提交
     (kind === 'image' && isZzaiGptImageModel(model.id));
   const wanted = singleShot ? 1 : channelRequestCount(body);
   // 魔搭与 FisherAI 都不认「一次多张」：魔搭忽略 n，FisherAI 的低价扩展版一个任务只回一张；

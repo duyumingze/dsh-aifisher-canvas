@@ -242,6 +242,9 @@ console.log('\n=== A) 纯逻辑：取到的是具体那一条 / 认不出来就�
     ['GPT-Image-2.5-Sunburst 高精度成品版', /高精度成品档/],
     ['GPT-Image-2.5-flare 低价版', /低价档/],
     ['GPT-Image-2.5-lowprice 高速标准版', /高速标准档/],
+    ['GPT Image 2.5 Sunburst 精修版', /高精度成品档/],
+    ['GPT Image 2.5 Flare 快速版', /低价档/],
+    ['GPT Image 2.5 低价版', /高速标准档/],
     ['GPT Image 2.6 低价版', /2\.6 低价档/],
     ['豆包图片5.0-pro(方舟直连)', /中文提示词友好/],
     ['豆包图片4.0(多参考)', /老版多参考/],
@@ -265,7 +268,7 @@ console.log('\n=== A) 纯逻辑：取到的是具体那一条 / 认不出来就�
     const hint = modelHintFor(name);
     if (!pattern.test(hint)) misses.push(`${name} → ${hint || '(空)'}`);
   }
-  check('家族内部按「具体 > 笼统」取说明（30 条抽查）', misses.length === 0, misses.join(' | '));
+  check('家族内部按「具体 > 笼统」取说明（33 条抽查）', misses.length === 0, misses.join(' | '));
 
   check(
     '认不出来的模型回空串（界面就不显示那一行，绝不瞎猜）',

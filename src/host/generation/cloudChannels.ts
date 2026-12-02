@@ -751,6 +751,18 @@ export interface ChannelImageProfile {
    * 界面上就别给「生成数量」—— 那个控件在这条路上只会让人以为能一次出多张。
    */
   fixedCount?: boolean;
+  /** 画布下拉里的显示名（不填就退到「通道名 · 模型 ID」）。 */
+  label?: string;
+  /**
+   * 每档参考价（¥/张，键与 `resolutions` 同形）。
+   * 只用于界面上「大概多少钱」的提示；按用量结算的档位写成实测均价即可。
+   */
+  cost?: Record<string, number>;
+  /**
+   * 价格随「画质 / 有没有参考图」浮动时的说明（有它就不再显示 `cost` 那行数字）：
+   * GPT Image 2.5 的 sunburst / flare 三档就是这种，给一个固定数会误导。
+   */
+  priceNote?: string;
 }
 
 export const ZZAI_LAYER_DECOMPOSITION_PROFILE: ChannelImageProfile = Object.freeze({
@@ -761,10 +773,12 @@ export const ZZAI_LAYER_DECOMPOSITION_PROFILE: ChannelImageProfile = Object.free
 });
 
 /**
- * ZZAI 的 **GPT Image 2.6 低价版**（2026-11-21 用户原话「在画布接入这个模型
- * zhenzhen-image-g-v2.6-lowprice」，定价页 `/pricing/zhenzhen-image-g-v2.6-lowprice?kind=image`）。
+ * ZZAI 的 **GPT Image「g」系**（2026-11-21 接 2.6 低价版；2026-12-02 用户原话
+ * 「接一下 zhenzhen-image-g-v2.5-lowprice 这个模型」「zhenzhen-image-g-v2.5-sunburst」
+ * 「zhenzhen-image-g-v2.5-flare」「这三个模型」，定价页
+ * https://www.zzai.app/pricing?kind=image&sort=hottest ）。
  *
- * 官方 llms.txt「GPT Image 2.6 低价版」一节 + 真机实测（2026-11-21）：
+ * 这四条 SKU 共用一套请求形状（官方定价页的说明 + 2026-11-21 真机实测）：
  *   POST {base}/v1/image/generations
  *   { model, prompt, size:'1:1', resolution:'1k|2k|4k',
  *     quality:'auto|low|medium|high|xhigh|max', output_format:'png|jpeg|webp',
@@ -776,36 +790,95 @@ export const ZZAI_LAYER_DECOMPOSITION_PROFILE: ChannelImageProfile = Object.free
  *
  * 注意提交与轮询是**两种包装**：提交是 OpenAI Video 风格的顶层对象（任务号在 `task_id`），
  * 轮询才是 `{code,data}` 两层。`channelTaskId` / `channelTaskState` 两边都认，所以这里不必分叉，
- * 但按 `{code:'success',data:{task_id}}` 去读提交回执会读空 —— 这是本轮真机踩到的第一处。
+ * 但按 `{code:'success',data:{task_id}}` 去读提交回执会读空 —— 这是 2.6 接的时候踩到的第一处。
  *
  * 与同通道其它图像模型（Seedream 那套）**三处不同**，错一处要么 400、要么白花钱：
  *   ① 档位 / 画质 / 格式 / 张数都在**顶层**（Seedream 在 `metadata` 里）；
  *   ② `n` 固定 1 —— 实测 n=2 直接 400「supports 1K, 2K, 4K and n=1」，
  *      所以「生成数量」在这条路上不是「一次出几张」，要 N 张只能叫 N 次；
- *   ③ 1K 是**固定价** ¥0.044/张，2K/4K 按实际用量结算（estimate 实测 ¥0.236 / ¥0.315）。
+ *   ③ 价格按「档位 × 画质 × 有没有参考图」浮动（2.5 的 sunburst / flare 尤其明显），
+ *      所以参数表里带的是各档**参考价**，别在界面上承诺一个固定数字。
+ *
+ * 三档的差别（2026-12-02 定价页 `price_table`）：
+ *   - `lowprice`：便宜、快；2.5 ≈ ¥0.045 / ¥0.105 / ¥0.158，2.6 ≈ ¥0.044 / ¥0.236 / ¥0.315（1K/2K/4K）。
+ *   - `sunburst`：精细编辑档，可选画质 / 输出格式 / 透明背景；1K 约 ¥0.10–0.39，高画质 4K 可到 ¥4。
+ *   - `flare`：日常快出档，可选画质 / 输出格式；1K 低画质能低到 ¥0.03，max 画质会贵十倍。
+ * 画质词表只有 sunburst / flare 的定价按它分档；`lowprice` 不按画质计费，
+ * 所以那条**不发 quality / output_format** —— 少一个字段就少一处 400 的可能。
  *
  * SVG / GIF 只给文生图且要额外字段（`svg.model` / `frame_count` / `size=auto`），
  * 画布的结果链路只收静态图，一并关掉 —— 给了入口就有人点，点了就是「提交成功、画布上没有图」。
  */
-const ZZAI_GPT_IMAGE_PATTERN = /^zhenzhen-image-g-v2\.6-lowprice$/i;
+const ZZAI_GPT_IMAGE_PATTERN = /^zhenzhen-image-g-v2\.(?:5-(?:lowprice|sunburst|flare)|6-lowprice)$/i;
 
-/** 是不是 ZZAI 的 GPT Image 2.6 低价版（只有它走顶层 quality/output_format 那一套）。 */
+/** 是不是 ZZAI 的 GPT Image「g」系（只有它们走顶层 size/resolution/quality 那一套）。 */
 export function isZzaiGptImageModel(modelId: unknown): boolean {
   return typeof modelId === 'string' && ZZAI_GPT_IMAGE_PATTERN.test(modelId.trim());
 }
 
+const ZZAI_GPT_IMAGE_RESOLUTIONS = ['1K', '2K', '4K'];
+const ZZAI_GPT_IMAGE_QUALITIES = ['auto', 'low', 'medium', 'high', 'xhigh', 'max'];
+const ZZAI_GPT_IMAGE_OUTPUT_FORMATS = ['png', 'jpeg', 'webp'];
+
+/** GPT Image 2.6 低价版的参数表（v1.105 的默认档；导出给旧调用方与纯函数回归）。 */
 export const ZZAI_GPT_IMAGE_PROFILE: ChannelImageProfile = Object.freeze({
-  resolutions: ['1K', '2K', '4K'],
-  qualities: ['auto', 'low', 'medium', 'high', 'xhigh', 'max'],
+  label: 'GPT Image 2.6 低价版',
+  resolutions: [...ZZAI_GPT_IMAGE_RESOLUTIONS],
+  qualities: [...ZZAI_GPT_IMAGE_QUALITIES],
   defaultQuality: 'auto',
-  outputFormats: ['png', 'jpeg', 'webp'],
+  outputFormats: [...ZZAI_GPT_IMAGE_OUTPUT_FORMATS],
   fixedCount: true,
+  cost: { '1K': 0.044, '2K': 0.236, '4K': 0.315 },
   outputNote: '每次出 1 张；1K ¥0.044/张，2K/4K 按实际用量结算',
+});
+
+/**
+ * GPT Image 2.5 低价版：最便宜的一档，1K 不到 5 分钱。
+ * 定价页只按档位分价（没有画质维度），所以不给「画质 / 输出格式」下拉。
+ */
+const ZZAI_GPT_IMAGE_V25_LOWPRICE_PROFILE: ChannelImageProfile = Object.freeze({
+  label: 'GPT Image 2.5 低价版',
+  resolutions: [...ZZAI_GPT_IMAGE_RESOLUTIONS],
+  fixedCount: true,
+  cost: { '1K': 0.0446, '2K': 0.105, '4K': 0.158 },
+  outputNote: '每次出 1 张；1K ≈¥0.045/张，2K ≈¥0.105、4K ≈¥0.158（按用量结算）',
+});
+
+/** GPT Image 2.5 Sunburst：精细编辑档，画质 / 输出格式 / 透明背景都可选，单价随画质涨。 */
+const ZZAI_GPT_IMAGE_V25_SUNBURST_PROFILE: ChannelImageProfile = Object.freeze({
+  label: 'GPT Image 2.5 Sunburst 精修版',
+  resolutions: [...ZZAI_GPT_IMAGE_RESOLUTIONS],
+  qualities: [...ZZAI_GPT_IMAGE_QUALITIES],
+  defaultQuality: 'auto',
+  outputFormats: [...ZZAI_GPT_IMAGE_OUTPUT_FORMATS],
+  fixedCount: true,
+  priceNote: '按「档位 × 画质 × 有无参考图」结算：1K 约 ¥0.10–0.39/张，2K/4K 更高。',
+  outputNote: '每次出 1 张；价格随画质与参考图浮动',
+});
+
+/** GPT Image 2.5 Flare：日常快出档，单价随画质跨度很大（1K 低画质 ¥0.03 → max 画质 ¥0.7+）。 */
+const ZZAI_GPT_IMAGE_V25_FLARE_PROFILE: ChannelImageProfile = Object.freeze({
+  label: 'GPT Image 2.5 Flare 快速版',
+  resolutions: [...ZZAI_GPT_IMAGE_RESOLUTIONS],
+  qualities: [...ZZAI_GPT_IMAGE_QUALITIES],
+  defaultQuality: 'auto',
+  outputFormats: [...ZZAI_GPT_IMAGE_OUTPUT_FORMATS],
+  fixedCount: true,
+  priceNote: '按「档位 × 画质」结算：1K 低画质约 ¥0.03，max 画质可到 ¥0.7+/张。',
+  outputNote: '每次出 1 张；价格随画质浮动',
+});
+
+const ZZAI_GPT_IMAGE_PROFILES: Readonly<Record<string, ChannelImageProfile>> = Object.freeze({
+  'zhenzhen-image-g-v2.5-lowprice': ZZAI_GPT_IMAGE_V25_LOWPRICE_PROFILE,
+  'zhenzhen-image-g-v2.5-sunburst': ZZAI_GPT_IMAGE_V25_SUNBURST_PROFILE,
+  'zhenzhen-image-g-v2.5-flare': ZZAI_GPT_IMAGE_V25_FLARE_PROFILE,
+  'zhenzhen-image-g-v2.6-lowprice': ZZAI_GPT_IMAGE_PROFILE,
 });
 
 /** 该图像模型在这家端点上的参数表；认不出来回 null = 走普通图像分支。 */
 export function zzaiImageProfile(modelId: string): ChannelImageProfile | null {
-  if (isZzaiGptImageModel(modelId)) return ZZAI_GPT_IMAGE_PROFILE;
+  const gpt = ZZAI_GPT_IMAGE_PROFILES[modelId.trim().toLowerCase()];
+  if (gpt) return gpt;
   return isLayerDecompositionModel(modelId) ? ZZAI_LAYER_DECOMPOSITION_PROFILE : null;
 }
 
@@ -2527,14 +2600,17 @@ export function buildChannelPayload(input: {
       };
     }
     const payload: Record<string, unknown> = { model: model.id, prompt };
-    // GPT Image 2.6 低价版（v1.105）：顶层 size/resolution/quality/output_format/n=1。
+    // GPT Image「g」系（2.5 三档 + 2.6 低价版）：顶层 size/resolution/quality/output_format/n=1。
     // 与下面 Seedream 那套（metadata）**不能混** —— 顶层字段是官方示例的写法，
     // 而 metadata 里只放 ratio 的写法在这条模型上会被当作「没给档位/画质」。
-    if (isZzaiGptImageModel(model.id)) {
+    const gptProfile = isZzaiGptImageModel(model.id) ? zzaiImageProfile(model.id) : null;
+    if (gptProfile) {
       payload.size = channelAspectRatio(body) ?? '1:1';
       payload.resolution = zzaiGptImageResolution(body);
-      payload.quality = zzaiImageQuality(body);
-      payload.output_format = zzaiImageOutputFormat(body);
+      // lowprice 不按画质/格式分档（定价表里没有这两个维度）：不发这两个字段，
+      // 少一个字段就少一处 400 的可能。sunburst / flare 才带。
+      if (gptProfile.qualities?.length) payload.quality = zzaiImageQuality(body);
+      if (gptProfile.outputFormats?.length) payload.output_format = zzaiImageOutputFormat(body);
       // n 固定 1（n=2 是 400）；参考图最多 16 张（多出来的由 router 在提交前拦）。
       payload.n = 1;
       if (images.length) payload.images = [...images.slice(0, 16)];

@@ -2845,6 +2845,8 @@ console.log('\n=== 通道表：读取 / 探测 / 保存 ===');
       dialect: 'zhenzhen',
       models: [
         { id: GPT_IMAGE_MODEL_ID, kind: 'image', label: 'GPT Image 2.6 低价版' },
+        // v1.117：同通道再挂一条 GPT Image 2.5 低价版 —— 画布那一段验「lowprice 不给画质/格式下拉」。
+        { id: 'zhenzhen-image-g-v2.5-lowprice', kind: 'image', label: 'GPT Image 2.5 低价版' },
         // v1.109：同通道再挂一条音频模型 —— 画布那一段验「音频条目带音色下拉」
         { id: SPEECH_MODEL_ID, kind: 'audio', label: SPEECH_MODEL_NAME },
       ],
@@ -2858,11 +2860,26 @@ console.log('\n=== 通道表：读取 / 探测 / 保存 ===');
       savedGptChannel.models?.[0]?.imageProfile?.resolutions?.join(',') === '1K,2K,4K',
     JSON.stringify(savedGptChannel.models?.[0]?.imageProfile ?? null),
   );
+  const v25SavedProfile = savedGptChannel.models?.find(
+    (model) => model.id === 'zhenzhen-image-g-v2.5-lowprice',
+  )?.imageProfile;
+  check(
+    '第二条通道里 GPT Image 2.5 低价版也带 imageProfile（自己的显示名 + 2.5 的价格，不按画质分档）',
+    v25SavedProfile?.label === 'GPT Image 2.5 低价版' &&
+      v25SavedProfile?.fixedCount === true &&
+      v25SavedProfile?.cost?.['1K'] === 0.0446 &&
+      !v25SavedProfile?.qualities,
+    JSON.stringify(v25SavedProfile ?? null).slice(0, 260),
+  );
   check(
     '同一通道的语音合成带 audioProfile（画布条目靠它出音色下拉）',
-    savedGptChannel.models?.[1]?.audioProfile?.voices?.length === 10 &&
-      savedGptChannel.models?.[1]?.audioProfile?.defaultVoice === 'male-qn-qingse',
-    JSON.stringify(savedGptChannel.models?.[1]?.audioProfile ?? null).slice(0, 200),
+    savedGptChannel.models?.find((model) => model.id === SPEECH_MODEL_ID)?.audioProfile?.voices?.length === 10 &&
+      savedGptChannel.models?.find((model) => model.id === SPEECH_MODEL_ID)?.audioProfile?.defaultVoice ===
+        'male-qn-qingse',
+    JSON.stringify(savedGptChannel.models?.find((model) => model.id === SPEECH_MODEL_ID)?.audioProfile ?? null).slice(
+      0,
+      200,
+    ),
   );
 
   // v1.111：再挂一条 Suno 音乐（workfisher 方言，与真实用法一致）——
@@ -3087,6 +3104,18 @@ console.log('\n=== 画布：模型目录 + 真发一次生成 ===');
       maxInputs: gptEntry?.maxInputs,
       modes: (gptEntry?.imageModes ?? []).map((mode) => [mode?.value, mode?.allowedInputs]),
     }),
+  );
+  const lowEntry = registry?.image?.find((entry) => entry?.name === 'GPT Image 2.5 低价版');
+  const lowParams = (lowEntry?.advancedParams ?? []).map((item) => item?.key);
+  check(
+    'GPT Image 2.5 低价版：画布条目没有画质/格式下拉（请求里也不发），价格换成 2.5 的三档',
+    Boolean(lowEntry) &&
+      lowParams.length === 0 &&
+      lowEntry.cost?.['1K'] === 0.0446 &&
+      lowEntry.cost?.['2K'] === 0.105 &&
+      lowEntry.cost?.['4K'] === 0.158 &&
+      String(lowEntry.description ?? '').includes('GPT Image 2.5 低价版'),
+    `${JSON.stringify(lowParams)} ${JSON.stringify(lowEntry?.cost ?? null)} ${lowEntry?.description ?? ''}`,
   );
   const speechEntry = registry?.audio?.find((entry) => entry?.name === SPEECH_MODEL_NAME);
   const speechParams = (speechEntry?.advancedParams ?? []).map((item) => item?.key);
@@ -3871,12 +3900,30 @@ console.log('\n=== GPT Image 2.6 低价版（纯函数） ===');
 {
   const hostMod = await import(pathToFileURL(join(process.cwd(), 'lib/index.js')).href);
   check(
-    'GPT Image 2.6：只认 zhenzhen-image-g-v2.6-lowprice（大小写/首尾空格都收，不误伤同通道别的模型）',
+    'GPT Image「g」系：认 2.5 三档（lowprice/sunburst/flare）与 2.6 低价版，大小写/首尾空格都收，不误伤同通道别的模型',
     hostMod.isZzaiGptImageModel('zhenzhen-image-g-v2.6-lowprice') &&
-      hostMod.isZzaiGptImageModel('  ZHENZHEN-IMAGE-G-V2.6-LOWPRICE  ') &&
-      !hostMod.isZzaiGptImageModel('zhenzhen-image-g-v2.5-lowprice') &&
+      hostMod.isZzaiGptImageModel('zhenzhen-image-g-v2.5-lowprice') &&
+      hostMod.isZzaiGptImageModel('zhenzhen-image-g-v2.5-sunburst') &&
+      hostMod.isZzaiGptImageModel('  ZHENZHEN-IMAGE-G-V2.5-FLARE  ') &&
+      !hostMod.isZzaiGptImageModel('zhenzhen-image-g-v2-lowprice') &&
+      !hostMod.isZzaiGptImageModel('zhenzhen-image-g-v2.5-lowprice-preview') &&
       !hostMod.isZzaiGptImageModel('dola-seedream-5.0-flash-layer-decomposition') &&
       !hostMod.isZzaiGptImageModel(''),
+  );
+  check(
+    'GPT Image「g」系：2.5 三档各带自己的显示名与价格（低价版给固定价，sunburst/flare 只给浮动说明）',
+    hostMod.zzaiImageProfile('zhenzhen-image-g-v2.5-lowprice')?.label === 'GPT Image 2.5 低价版' &&
+      hostMod.zzaiImageProfile('zhenzhen-image-g-v2.5-lowprice')?.cost?.['1K'] === 0.0446 &&
+      !hostMod.zzaiImageProfile('zhenzhen-image-g-v2.5-lowprice')?.qualities &&
+      hostMod.zzaiImageProfile('zhenzhen-image-g-v2.5-sunburst')?.qualities?.length === 6 &&
+      Boolean(hostMod.zzaiImageProfile('zhenzhen-image-g-v2.5-sunburst')?.priceNote) &&
+      !hostMod.zzaiImageProfile('zhenzhen-image-g-v2.5-sunburst')?.cost &&
+      hostMod.zzaiImageProfile('zhenzhen-image-g-v2.5-flare')?.label === 'GPT Image 2.5 Flare 快速版' &&
+      hostMod.zzaiImageProfile('zhenzhen-image-g-v2.6-lowprice')?.cost?.['2K'] === 0.236,
+    JSON.stringify(
+      ['zhenzhen-image-g-v2.5-lowprice', 'zhenzhen-image-g-v2.5-sunburst', 'zhenzhen-image-g-v2.5-flare']
+        .map((id) => [id, hostMod.zzaiImageProfile(id)]),
+    ).slice(0, 400),
   );
   check(
     'GPT Image 2.6：档位只有 1k/2k/4k，认不出来按 1k（1K 是固定价，别让空档位按 2K 计费）',
@@ -3968,6 +4015,50 @@ console.log('\n=== GPT Image 2.6 低价版（纯函数） ===');
       gptNoRatio.payload.n === 1 &&
       !('images' in gptNoRatio.payload),
     JSON.stringify(gptNoRatio.payload).slice(0, 220),
+  );
+  // v1.117：2.5 三档 —— lowprice 不按画质计费，所以**不发** quality/output_format；
+  // sunburst/flare 的定价按画质分档，这两个下拉照旧发。
+  const v25Low = hostMod.buildChannelRequest({
+    channel: gptChannel,
+    model: { id: 'zhenzhen-image-g-v2.5-lowprice', kind: 'image' },
+    kind: 'image',
+    body: {
+      prompt: '雨夜的旧码头',
+      resolution: '2K',
+      aspectRatio: '3:2',
+      quality: 'xhigh',
+      output_format: 'webp',
+      generateCount: 3,
+    },
+    images: [],
+  });
+  check(
+    'GPT Image 2.5 低价版：顶层 size/resolution/n，但不发 quality/output_format（定价表没有这两个维度）',
+    v25Low.payload.model === 'zhenzhen-image-g-v2.5-lowprice' &&
+      v25Low.payload.size === '3:2' &&
+      v25Low.payload.resolution === '2k' &&
+      v25Low.payload.n === 1 &&
+      !('quality' in v25Low.payload) &&
+      !('output_format' in v25Low.payload) &&
+      !('metadata' in v25Low.payload),
+    JSON.stringify(v25Low.payload).slice(0, 240),
+  );
+  const v25Sun = hostMod.buildChannelRequest({
+    channel: gptChannel,
+    model: { id: 'zhenzhen-image-g-v2.5-sunburst', kind: 'image' },
+    kind: 'image',
+    body: { prompt: '玻璃质感的香水瓶', resolution: '4K', quality: 'high', output_format: 'png' },
+    images: ['https://cdn.example.com/b.png'],
+  });
+  check(
+    'GPT Image 2.5 Sunburst/Flare：照旧带画质与输出格式（定价按画质分档，界面也给这两个下拉）',
+    v25Sun.payload.quality === 'high' &&
+      v25Sun.payload.output_format === 'png' &&
+      v25Sun.payload.resolution === '4k' &&
+      v25Sun.payload.n === 1 &&
+      JSON.stringify(v25Sun.payload.images) === '["https://cdn.example.com/b.png"]' &&
+      hostMod.zzaiImageProfile('zhenzhen-image-g-v2.5-flare')?.qualities?.length === 6,
+    JSON.stringify(v25Sun.payload).slice(0, 240),
   );
 }
 

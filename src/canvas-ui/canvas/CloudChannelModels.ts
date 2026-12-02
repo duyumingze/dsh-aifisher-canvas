@@ -130,6 +130,12 @@ export interface ChannelImageProfileLike {
   outputFormats?: string[];
   /** true = 端点 n 固定 1：不给「生成数量」，免得以为能一次出多张。 */
   fixedCount?: boolean;
+  /** 画布下拉里的显示名（host 参数表自带；不填退回模型 label / 「通道名 · 模型 ID」）。 */
+  label?: string;
+  /** 每档参考价（¥/张）→ 模型条目上的价格提示。 */
+  cost?: Record<string, number>;
+  /** 价格随画质/参考图浮动时的说明（有它就不显示固定价表）。 */
+  priceNote?: string;
 }
 
 /** 与 host 的 `ChannelVideoProfile` 同形（只取界面用得到的那几个字段）。 */
@@ -330,6 +336,16 @@ function imageEntry(
   const fixedCount = profile?.fixedCount === true;
   const referenceCap = fixedCount ? 16 : 14;
   const lazyInputs = layer ? { text: 10, image: 1 } : { text: 14, image: 14 };
+  /**
+   * 固定价模型的「大概多少钱」一句：优先用 host 给的浮动说明（sunburst / flare），
+   * 其次按参数表里的档位价拼（2.5 / 2.6 低价版），都没有才退到 2.6 的老文案。
+   */
+  const priceLine =
+    profile?.priceNote
+    ?? (profile?.cost
+      ? `1K ¥${profile.cost['1K'] ?? '—'}/张、2K ¥${profile.cost['2K'] ?? '—'}/张、`
+        + `4K ¥${profile.cost['4K'] ?? '—'}/张（按实际用量结算）。`
+      : '1K ¥0.044/张，2K/4K 按实际用量结算。');
   return {
     ...baseEntry(name, channelLabel),
     ...(layer
@@ -342,8 +358,8 @@ function imageEntry(
     ...(fixedCount && !layer
       ? {
           description:
-            `自配通道「${channelLabel}」提供的 GPT Image 2.6 低价版：文生图 / 参考图编辑，`
-            + '每次出 1 张（端点 n 固定 1）。1K ¥0.044/张，2K/4K 按实际用量结算。',
+            `自配通道「${channelLabel}」提供的${profile?.label ?? 'GPT Image 2.6 低价版'}：`
+            + `文生图 / 参考图编辑，每次出 1 张（端点 n 固定 1）。${priceLine}`,
         }
       : {}),
     ...(midjourney
@@ -359,8 +375,14 @@ function imageEntry(
                 + '参考图走垫图（公网直链，插件自动上传并缓存 12h）。',
         }
       : {}),
-    // 有档位价的模型给画布一个「每张多少钱」的估算（2K/4K 是 estimate 实测值，最终按用量结算）
-    ...(fixedCount && !layer ? { cost: { '1K': 0.044, '2K': 0.236, '4K': 0.315 } } : {}),
+    // 有档位价的模型给画布一个「每张多少钱」的估算（按 host 参数表，缺省用 2.6 的实测值）
+    ...(fixedCount && !layer
+      ? {
+          cost: profile?.cost
+            ? { ...profile.cost }
+            : { '1K': 0.044, '2K': 0.236, '4K': 0.315 },
+        }
+      : {}),
     maxInputs: layer ? 11 : midjourney ? Math.max(1, midjourneyInputs.image) : referenceCap,
     // composer 的「没提示词不让生成」那道门按这个放行（vendor 补丁 3.13）：
     // 图层拆分与 MJ 的无提示词动作（upscale / zoom / pan / blend / reroll …）都要放行。
