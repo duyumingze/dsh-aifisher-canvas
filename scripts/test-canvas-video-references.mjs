@@ -300,6 +300,25 @@ const videoEntry = await waitFor(() => {
       Number(videoEntry?.maxInputs) >= 19,
     String(videoEntry?.maxInputs),
   );
+  /**
+   * v1.118：`minimax-h3-ow-r2v` 是 MiniMax H3 **官方 OW** 系列，时长只收 5/10/15 三档。
+   * host 随 /cloud-channels 下发 `videoProfile.secondStep = 5`，这里的滑杆 step 必须跟着走 ——
+   * 否则用户拖出 7 秒，端点提交即拒（官方参数表里没有这一档）。
+   * 顺带钉住：这条参数表现在**两个方言都给**（FisherAI 与 ZZAI 是同一套上游）。
+   */
+  const durationParam = (videoEntry?.advancedParams ?? []).find(
+    (parameter) => parameter?.key === 'duration',
+  );
+  check(
+    'H3 官方 OW：时长滑杆只有 5/10/15 三档（step=5，来自第二方言也下发的 videoProfile）',
+    durationParam?.step === 5 && durationParam?.min === 5 && durationParam?.max === 15,
+    JSON.stringify(durationParam),
+  );
+  check(
+    'H3 官方 OW：档位按官方表收窄到 480p/768p/1080p（画布不再放出 720p）',
+    JSON.stringify(videoEntry?.resolutions) === JSON.stringify(['480p', '768p', '1080p']),
+    JSON.stringify(videoEntry?.resolutions),
+  );
 }
 
 // ---------------------------------------------------------------- B2) 注册表：视频超分（Topaz，v1.100）

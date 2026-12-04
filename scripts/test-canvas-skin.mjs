@@ -1,11 +1,12 @@
 /**
- * 画布皮肤配套的回归（v1.81）：界面缩放 + 生成中噪波圆点阵。
+ * 画布皮肤配套的回归（v1.81）：界面缩放 + 生成中噪波圆点阵 + 缩放把手命中区（v1.119）。
  *
  * 只验「纯逻辑 + DOM 结构」，不验像素（像素在 browser-check 的 canvas-ui-scale 场景与
  * 设计稿对照里看）。这样跑一次几秒钟，不用起浏览器。
  *
  * 用法：node scripts/test-canvas-skin.mjs（需要先 build）
  */
+import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -222,6 +223,30 @@ check('生成中：停一轮再挂回来，点阵立刻恢复动画（不沿用�
 disposeRestart();
 check('生成中：卸载后把自己插的层清干净',
   !overlay.querySelector('.af-gen-dots') && !overlay.querySelector('.af-gen-bar'));
+
+// ---------------------------------------------------------------- 3) 缩放把手的命中区（v1.119）
+
+/**
+ * 用户原话（2026-12-03）：「我点击不到视频节点里截取当前帧的按钮，一移动过去就消失了」。
+ *
+ * 真布局取证在 browser-check 的 `video-frame-hit` 场景（elementFromPoint / 3×3 采样）。
+ * 这里只守「那条规则别被人顺手删掉」：皮肤里必须有「把手本体不吃指针 + 只让贴外角的
+ * 32×32 伪元素吃指针」这两条，否则那个 56×56 的透明盒子又会盖住视频底栏。
+ */
+{
+  const skin = readFileSync(join(ROOT, 'src/client/canvas/skin.ts'), 'utf8');
+  const handleBlock = skin.slice(skin.indexOf('缩放把手的**命中区**只留卡片外那一角'));
+  const body = handleBlock.slice(0, handleBlock.indexOf('/* ===='));
+  check('缩放把手：皮肤里有关掉本体指针的规则（pointer-events: none）',
+    body.includes('[data-fisherai-media-resize-handle] {') &&
+      body.includes('pointer-events: none !important;'),
+    String(body.length));
+  check('缩放把手：命中区只留贴外角的伪元素（::after + 32×32 + pointer-events: auto）',
+    body.includes('::after') &&
+      body.includes('width: 32px;') &&
+      body.includes('pointer-events: auto !important;') &&
+      body.includes('cursor: nwse-resize;'));
+}
 
 const pass = lines.filter((line) => line.startsWith('PASS')).length;
 lines.push('');

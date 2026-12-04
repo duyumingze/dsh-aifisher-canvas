@@ -2035,6 +2035,8 @@ const HOST_PAGE = `<!doctype html>
         stack: stackSteps,
         /** v1.64：视频生成历史（?xvideo=1 场景，见 buildVideoHistoryScene） */
         videoHistory: videoHistorySteps,
+        /** v1.119：视频底栏按钮的命中（?xframehit=1 场景，见 buildVideoFrameHitScene） */
+        videoFrameHit: videoFrameHitSteps,
         /** v1.65：视频节点能接几张参考图（?xvideorefs=1 场景，见 buildVideoRefsScene） */
         videoRefs: videoRefsSteps,
         /** v1.38：扩图（?xoutpaint=1 场景，见 buildOutpaintScene） */
@@ -2544,6 +2546,20 @@ const HOST_PAGE = `<!doctype html>
         await sleep(120);
       }
       return null;
+    };
+    /**
+     * 启动动画（#afb-root，v1.9x 起每次页面加载播一次）是一层**铺满视口的浮层**：
+     * 它盖着的时候 elementFromPoint 只会打到它自己（svg.afb-rings），命中类断言会假红。
+     * 早先那几场的量测都发生在 1~2s 内，正好被它罩住；这里按 Esc 跳过再等它真的摘掉。
+     */
+    const dismissBootSplash = async () => {
+      const splash = document.getElementById('afb-root');
+      if (!splash) return true;
+      document.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+      );
+      const gone = await until(() => !document.getElementById('afb-root'), 4000);
+      return gone !== null;
     };
     const searchPanel = () => document.querySelector('[data-fisherai-node-search-panel]');
     const pressShiftA = () => {
@@ -4496,6 +4512,8 @@ const HOST_PAGE = `<!doctype html>
         }
         // 首帧解码要一点时间：等主片量到 videoWidth 再记初始态（截图与读数才是一回事）
         await until(() => Number(videoHistoryFrame()?.querySelector('video')?.videoWidth || 0) > 0, 8000);
+        // v1.119：启动动画那层浮层会挡住 elementFromPoint（药丸 / 历史格那两条命中断言会假红）
+        await dismissBootSplash();
         await wait(400);
         videoHistorySteps.initial = videoHistorySnapshot();
         const indicator = frame.querySelector('[data-fisherai-video-history-indicator="true"]');
@@ -4556,6 +4574,177 @@ const HOST_PAGE = `<!doctype html>
         videoHistorySteps.error = String((error && error.stack) || error);
       }
       videoHistorySteps.done = true;
+    };
+
+    /**
+     * 视频底栏按钮的命中检查（?xframehit=1，v1.119）。
+     *
+     * 用户原话（2026-12-03）：「我点击不到视频节点里截取当前帧的按钮，一移动过去就消失了」。
+     *
+     * 根因（真布局量出来的）：选中节点后右下角会挂一个 56×56 的缩放把手
+     * （-bottom-6 / -right-6，z-40），那个**透明盒子**正好压在底栏 z-30 右侧两枚按钮上
+     * —— 指针一进这块透明区域，视频那个 onMouseLeave 就触发 → 底栏淡出 → 按钮没了。
+     * 实测（v1.119 修复前）：截图按钮 rect = 915,487,16,16，缩放把手 = 912,484,56,56，
+     * 按钮中心点 elementFromPoint 命中的是把手。
+     *
+     * 为什么单独一场：jsdom 里所有 rect 都是 0，只有真布局能量；而这一场要「先点节点选中」
+     * （真实路径就是先点视频），点完节点位置/选中态会变，不该混进 video-history 那张交付图。
+     */
+    const videoFrameHitScene = new URLSearchParams(location.search).get('xframehit') === '1';
+    const videoFrameHitSteps = { done: false };
+    const buildVideoFrameHitScene = async () => {
+      if (!videoFrameHitScene) return;
+      try {
+        const host = await until(() => videoHistoryFrame(), 20000);
+        if (!host) {
+          videoFrameHitSteps.error = '视频节点没出现';
+          videoFrameHitSteps.done = true;
+          return;
+        }
+        const background = document.getElementById('canvas-background');
+        if (!background) {
+          videoFrameHitSteps.error = '画布底盘（#canvas-background）没出现';
+          videoFrameHitSteps.done = true;
+          return;
+        }
+        await until(() => Number(host.querySelector('video')?.videoWidth || 0) > 0, 8000);
+        // 启动动画那层浮层铺满视口：不摘掉的话 elementFromPoint 只会打到它（svg.afb-rings）
+        await dismissBootSplash();
+        await wait(500);
+
+        const pointer = (type, point) =>
+          new PointerEvent(type, {
+            bubbles: true,
+            cancelable: true,
+            composed: true,
+            clientX: point.x,
+            clientY: point.y,
+            button: 0,
+            buttons: type === 'pointerup' ? 0 : 1,
+            pointerId: 1,
+            pointerType: 'mouse',
+            isPrimary: true,
+          });
+        const boxOf = (element) => {
+          const rect = element.getBoundingClientRect();
+          return {
+            left: Math.round(rect.left),
+            top: Math.round(rect.top),
+            width: Math.round(rect.width),
+            height: Math.round(rect.height),
+            right: Math.round(rect.right),
+            bottom: Math.round(rect.bottom),
+          };
+        };
+        // 按钮中心点到底命中谁：命中它自己（或它的子孙）才算「点得到」
+        const describe = (element) => {
+          if (!element) return 'none';
+          const attrs = [];
+          for (const name of ['data-fisherai-media-resize-handle', 'data-fisherai-video-bar', 'data-fisherai-video-frame-trigger', 'data-fisherai-video-seek-track', 'data-af-media-chrome', 'aria-label', 'class']) {
+            const value = element.getAttribute && element.getAttribute(name);
+            if (value) attrs.push(name + '=' + String(value).slice(0, 40));
+          }
+          return element.tagName.toLowerCase() + (attrs.length ? '[' + attrs.join(' ') + ']' : '');
+        };
+        const hitOf = (element) => {
+          const rect = element.getBoundingClientRect();
+          const at = document.elementFromPoint(
+            Math.round(rect.left + rect.width / 2),
+            Math.round(rect.top + rect.height / 2),
+          );
+          const chain = [];
+          let node = at;
+          for (let index = 0; index < 4 && node; index += 1) {
+            chain.push(describe(node));
+            node = node.parentElement;
+          }
+          return {
+            rect: boxOf(element),
+            self: Boolean(at) && (at === element || element.contains(at)),
+            blockedBy: at
+              ? at.closest('[data-fisherai-media-resize-handle]')
+                ? 'resize-handle'
+                : String(at.tagName.toLowerCase())
+              : 'none',
+            chain,
+          };
+        };
+        // 整块按钮都要点得到（3×3 采样）：缩放把手的**命中区**收窄以后，九个点都该命中按钮自己
+        const gridOf = (element) => {          const rect = element.getBoundingClientRect();
+          const points = [];
+          for (const fx of [0.15, 0.5, 0.85]) {
+            for (const fy of [0.15, 0.5, 0.85]) {
+              const at = document.elementFromPoint(
+                Math.round(rect.left + rect.width * fx),
+                Math.round(rect.top + rect.height * fy),
+              );
+              points.push(Boolean(at) && (at === element || element.contains(at)));
+            }
+          }
+          return points;
+        };
+
+        // 真机路径：先点一下节点（选中 → 右下角才出现缩放把手），再把指针移到视频上（底栏淡入）
+        const box = host.getBoundingClientRect();
+        const spot = { x: Math.round(box.left + box.width / 2), y: Math.round(box.top + 30) };
+        host.dispatchEvent(pointer('pointerdown', spot));
+        background.dispatchEvent(pointer('pointerup', spot));
+        await wait(400);
+        const video = host.querySelector('[data-fisherai-video-streaming] video');
+        video?.dispatchEvent(new window.MouseEvent('mouseover', { bubbles: true }));
+        video?.dispatchEvent(new window.MouseEvent('mousemove', { bubbles: true }));
+        // 底栏淡入是 300ms 的过渡：采样两拍，看它是「亮着」还是被鼠标离开判定收了回去
+        const barNow = () => {
+          const bar = host.querySelector('[data-fisherai-video-bar]');
+          return {
+            opacity: bar ? getComputedStyle(bar).opacity : null,
+            hidden: bar ? String(bar.className).includes('pointer-events-none') : null,
+          };
+        };
+        await wait(320);
+        videoFrameHitSteps.afterIn = barNow();
+        await wait(400);
+        videoFrameHitSteps.settled = barNow();
+
+        const handle = host.querySelector('[data-fisherai-media-resize-handle]');
+        const snapshotButton = host.querySelector('[aria-label="视频截图"]');
+        const frameButton = host.querySelector('[data-fisherai-video-frame-trigger="true"]');
+        const handleBox = handle ? boxOf(handle) : null;
+        // 把手的命中区只留下**卡片外那一角**：那个角还得抓得住，卡片里那块不该再归它
+        const pointHit = (x, y) => {
+          const at = document.elementFromPoint(Math.round(x), Math.round(y));
+          return {
+            onHandle: Boolean(at) && Boolean(handle) && at.closest('[data-fisherai-media-resize-handle]') === handle,
+            at: describe(at),
+          };
+        };
+        videoFrameHitSteps.hit = {
+          selected: String(host.getAttribute('data-node-selected') || ''),
+          barOpacity: videoFrameHitSteps.settled?.opacity ?? null,
+          handle: handleBox,
+          snapshot: snapshotButton
+            ? { ...hitOf(snapshotButton), grid: gridOf(snapshotButton) }
+            : null,
+          frame: frameButton ? hitOf(frameButton) : null,
+          // 卡片外那一角（把手右下角往里 10px）还归把手；卡片里 10px 处已经归画布内容
+          grab: handleBox ? pointHit(handleBox.right - 10, handleBox.bottom - 10) : null,
+          insideCard: handleBox ? pointHit(handleBox.right - 34, handleBox.bottom - 34) : null,
+          // 底栏里所有可点控件的矩形（给截图/断言留证据）
+          barButtons: [
+            ...(host.querySelectorAll(
+              '[data-fisherai-video-bar] button, [data-fisherai-video-bar] input',
+            ) || []),
+          ].map((element) => ({
+            label: String(element.getAttribute('aria-label') || element.tagName.toLowerCase()),
+            rect: boxOf(element),
+          })),
+        };
+        // 交付图取证：把指针停在「截图」按钮上（底栏得是亮着的），量完不收回选中态
+        videoFrameHitSteps.done = true;
+      } catch (error) {
+        videoFrameHitSteps.error = String((error && error.stack) || error);
+      }
+      if (!videoFrameHitSteps.done) videoFrameHitSteps.done = true;
     };
 
     /**
@@ -7502,6 +7691,7 @@ const HOST_PAGE = `<!doctype html>
     void buildGridPanScene();
     void buildStackScene();
     void buildVideoHistoryScene();
+    void buildVideoFrameHitScene();
     void buildVideoRefsScene();
     void buildOutpaintScene();
     void buildResizeScene();
@@ -7924,6 +8114,10 @@ const SCENES = [
   // v1.66 同一场再加「截帧」：截尾帧（只 1 张、真解码）→ 首尾帧（共 3 张，落在视频右侧）
   ['video-history', `${ORIGIN}/?resume=${videoHistoryProjectId}&xvideo=1`, `?resume=${videoHistoryProjectId}&xvideo=1`,
     (probe) => probe.videoHistory?.done === true, 26000],
+  // 底栏按钮的命中（v1.119）：用户「截取当前帧的按钮一移动过去就消失」——
+  // 选中节点后右下角那个 56×56 的缩放把手压在按钮上（jsdom 量不出，只能真布局打点）
+  ['video-frame-hit', `${ORIGIN}/?resume=${videoHistoryProjectId}&xframehit=1`, `?resume=${videoHistoryProjectId}&xframehit=1`,
+    (probe) => probe.videoFrameHit?.done === true, 20000],
   // 视频参考图数量（v1.65）：真拖 10 次线 → 9 张接上、第 10 张被拒（修复前只到 3 张）
   ['video-references', `${ORIGIN}/?resume=${videoRefsProjectId}&xvideorefs=1`, `?resume=${videoRefsProjectId}&xvideorefs=1`,
     (probe) => probe.videoRefs?.done === true, 32000],
@@ -8724,6 +8918,45 @@ for (const [label, url, probeKey, probeReady, budgetMs, scale] of onlyScenes.len
         final.items?.length === 2 &&
         final.expanded === 'true',
       `${String(final.mainSrc).slice(-32)} items=${final.items?.length}`);
+  }
+
+  /**
+   * 视频底栏按钮的命中（?xframehit=1，v1.119）。
+   *
+   * 用户原话（2026-12-03）：「我点击不到视频节点里截取当前帧的按钮，一移动过去就消失了」。
+   * 这一场只守一件事：**选中**的视频节点右下角挂着缩放把手以后，底栏右侧那两枚按钮
+   * （截取视频帧 / 截取当前帧）中心点命中的还是它们自己，而不是那块 56×56 的透明把手。
+   */
+  if (label === 'video-frame-hit') {
+    const steps = probe.videoFrameHit ?? {};
+    const report = (name, good, extra = '') => {
+      if (!good) browserFailures += 1;
+      console.log(`[browser] ${good ? 'PASS' : 'FAIL'}  ${label}: ${name}${extra ? `  [${extra}]` : ''}`);
+    };
+    const hit = steps.hit ?? {};
+    report('选中的视频节点右下角出现缩放把手，底栏两枚按钮都在',
+      steps.done === true && !steps.error && hit.selected === 'true' &&
+        !!hit.handle && !!hit.snapshot && !!hit.frame,
+      String(steps.error || '').slice(0, 200) ||
+        JSON.stringify({ selected: hit.selected, handle: hit.handle, error: steps.error }));
+    report('底栏「截取当前帧」（视频截图）真的点得到 —— elementFromPoint 命中它自己',
+      hit.snapshot?.self === true,
+      JSON.stringify({ hit: hit.snapshot?.blockedBy, chain: hit.snapshot?.chain, rect: hit.snapshot?.rect, handle: hit.handle }));
+    report('底栏「截取视频帧」菜单入口也点得到',
+      hit.frame?.self === true,
+      JSON.stringify({ hit: hit.frame?.blockedBy, chain: hit.frame?.chain, rect: hit.frame?.rect }));
+    report('悬停时底栏是可见的（opacity=1，没有已经被鼠标离开判定收起来）',
+      Number(hit.barOpacity) >= 0.9, String(hit.barOpacity));
+    report('底栏淡入（320ms）后也没有被收起（hidden=false）',
+      steps.afterIn?.hidden === false, JSON.stringify({ afterIn: steps.afterIn, settled: steps.settled }));
+    report('「截取当前帧」整块按钮都能点（3×3 采样全部命中按钮自己）',
+      Array.isArray(hit.snapshot?.grid) && hit.snapshot.grid.length === 9 &&
+        hit.snapshot.grid.every(Boolean),
+      JSON.stringify({ grid: hit.snapshot?.grid, handle: hit.handle, rect: hit.snapshot?.rect }));
+    report('缩放把手还抓得住（卡片外那一角仍命中把手 —— 别为了修按钮把缩放弄丢）',
+      hit.grab?.onHandle === true, JSON.stringify(hit.grab));
+    report('卡片里那块不再归缩放把手（卡片内 10px 处的命中不是把手）',
+      hit.insideCard?.onHandle === false, JSON.stringify(hit.insideCard));
   }
 
   /**
@@ -10056,17 +10289,19 @@ for (const [label, url, probeKey, probeReady, budgetMs, scale] of onlyScenes.len
     report('截图取证：设置 → 闭源服务 → OpenAI 通道面板在画面里（有实际尺寸）',
       shot.panel === true && Number(shot.width) > 600 && Number(shot.height) > 240 && Number(shot.cards) >= 1,
       `${shot.width}×${shot.height} cards=${shot.cards}`);
-    report('请求方言下拉有七项（自动 / OpenAI 兼容 / 魔搭 / FisherAI / 阿里云百炼 / Midjourney / ZZAI 真真AI）',
-      shot.dialectOptions === 7 && shot.dialectValue === '',
+    report('请求方言下拉有八项（自动 / OpenAI 兼容 / 魔搭 / FisherAI / 阿里云百炼 / Midjourney / ZZAI 真真AI / 移动云 MoMA）',
+      shot.dialectOptions === 8 && shot.dialectValue === '',
       `options=${shot.dialectOptions} value=${shot.dialectValue}`);
-    report('五个一键预设都在（魔搭 + FisherAI + 阿里云百炼 + FisherAI Midjourney + ZZAI 真真AI）',
+    report('七个一键预设都在（魔搭 + FisherAI + 阿里云百炼 + FisherAI Midjourney + ZZAI 真真AI + ZZAI Midjourney + 移动云 MoMA）',
       Array.isArray(shot.presetLabels) &&
-        shot.presetLabels.length === 5 &&
+        shot.presetLabels.length === 7 &&
         /魔搭/.test(String(shot.presetLabels[0] || '')) &&
         /FisherAI/.test(String(shot.presetLabels[1] || '')) &&
         /百炼/.test(String(shot.presetLabels[2] || '')) &&
-        /Midjourney/.test(String(shot.presetLabels[3] || '')) &&
-        /ZZAI/.test(String(shot.presetLabels[4] || '')),
+        /FisherAI Midjourney/.test(String(shot.presetLabels[3] || '')) &&
+        /ZZAI 真真AI/.test(String(shot.presetLabels[4] || '')) &&
+        /ZZAI Midjourney/.test(String(shot.presetLabels[5] || '')) &&
+        /移动云/.test(String(shot.presetLabels[6] || '')),
       JSON.stringify(shot.presetLabels));
     report('面板说明里写清了 FisherAI 的路径差异（/image/generations）',
       /image\/generations/.test(String(shot.text || '')),
@@ -10121,10 +10356,11 @@ for (const [label, url, probeKey, probeReady, budgetMs, scale] of onlyScenes.len
      * 并且「自动」要当场把判定结果写出来（预置通道的地址是魔搭域名 → 应判成魔搭）。
      * v1.30 多了一套 FisherAI（work-fisher）方言 → 选项从 3 变 4。
      * v1.92 百炼 / v1.93 Midjourney 各加一套 → 现在 6 项。
+     * v1.120 移动云 MoMA → 现在 7 个方言（下拉 8 项，含「自动」）。
      */
     const dialect = settings.channelDialect ?? {};
-    report('通道卡片里有「请求方言」下拉，默认停在「自动」（自动 + OpenAI/魔搭/FisherAI/百炼/Midjourney/ZZAI 七项）',
-      dialect.selectPresent === true && dialect.value === '' && dialect.optionCount === 7,
+    report('通道卡片里有「请求方言」下拉，默认停在「自动」（自动 + OpenAI/魔搭/FisherAI/百炼/Midjourney/ZZAI/移动云 MoMA 共 8 项）',
+      dialect.selectPresent === true && dialect.value === '' && dialect.optionCount === 8,
       JSON.stringify({ present: dialect.selectPresent, value: dialect.value, options: dialect.optionCount }));
     report('「自动」按地址判出来并写在界面上（魔搭域名 → 魔搭 ModelScope）',
       /自动/.test(dialect.hintText || '') && /魔搭 ModelScope/.test(dialect.hintText || ''),

@@ -496,6 +496,30 @@ html[data-af-theme='dark'],
   color: rgba(94, 234, 212, .8) !important;
 }
 
+/* ---- 缩放把手的**命中区**只留卡片外那一角（v1.119）----
+   用户原话（2026-12-03）：「我点击不到视频节点里截取当前帧的按钮，一移动过去就消失了」。
+   上游把把手做成 56×56 的**透明盒子**放在 -bottom-6/-right-6（卡片外 24px、卡片内 32px），
+   视频底栏最右那枚「截图（当前画面）」正好落进卡片内那 32×32（实测按钮 915,487 16×16，
+   把手 912,484 56×56，elementFromPoint 在按钮中心命中的就是把手）：
+     · 点下去会变成缩放，点不到截图；
+     · 指针一进那块透明区，视频播放器的 onMouseLeave 就触发 → 底栏淡出 → 按钮「消失」。
+   所以把盒子本身让成 pointer-events:none，只让**贴外角**的 32×32 伪元素吃指针：
+   横向外扩 24px、往卡片里只伸进 8px，离底栏按钮（距右缘 12px）还有 4px 余量。
+   视觉（那圈弧线）不动，拖拽手感仍在卡片外的角上。 */
+.af-canvas-mount [data-fisherai-media-resize-handle] {
+  pointer-events: none !important;
+}
+.af-canvas-mount [data-fisherai-media-resize-handle]::after {
+  content: '';
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 32px;
+  height: 32px;
+  pointer-events: auto !important;
+  cursor: nwse-resize;
+}
+
 /* ============================================================================
    7. 生成中节点：黑底 + 噪波放大的圆点阵（圆点由 genDots.ts 插入）
    ========================================================================== */

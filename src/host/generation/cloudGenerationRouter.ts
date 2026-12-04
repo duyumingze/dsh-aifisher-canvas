@@ -506,6 +506,19 @@ async function handleChannelGeneration(
     });
     return true;
   }
+  // 移动云 MoMA 的视频任务（/api/v3/contents/generations/tasks）与它的文本/图像端点
+  // （/v1/...）不是同一套协议；把视频请求体打到图像节点上只会拿到 404/400。
+  if (dialect === 'ecloud' && kind !== 'video') {
+    sendJson(res, 422, {
+      error: `通道「${channel.label}」的请求方言是移动云 MoMA，目前只支持视频生成；${KIND_LABELS[kind]}节点请换别的通道。`,
+      code: 'CHANNEL_KIND_UNSUPPORTED',
+      channel: channel.id,
+      channelLabel: channel.label,
+      model: model.id,
+      hint: 'MoMA 的图像/文本走 /v1 那套 OpenAI 兼容接口，还没翻；这条通道只接了 Seedance 2.0/2.5 的视频任务（/api/v3/contents/generations/tasks）。',
+    });
+    return true;
+  }
 
   let images: string[] = [];
   let videos: string[] = [];

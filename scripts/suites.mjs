@@ -47,6 +47,10 @@ export const SUITES = [
   { file: 'scripts/test-cloud-channels.mjs' },
   { file: 'scripts/test-cloud-channels-dashscope.mjs', note: 'v1.92 百炼 DashScope 方言（可灵 v3-omni 图像）' },
   { file: 'scripts/test-cloud-channels-midjourney.mjs', note: 'v1.93 Midjourney 方言（/v1/midjourney/*）' },
+  {
+    file: 'scripts/test-cloud-channels-ecloud.mjs',
+    note: 'v1.120 移动云 MoMA 方言（Seedance 2.0/2.5 视频，/api/v3/contents/generations/tasks）',
+  },
   { file: 'scripts/test-canvas-cloud-generation.mjs' },
   { file: 'scripts/test-canvas-ui-services.mjs' },
   { file: 'scripts/test-canvas-grid.mjs' },

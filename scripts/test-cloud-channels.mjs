@@ -1389,6 +1389,17 @@ console.log('\n=== 通道表：读取 / 探测 / 保存 ===');
       savedVideo.status === 200 && Boolean(videoChannel.id),
       `${savedVideo.status} ${savedVideo.text.slice(0, 120)}`,
     );
+    // v1.118：FisherAI 与 ZZAI 是同一套上游，所以 workfisher 通道里的 H3 官方模型
+    // 也随 /cloud-channels 下发同一张参数表（以前只有 zhenzhen 方言给，界面会放出 720p 这种该族不认的档）。
+    const wfVideoModel =
+      (videoChannel.models ?? []).find((model) => model.id === WF_VIDEO_MODEL_ID) ?? {};
+    check(
+      '视频：workfisher 通道里的 minimax-h3-ow-r2v 也拿到官方参数表（5/10/15 + 9 图 3 视频）',
+      wfVideoModel.videoProfile?.secondStep === 5 &&
+        wfVideoModel.videoProfile?.maxImages === 9 &&
+        wfVideoModel.videoProfile?.maxVideos === 3,
+      JSON.stringify(wfVideoModel.videoProfile ?? null).slice(0, 200),
+    );
 
     // 画布视频节点送的形状：参考素材在 images/videos/audios（本站素材 URL），没有 imageBase64
     const videoRefImage = seedLibraryImage('video-ref.png');
@@ -1677,6 +1688,178 @@ console.log('\n=== 通道表：读取 / 探测 / 保存 ===');
     );
 
     await channelsApi('POST', '', { action: 'delete', id: zzChannel.id });
+  }
+
+  // ---- 3d-quater-bis. MiniMax H3 官方（OW）系列（v1.118，2026-12-03）------------
+  //
+  // 用户 2026-12-03：「帮我接入这个模型 minimax-h3-ow-i2v 和 minimax-h3-ow-r2v」
+  // （定价页 https://www.zzai.app/pricing?kind=video&sort=hottest）。
+  //
+  // 端点与请求形状和 ComfyUI 那批**一样**（`POST /v1/video/generations`，images 在顶层、
+  // 档位在 metadata），差的是参数是**枚举**而不是区间（照官方文档「Minimax H3 OW」表）：
+  //   时长 5 / 10 / 15 秒；档位 480p / 768p / 1080p；宽高比 8 种；9 图 + 3 音频 + 3 视频。
+  // 免费探针（`POST /v1/video/generations/estimate`，不建任务不扣费）实测：
+  //   prompt 必填（缺了 → 400 `prompt is required`）、images 可选（1 张也能过）。
+  //
+  // 这里钉四件配错就白花钱的事：
+  //   ① 时长按 secondStep 吸附（7 → 5、11 → 10、20 → 15），别把 7 秒发给只认三档的端点；
+  //   ② 画布的 720p 要折成 768p（该族没有 720p），5:4 这类自由比例折到最近的 4:3；
+  //   ③ **不能**给官方模型塞 ComfyUI 的 `<Picture n>` 前缀 —— i2v 是原生首帧语义，
+  //      硬塞私有写法只会污染提示词（profile.pictureMentions=false）；
+  //   ④ 参考视频 / 参考音频按上限带上（该族收 3 + 3）。
+  console.log('\n=== 视频通道：MiniMax H3 官方（minimax-h3-ow-i2v / r2v） ===');
+  {
+    const hostMod = await import(pathToFileURL(join(process.cwd(), 'lib/index.js')).href);
+    const OW_I2V = 'minimax-h3-ow-i2v';
+    const OW_R2V = 'minimax-h3-ow-r2v';
+    const savedOw = await channelsApi('POST', '', {
+      action: 'save',
+      channel: {
+        label: 'ZZAI H3 官方',
+        baseUrl: CHANNEL_BASE_URL,
+        apiKey: 'sk-ow',
+        dialect: 'zhenzhen',
+        models: [
+          { id: OW_I2V, kind: 'video', label: 'H3 OW 首帧生视频' },
+          { id: OW_R2V, kind: 'video', label: 'H3 OW 参考生视频' },
+        ],
+      },
+    });
+    const owChannel =
+      (savedOw.json().channels ?? []).find((item) => item.label === 'ZZAI H3 官方') ?? {};
+    const i2vModel = (owChannel.models ?? []).find((model) => model.id === OW_I2V) ?? {};
+    const r2vModel = (owChannel.models ?? []).find((model) => model.id === OW_R2V) ?? {};
+    check(
+      'H3 OW：两条模型都带参数表（480p/768p/1080p + 5/10/15 三档 + 9 图 3 音频 3 视频）',
+      i2vModel.videoProfile?.resolutions?.join(',') === '480p,768p,1080p' &&
+        i2vModel.videoProfile?.secondStep === 5 &&
+        i2vModel.videoProfile?.minSeconds === 5 &&
+        i2vModel.videoProfile?.maxSeconds === 15 &&
+        i2vModel.videoProfile?.maxImages === 9 &&
+        i2vModel.videoProfile?.maxAudios === 3 &&
+        i2vModel.videoProfile?.maxVideos === 3 &&
+        r2vModel.videoProfile?.secondStep === 5 &&
+        r2vModel.videoProfile?.aspectRatios?.length === 8,
+      `${JSON.stringify(i2vModel.videoProfile ?? null).slice(0, 240)}`,
+    );
+    check(
+      'H3 OW：官方模型显式关掉 ComfyUI 的 <Picture n> 提示词改写',
+      i2vModel.videoProfile?.pictureMentions === false &&
+        r2vModel.videoProfile?.pictureMentions === false,
+      JSON.stringify({
+        i2v: i2vModel.videoProfile?.pictureMentions,
+        r2v: r2vModel.videoProfile?.pictureMentions,
+      }),
+    );
+
+    // 吸附是纯函数：老节点上残留 4/7/11/20 秒都要落到三档里
+    const clampByOw = (value) =>
+      hostMod.clampSeconds(value, hostMod.zzaiVideoProfile(OW_I2V) ?? {});
+    check(
+      'H3 OW：秒数按 5/10/15 吸附（4→5、7→5、8→10、11→10、20→15）',
+      clampByOw(4) === 5 &&
+        clampByOw(7) === 5 &&
+        clampByOw(8) === 10 &&
+        clampByOw(11) === 10 &&
+        clampByOw(20) === 15,
+      JSON.stringify([clampByOw(4), clampByOw(7), clampByOw(8), clampByOw(11), clampByOw(20)]),
+    );
+
+    const owRefImage = seedLibraryImage('ow-ref.png');
+    const owRefVideo = seedLibraryFile(
+      'videos',
+      'ow-ref.mp4',
+      Buffer.concat([MP4_BYTES, Buffer.from('-ow')]),
+    );
+    const owRefAudio = seedLibraryFile(
+      'audios',
+      'ow-ref.wav',
+      Buffer.from('RIFF....WAVEfmt ', 'utf8'),
+    );
+
+    // ① i2v：首帧模式 + 画布默认档 720p + 自由比例 5:4 + 7 秒（都该被折算）
+    const beforeI2v = received.length;
+    const i2vGen = await host.dispatch('POST', '/api/aifisher/canvas/generate-video', {
+      projectId: PROJECT_ID,
+      nodeId: 'node-ow-i2v',
+      prompt: '少女抬头看向镜头，发丝被风吹起',
+      videoModel: 'H3 OW 首帧生视频',
+      videoMode: 'first-frame',
+      resolution: '720p',
+      aspectRatio: '5:4',
+      duration: 7,
+      images: [owRefImage],
+      generateCount: 1,
+    });
+    const i2vCalls = received.slice(beforeI2v);
+    const i2vPost = i2vCalls.find(
+      (item) => item.method === 'POST' && item.url === '/v1/video/generations',
+    );
+    check(
+      'H3 OW i2v：时长吸附到 5 秒 + 档位折成 768p + 比例折成 4:3',
+      i2vGen.status === 200 &&
+        i2vPost?.body?.seconds === '5' &&
+        i2vPost?.body?.metadata?.resolution === '768p' &&
+        i2vPost?.body?.metadata?.ratio === '4:3',
+      `${i2vGen.status} ${JSON.stringify(i2vPost?.body?.metadata)} seconds=${i2vPost?.body?.seconds}`,
+    );
+    check(
+      'H3 OW i2v：提示词原样发（没有 <Picture 1> 前缀），参考图走顶层 images',
+      i2vPost?.body?.prompt === '少女抬头看向镜头，发丝被风吹起' &&
+        i2vPost?.body?.images?.length === 1 &&
+        /^https?:\/\/.+uploaded-\d+\.png$/.test(String(i2vPost.body.images[0])),
+      JSON.stringify({
+        prompt: i2vPost?.body?.prompt,
+        images: i2vPost?.body?.images,
+      }).slice(0, 240),
+    );
+
+    // ② r2v：参考模式 + 2 图 + 1 视频 + 1 音频 + 20 秒（该夹到 15）
+    const beforeR2v = received.length;
+    const r2vGen = await host.dispatch('POST', '/api/aifisher/canvas/generate-video', {
+      projectId: PROJECT_ID,
+      nodeId: 'node-ow-r2v',
+      prompt: '同一个人物走进雨夜街头，全身镜头',
+      videoModel: 'H3 OW 参考生视频',
+      videoMode: 'reference-video',
+      resolution: '1080p',
+      aspectRatio: '9:16',
+      duration: 20,
+      images: [seedLibraryImage('ow-ref-a.png'), seedLibraryImage('ow-ref-b.png')],
+      videos: [owRefVideo],
+      audios: [owRefAudio],
+      generateCount: 1,
+    });
+    const r2vCalls = received.slice(beforeR2v);
+    const r2vPost = r2vCalls.find(
+      (item) => item.method === 'POST' && item.url === '/v1/video/generations',
+    );
+    check(
+      'H3 OW r2v：20 秒夹到 15 + 1080p / 9:16 原样收',
+      r2vGen.status === 200 &&
+        r2vPost?.body?.seconds === '15' &&
+        r2vPost?.body?.metadata?.resolution === '1080p' &&
+        r2vPost?.body?.metadata?.ratio === '9:16',
+      `${r2vGen.status} ${JSON.stringify(r2vPost?.body?.metadata)} seconds=${r2vPost?.body?.seconds}`,
+    );
+    check(
+      'H3 OW r2v：2 张参考图 + 1 视频 + 1 音频都按上限带上（3/3 的余地没被截断）',
+      r2vPost?.body?.images?.length === 2 &&
+        Array.isArray(r2vPost?.body?.metadata?.video_url) &&
+        r2vPost.body.metadata.video_url.length === 1 &&
+        Array.isArray(r2vPost?.body?.metadata?.audio_urls) &&
+        r2vPost.body.metadata.audio_urls.length === 1,
+      JSON.stringify(r2vPost?.body?.metadata ?? null).slice(0, 240),
+    );
+    check(
+      'H3 OW r2v：不塞官方没承诺的字段（seed / generate_audio / return_last_frame）',
+      r2vPost?.body?.metadata?.seed === undefined &&
+        r2vPost?.body?.metadata?.generate_audio === undefined &&
+        r2vPost?.body?.metadata?.return_last_frame === undefined,
+      JSON.stringify(Object.keys(r2vPost?.body?.metadata ?? {})),
+    );
+
+    await channelsApi('POST', '', { action: 'delete', id: owChannel.id });
   }
 
   // ---- 3d-quinquies. 图像通道：ZZAI 图层拆分（2026-11-21 实测）----------------

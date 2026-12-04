@@ -144,6 +144,11 @@ export interface ChannelVideoProfileLike {
   aspectRatios?: string[];
   minSeconds?: number;
   maxSeconds?: number;
+  /**
+   * 时长只能取等间距几档时的步长（MiniMax H3 OW：5/10/15 → step 5）。
+   * 有它就直接当滑杆的 step，用户拖不出 7 秒这种端点不认的档。
+   */
+  secondStep?: number;
   /** 超分模型的质量词表（Ultra/Max/High/Medium/Low）。 */
   qualities?: string[];
   defaultQuality?: string;
@@ -571,6 +576,14 @@ function videoEntry(
   const minSeconds = Math.max(1, Math.round(profile?.minSeconds ?? 2));
   const maxSeconds = Math.max(minSeconds, Math.round(profile?.maxSeconds ?? 10));
   const defaultSeconds = Math.min(maxSeconds, Math.max(minSeconds, 5));
+  /**
+   * 时长档位步长（v1.118）：MiniMax H3 OW 只收 5/10/15 三档，滑杆 step 就设成 5 ——
+   * 这样拖出来的只有端点认的三个值，不用靠 host 事后吸附（见 clampSeconds）。
+   */
+  const secondStep =
+    Number.isFinite(Number(profile?.secondStep)) && Number(profile?.secondStep) > 1
+      ? Math.round(Number(profile?.secondStep))
+      : 1;
   const qualities = profile?.qualities ?? [];
   return {
     ...baseEntry(name, channelLabel),
@@ -607,6 +620,7 @@ function videoEntry(
             default: defaultSeconds,
             min: minSeconds,
             max: maxSeconds,
+            ...(secondStep > 1 ? { step: secondStep } : {}),
             unit: 's',
           },
           { key: 'generateCount', label: '生成数量', type: 'number', default: 1, min: 1, step: 1 },

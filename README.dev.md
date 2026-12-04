@@ -72,12 +72,12 @@ vendor/aifisher/            上游源码（构建时由 scripts/vendor-aifisher.
 | 「工作流节点」面板（配置好的工作流按图卡片陈列，点卡片放上画布） | ➕ 新增（v1.28） | `CanvasWorkflowLibrary.tsx` + `CanvasWorkflowLibraryStore.ts` |
 | 工作流自定义配图（每份工作流一张封面图，卡片与节点共用） | ➕ 新增（v1.28） | `src/host/comfyui/workflowCovers.ts` + `src/host/canvas/workflowCoversRouter.ts` |
 | 云端生图/生视频（方舟直连 + OpenAI 兼容通道，多通道多模型） | ➕ 新增（v1.4 / v1.11） | `src/host/generation/**`, `CloudChannelPanel.ts` |
-| **AI 音乐（Suno）**（音频节点选「Suno 音乐生成」：风格描述自动作词 / 自定义歌词 / 纯伴奏，一次出 2 首；ZZAI 与 FisherAI 同一套上游） | ➕ 新增（v1.111） | `src/host/generation/cloudChannels.ts`（`sunoMusicPayload` / `sunoMusicTracks`）, `CloudChannelModels.ts`, `scripts/verify-live-suno.mjs` |
 | **视频生成历史**（每次生成并进 `resultUrls`，节点头部「历史 N」，摊开可悬停预览 / 下载 / 设为主视频） | ➕ 新增（v1.64） | `src/canvas-ui/canvas/CanvasVideoHistory.ts`, `scripts/patches/aifisher/.../canvasVideoPlayer.tsx`, `scripts/vendor-aifisher.mjs`（3.8w） |
 | **视频参考图数量**（自配通道的视频条目：总输入上限按各模式 `allowedInputs` 之和算，多图参考 = MiniMax H3 的 9 个图片槽；修「只能拖入三张」） | ➕ 修复（v1.65） | `src/canvas-ui/canvas/CloudChannelModels.ts` |
 | **视频截帧**（底部工具条三项菜单：截取首帧 / 截取尾帧 / 首尾帧各一张；单截不造多余节点、尾帧空白自动后退、输出 ≤2048、贴右避让落位、截完聚焦） | ➕ 新增（v1.66） | `src/canvas-ui/canvas/CanvasVideoFrames.ts`, `src/canvas-ui/canvas/CanvasFrameLayout.ts`, `scripts/patches/aifisher/.../canvasVideoPlayer.tsx`, `scripts/vendor-aifisher.mjs`（3.8x） |
 | 魔搭（ModelScope）API-Inference 图像接口（image_url 方言 + 一键预设） | ➕ 新增（v1.29） | `src/host/generation/cloudChannels.ts`（方言）, `CloudChannelPanel.ts` |
 | FisherAI（api.work-fisher.com）图像接口（`workfisher` 方言 + 异步任务 + 参考图直链上传） | ➕ 新增（v1.30；**v1.35 上传被掐断会自动重试 + 直链缓存**） | `src/host/generation/cloudChannels.ts`（方言/上传/轮询）, `cloudGenerationRouter.ts`, `CloudChannelPanel.ts` |
+| 移动云 MoMA（`*.cmecloud.cn`）Seedance 视频（`ecloud` 方言 + 一键预设，2.0/2.5） | ➕ 新增（v1.120） | `src/host/generation/cloudChannels.ts`（方言/参数表/路径）, `cloudGenerationRouter.ts`, `CloudChannelPanel.ts`, `scripts/test-cloud-channels-ecloud.mjs` |
 | 画布右侧 DSH 原生会话栏（聊天框控制画布） | ➕ 新增（v1.9 / v1.14） | `src/host/canvas/{agentChatRouter,canvasChatHub,agentChatStore}.ts`, `src/client/CanvasChatDock.tsx` |
 | 任务队列面板（运行中循环发光 / 取消 / 清空） | ➕ 新增（v1.24） | `CanvasTaskQueue.tsx` + `taskQueueRouter.ts` + `generationJournal.ts` |
 | 图片编辑族（工作台 / 裁剪 / 宫格裁剪 / 标注·蒙版） | ➕ nova 版重做（v1.26；宫格裁剪 v1.46） | `CanvasImageStudio.tsx`, `ImageCropStage.tsx`, `ImageGridCropStage.tsx`, `ImageAnnotationStage.tsx` |
@@ -1336,9 +1336,30 @@ curl https://api.work-fisher.com/v1/image/generations \
   全套 **50 套 2666 项**。
 - ⚠️ 只改画布产物（vendor 覆盖 + 装配层）：**刷新画布页即生效**，不用重启 DSH。
 
+### v1.119：视频底栏「截取当前帧」点不到 —— 缩放把手压住了按钮
+
+用户报障原话（2026-12-03）：「我点击不到视频节点里截取当前帧的按钮，一移动过去就消失了」。
+
+- **先量再说**：`browser-check` 新场景 `video-frame-hit`（真 Chromium、真布局打点）——
+  先点一下视频节点（真机路径：选中后右下角才挂缩放把手），再把指针移到视频上让底栏淡入，然后：
+  - 截图按钮 `915,487 16×16`；缩放把手 `912,484 56×56`；`elementFromPoint` 在按钮中心**命中的是把手**；
+  - 左邻「截取视频帧」菜单入口在 `883,487`（把手左缘外）→ 一直是好的。
+  → 两条症状同一个根：点下去变成缩放；指针进那块透明区时视频的 `onMouseLeave` 触发，底栏淡出。
+- **根因**：上游的缩放把手是 56×56 的**透明盒子**放在 `-bottom-6 / -right-6`（卡片外 24px、卡片内 32px），
+  而视频底栏（z-30）最右那枚按钮距右缘只有 12~28px，正好整块落进卡片内那 32×32（把手 z-40）。
+- **改法**（画布皮肤 `src/client/canvas/skin.ts`，vendor 外观不动）：
+  把手本体 `pointer-events: none`，只让**贴卡片外角**的 32×32 `::after` 吃指针 ——
+  横向外扩 24px、往卡片里只伸进 8px，离底栏按钮还有 4px；卡片外那一角照旧抓得住（真机验过）。
+- **回归**：`browser-check` 新增 `video-frame-hit`（**8 项**，含「整块 3×3 采样全命中」与
+  「卡片外那一角仍命中把手」）；`test:canvas-skin` 21 → **23 项**（皮肤里那两条规则别被删）。
+  顺手修了 `video-history` 场景的两条**假红**：启动动画 `#afb-root` 铺满视口时
+  `elementFromPoint` 只会打到它（`svg.afb-rings`），药丸 / 历史格的「点得到」断言在真机上一直假红；
+  现在量测前先按 Esc 摘掉启动动画。
+- ⚠️ 只改画布产物：**刷新画布页即生效**；版本号显示 1.119.0 需重启 DSH。
+
 ## 验证
 
-三套：类型门禁（`pnpm typecheck`，`src/` 零错误）+ jsdom 回归（50 套，`pnpm test`）+ 真浏览器检查（28 场景，`scripts/browser-check.mjs`，不在 `pnpm test` 里）。
+三套：类型门禁（`pnpm typecheck`，`src/` 零错误）+ jsdom 回归（50 套，`pnpm test`）+ 真浏览器检查（29 场景，`scripts/browser-check.mjs`，不在 `pnpm test` 里）。
 
 **0）类型门禁：`pnpm typecheck` 的 `src` 零错误**（2026-10-20 v1.61；`scripts/typecheck.mjs` 用 TS 编译器 API 只统计 `src/`，`vendor/` 上游自带的类型错误不进门禁）
 
@@ -1415,8 +1436,11 @@ $node = "$env:DSH_HOME\dsh-runtimes\dsh-primary-runtime\dependencies\node\bin\no
 & $node scripts/verify-live-channel-upload.mjs   # 真机且不花额度：参考素材 → /files/upload 换公网直链（假模型 ID 提交）
 ```
 
-**2）真浏览器检查：28 场景 357 条断言 fail=0**（2026-10-23 v1.67 全量复跑；
+**2）真浏览器检查：29 场景 357+ 条断言 fail=0**（最近一次全量复跑 2026-10-23 v1.67；
+v1.119 新增 `video-frame-hit` 场景 8 条，只跑了它 + `video-history` 两场，fail=0；
 其中 `grid-pan-hidpi` 用 `--force-device-scale-factor=1.25` 启动，守「网格不比节点快」；
+v1.119 还修了本套一个**假红源头**：启动动画 `#afb-root` 铺满视口时 `elementFromPoint` 只会打到它，
+所以 `video-history` 里药丸 / 历史格那两条「点得到」断言一直是假红 —— 现在量测前先按 Esc 摘掉它；
 v1.64 新增 `video-history` 场景（药丸真的点得到 / 扇形历史格摊在节点外且 `elementFromPoint` 打得到 / 三条 1.8KB mp4 在 Chrome 里真解码 320×180 / 设为主视频后主片换成蓝的那条），
 v1.66 在同一场加 2 条「截帧入口在真布局里点得开、菜单三项、再点收起」；
 v1.67 没动真布局里的入口，但把 `verify-video-frames.mjs` 扩到 18 项（含报障那段 56MB 真片子的首尾帧 + 等待判定），并全量复跑本套 357 条；
@@ -1514,6 +1538,7 @@ headless Chrome 验：
 | ![视频生成历史](docs/shots/canvas-video-history.png) | **v1.64**：视频节点的「历史 N」摊开 —— 主片已经「设为主视频」成蓝的那条（头部 `320x180 历史 3`），上/右两格是同一节点以前生成的绿/红两条（悬停即循环播放，角上是下载 / 设为主视频） |
 | ![视频参考图数量](docs/shots/canvas-video-references.png) | **v1.65**：把那 10 张图依次拖到右边的视频节点上（多图参考）—— **9 条参考线接上了**，左下的第 10 张还空着（修复前第 4 张就拖不进去） |
 | ![视频截帧菜单](docs/shots/canvas-video-frames.png) | **v1.66**：视频底栏「截取视频帧」弹开的三项菜单 —— 截取首帧 / 截取尾帧 / 首尾帧各一张（悬停底栏才出现；截完的图落在节点右侧并自动避开已有节点） |
+| ![视频底栏按钮命中](docs/shots/canvas-video-frame-hit.png) | **v1.119**：**选中**的视频节点 —— 右下角那圈缩放把手只吃「卡片外那一角」的指针，底栏最右两枚（截取视频帧 / 截取当前帧）整块都点得到（修复前截图按钮整块落在把手的透明盒子里，指针一移过去底栏就淡出） |
 | ![工作流配置](docs/shots/canvas-comfy-workflow-config.png) | ComfyUI 工作流配置（节点图 + 检查器） |
 | ![工作流节点](docs/shots/workflow-nodes.png) | 工作流节点面板：配置好的工作流按图卡片陈列（v1.28，可自定义配图） |
 | ![图片编辑](docs/shots/canvas-image-editor.png) | nova 版图片编辑工作台 |
@@ -1527,7 +1552,7 @@ scripts/
   vendor-aifisher.mjs     上游源码 vendor + 所有正则补丁（每条断言命中次数）
   build-canvas-css.mjs    Tailwind（theme+utilities，不含 preflight）→ vendor/aifisher/tailwind.generated.ts
   patches/aifisher/**     7 个整文件覆盖补丁（清单 / 节点 UI / 运行路径 / 接入口判定 / 图片工具条 / 角度草稿 / 图像工具主按钮）
-  browser-check.mjs       真 Chrome 28 场景（含 PNG 解码器做像素断言；`grid-pan-hidpi` 跑在 dpr=1.25）
+  browser-check.mjs       真 Chrome 29 场景（含 PNG 解码器做像素断言；`grid-pan-hidpi` 跑在 dpr=1.25）
   verify-live-modelscope.mjs 真机：走魔搭真出图，配对（红/绿参考图）证明参考图被用上（含 openai 方言对照）
   verify-live-workfisher.mjs 真机：走 FisherAI 真出图（异步任务 + 参考图先上传换直链），纯红参考图验颜色
   verify-live-canvas-bundle.mjs 真机：问正在跑的 DSH 要 canvas-app.js，跟磁盘构建产物比 sha256（证明「刷新即生效」）

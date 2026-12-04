@@ -35,7 +35,8 @@ export type ChannelDialect =
   | 'workfisher'
   | 'dashscope'
   | 'midjourney'
-  | 'zhenzhen';
+  | 'zhenzhen'
+  | 'ecloud';
 
 const API = '/api/aifisher/canvas/cloud-channels';
 const PANEL_ATTRIBUTE = 'data-fisherai-cloud-channels';
@@ -56,6 +57,7 @@ const DIALECT_LABELS: Readonly<Record<ChannelDialect, string>> = Object.freeze({
   dashscope: '阿里云百炼（DashScope）',
   midjourney: 'Midjourney（/v1/midjourney）',
   zhenzhen: 'ZZAI 真真AI（api.seedance.nz）',
+  ecloud: '移动云 MoMA（cmecloud）',
 });
 
 /**
@@ -105,8 +107,26 @@ function dialectHintText(draft: ChannelDraft): string {
       + '参考图/参考视频先传成公网直链（/v1/files/upload）再进 images / metadata.video_url；'
       + '轮询 /v1/video/generations/{id}，结果在 data.result_url。ComfyUI 系列各工作流的档位/时长区间不同。';
   }
+  if (draft.dialect === 'ecloud') {
+    return '路径 /api/v3/contents/generations/tasks（Base URL 填域名或带 /api/v3 都行）；'
+      + '请求体是 content:[{type:text}|{type:image_url, role:first_frame|last_frame|reference_image}]，'
+      + '时长 4–15s（2.5 到 30s）、档位 480p/720p/1080p；轮询 /api/v3/contents/generations/tasks/{id}，'
+      + '结果在 content.video_url（24 小时签名链接，插件会立刻转存）。参考图可以内联 base64，不用图床。';
+  }
   if (draft.dialect === 'openai') {
     return '参考图放 image（单张=字符串，多张=数组）。';
+  }
+  // 移动云的网关不能按域名猜：同一个 cmecloud 域名下既有 Seedance 的 /api/v3，
+  // 也有文本/图像的 /v1（OpenAI 兼容）。自动判定只会落到 openai，把视频请求打错路径。
+  if (draft.dialect === '') {
+    try {
+      if (/(?:^|\.)cmecloud\.cn$/i.test(new URL(draft.baseUrl.trim()).hostname)) {
+        return '自动：移动云的网关**不能按域名判定**（同域名还有 /v1 的文本/图像接口）'
+          + '——请在「请求方言」里显式选「移动云 MoMA」，否则视频请求会走到 OpenAI 兼容的路径上。';
+      }
+    } catch {
+      // 地址还没填完整：按 openai 的默认提示继续
+    }
   }
   const detected = guessDialect(draft.baseUrl);
   const detail =
@@ -220,6 +240,13 @@ const ZHENZHEN_PRESET = Object.freeze({
     // v1.100：视频超分（价格页 ?kind=video&capability=video-upscale）——
     // 注意官方模型 ID 把 Price 拼成了 `LowPirce`，照抄才能命中。
     { id: 'Topaz-Upscale-LowPirce', kind: 'video' as ChannelKind, label: '视频超分（Topaz）' },
+    // v1.118：MiniMax H3 **官方（OW）** 的图生视频 / 参考生视频（2026-12-03 用户原话
+    // 「帮我接入这个模型minimax-h3-ow-i2v和minimax-h3-ow-r2v」，定价页
+    // https://www.zzai.app/pricing?kind=video&sort=hottest ）——
+    // 与上面 ComfyUI 那批同一个端点，但参数是枚举：时长只有 5/10/15 秒、档位只到 1080p、
+    // 9 图 + 3 视频当参考（见 cloudChannels.ts 的 ZZAI_H3_OW_PROFILE）。
+    { id: 'minimax-h3-ow-i2v', kind: 'video' as ChannelKind, label: 'H3 OW 首帧生视频' },
+    { id: 'minimax-h3-ow-r2v', kind: 'video' as ChannelKind, label: 'H3 OW 参考生视频' },
     // v1.101：图层拆分（价格页 ?kind=image&capability=layer-decomposition）——
     // 一条图 → 底图 + 最多 16 个透明 PNG 图层，按实际输出张数计费；同族的 pro / 5.5 可自行勾选。
     {
@@ -332,6 +359,27 @@ const ZZAI_MIDJOURNEY_PRESET = Object.freeze({
   ]),
 });
 
+/**
+ * 「移动云 MoMA」一键预设（2026-12-04，用户原话「帮我接一下这个网站的模型」＋
+ * `https://ecloud.10086.cn/api/page/maas/moma/modelSquare/modelSquareDetails?modelName=AICC-doubao-seedance-2.0`）。
+ *
+ * 它和前面几套都不搭：MoMA 的 Seedance 只在 `/api/v3/contents/generations/tasks` 上，
+ * 请求体是方舟那套 `content[] + role`（首帧/尾帧/参考图），**认证走 Bearer API Key**；
+ * 而同一个网关的文本/图像模型又在 `/v1/...`（OpenAI 兼容），所以**不能按域名自动判方言** ——
+ * 必须显式选「移动云 MoMA」，否则会被当成 OpenAI 兼容打到 /videos/generations 上。
+ *
+ * 同时把 2.5 也放进来：文档写明同一个端点支持 `doubao-seedance-2.5`（时长到 30 秒、参考图到 30 张），
+ * 账号没订购它时创建任务会回 403（报错会带网关原话），不影响 2.0。
+ */
+const ECLOUD_PRESET = Object.freeze({
+  label: '移动云 MoMA',
+  baseUrl: 'https://zhenze-huhehaote.cmecloud.cn/api/v3',
+  models: Object.freeze([
+    { id: 'doubao-seedance-2.0', kind: 'video' as ChannelKind, label: '移动云 · Seedance 2.0' },
+    { id: 'doubao-seedance-2.5', kind: 'video' as ChannelKind, label: '移动云 · Seedance 2.5' },
+  ]),
+});
+
 interface ChannelModelDto {
   id: string;
   kind: ChannelKind;
@@ -405,6 +453,10 @@ function defaultPathFor(dialect: ChannelDialect, kind: ChannelKind): string {
     if (kind === 'video') return '/v1/video/generations';
     if (kind === 'audio') return '/v1/audio/generations';
     return '/v1/chat/completions';
+  }
+  if (dialect === 'ecloud') {
+    // Base URL 可以只填域名（host 会补 /api/v3），这里显示补完后的提交路径。
+    return '/api/v3/contents/generations/tasks';
   }
   if (kind === 'image') return '/images/generations';
   if (kind === 'video') return '/videos/generations';
@@ -685,6 +737,30 @@ function zzaiMidjourneyDraft(index: number): ChannelDraft {
   return draft;
 }
 
+/** 「+ 移动云 MoMA」预设草稿：网关地址、方言与 Seedance 2.0 / 2.5 一次填好。 */
+function ecloudDraft(index: number): ChannelDraft {
+  const draft = emptyDraft(index);
+  draft.key = `ec${index}`;
+  draft.label = ECLOUD_PRESET.label;
+  draft.baseUrl = ECLOUD_PRESET.baseUrl;
+  // 必须显式写 ecloud：同一个网关的文本/图像模型走 /v1（OpenAI 兼容），
+  // 按域名判定会把它当 openai，把视频请求发到 /videos/generations 上。
+  draft.dialect = 'ecloud';
+  draft.models = new Map(
+    ECLOUD_PRESET.models.map((model) => [model.id, { kind: model.kind, label: model.label ?? '' }]),
+  );
+  draft.probed = ECLOUD_PRESET.models.map((model) => model.id);
+  draft.probedNote =
+    '预设的是移动云 MoMA 的 Seedance 2.0 / 2.5（AICC-Doubao-Seedance，网关 zhenze-huhehaote.cmecloud.cn）：'
+    + '路径 /api/v3/contents/generations/tasks，请求体 content[] + role（首帧 first_frame / 尾帧 last_frame / 参考图 reference_image），'
+    + '时长 4–15s（2.5 到 30s）、档位 480p/720p/1080p、宽高比 16:9 / 4:3 / 1:1 / 3:4 / 9:16 / 21:9 / adaptive。'
+    + '参考图可以内联 base64（本机素材直接喂，不用图床）；视频/音频参考只收公网直链，画布没开那一档。'
+    + '填上 API Key、点「保存通道」即可在画布视频节点里选到它们。'
+    + 'API Key 在 MoMA 控制台「API KEY 管理」里创建（创建后约 1 分钟才可调用）；'
+    + '没订购 2.5 时创建任务会回 403，把那条模型从通道里去掉或换 2.0 即可。';
+  return draft;
+}
+
 // ------------------------------------------------------------------ 面板
 
 export function mountCloudChannelPanel(host: HTMLElement): () => void {
@@ -861,6 +937,17 @@ export function mountCloudChannelPanel(host: HTMLElement): () => void {
       );
     });
     actions.append(zzaiMjPreset);
+    const ecloudPreset = button('+ 移动云 MoMA');
+    ecloudPreset.setAttribute('data-fisherai-channel-preset', 'ecloud');
+    ecloudPreset.addEventListener('click', () => {
+      drafts = [...drafts, ecloudDraft(newCount++)];
+      render();
+      setStatus(
+        '已按移动云 MoMA 预设填好网关（zhenze-huhehaote.cmecloud.cn/api/v3，方言显式设为移动云 MoMA）'
+          + '与 Seedance 2.0 / 2.5 —— 填上 MoMA 控制台的 API Key、点「保存通道」即可在画布视频节点里用。',
+      );
+    });
+    actions.append(ecloudPreset);
     const reload = button('重新读取');
     reload.addEventListener('click', () => {
       void (async () => {
@@ -1161,6 +1248,7 @@ export function mountCloudChannelPanel(host: HTMLElement): () => void {
       'dashscope',
       'midjourney',
       'zhenzhen',
+      'ecloud',
     ] as const) {
       dialectSelect.append(optionElement(DIALECT_LABELS[dialect], dialect));
     }

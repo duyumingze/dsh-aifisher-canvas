@@ -6,6 +6,117 @@
 > 对不上的（v1.70–v1.76 调色面板迭代、v1.82–v1.83 整页扩图）按批次合并并保留日期，
 > 不再写「未发布」这种既不是版本也不是日期的标题。
 
+## v1.120.0 — 2026-12-04
+
+### 新：接移动云 MoMA 的 Seedance 视频（AICC-Doubao-Seedance 2.0 / 2.5）
+
+用户原话（2026-12-04）：**「帮我接一下这个网站的模型」**
+（`https://ecloud.10086.cn/api/page/maas/moma/modelSquare/modelSquareDetails?modelName=AICC-doubao-seedance-2.0`），
+并直接给了 API Key。
+
+新增第 7 套通道方言 `ecloud`（与 `openai` / `modelscope` / `workfisher` / `dashscope` / `midjourney` / `zhenzhen` 并列），
+按 MoMA「非加密调用」文档逐字段对齐：
+
+```
+POST {网关}/api/v3/contents/generations/tasks
+{ model:'doubao-seedance-2.0',
+  content:[{type:'text',text},
+           {type:'image_url', image_url:{url}, role:'first_frame'|'last_frame'|'reference_image'}],
+  resolution:'480p|720p|1080p', ratio:'16:9|4:3|1:1|3:4|9:16|21:9|adaptive',
+  duration:4–15, generate_audio, watermark }
+→ { id, model }
+GET {网关}/api/v3/contents/generations/tasks/{id}
+→ { id, status:'queued|running|succeeded|failed|cancelled|expired',
+    content:{ video_url }, error:{ code, message } }
+```
+
+几条刻意做成这样的：
+
+- **显式方言、不按域名猜**：同一个 `*.cmecloud.cn` 下，视频在 `/api/v3`、文本/图像在 `/v1`（OpenAI 兼容）。
+  自动判定只会判成 openai、把视频请求打到 `/videos/generations`；设置页加了「+ 移动云 MoMA」一键预设，
+  并在这个域名 + 「自动」时直接提示「必须显式选」。`detectChannelDialect` 保持不认 cmecloud。
+- **参考图内联 base64**：文档明确收 `data:image/<格式>;base64,…`（请求体 ≤64MB），所以画布本机素材直接喂、
+  不需要图床（这是本家相对 FisherAI / 百炼最省事的一点）；视频/音频参考只收公网直链，`profile.maxVideos=0`，
+  画布上不给「视频参考」模式。
+- **三种场景互斥**：首帧 / 首尾帧 / 多图参考按画布的 `videoMode` 翻成 `first_frame` / `last_frame` / `reference_image`；
+  首尾帧少于 2 张、首帧没连图，都在提交前给 422（不白跑一次）。
+- **参数按真收的表夹**：480p/720p/1080p、ratio 7 档（含 `adaptive`）、时长 4–15s（2.5 到 30s）；
+  `4K`/`2K` 这类 agent 直传的档位先换成 p 长边再取最近档（4K → 1080p），认不出的词回平台默认 720p，
+  **不会悄悄降成 480p**。
+- **状态机补 `expired`**：MoMA / 方舟那套里 `expired` 是任务被终止（不会再出结果），当 running 会白等到超时。
+- **只翻视频**：文本/图像节点打到 ecloud 通道会拿到 `CHANNEL_KIND_UNSUPPORTED` + 一句人话
+  （MoMA 的 `/v1` 那套还没翻）；认不出的视频模型给 `CHANNEL_ECLOUD_MODEL_UNSUPPORTED`，不拿 Seedance 的请求体去赌。
+
+界面：请求方言下拉 7 → **8 项**；一键预设 5 → **6 个**（新增「+ 移动云 MoMA」，预置 2.0 / 2.5 两条模型）。
+
+回归：新增 `scripts/test-cloud-channels-ecloud.mjs` **55 项**（真 HTTP 假上游：路径/鉴权/无异步头、content 与 role、
+baseUrl 带不带 `/api/v3`、档位与时长夹取、`failed`/`expired`、内联 base64、视频落盘字节一致、图像节点 422）；
+`browser-check` 的通道 / 设置两个场景的方言项数与预设数同步到 8 / 6。
+
+> ⚠️ 本机给的那把 API Key 在网关上被判 `403 invalid_authentication_error（api key is invalid）`，
+> 即「不在数据库里」—— 插件侧已按文档对齐，换一把有效 Key（或确认模型已订购）即可用；
+> 详见 `使用说明.md` 3.3.7。
+
+## v1.119.0 — 2026-12-03
+
+### 修：视频底栏「截取当前帧」点不到（一移动过去底栏就消失）
+
+用户原话（2026-12-03）：**「我点击不到视频节点里截取当前帧的按钮，一移动过去就消失了」**。
+
+真机取证（真 Chromium + 真布局打点，`browser-check` 新场景 `video-frame-hit`）：
+
+- 截图按钮 rect = `915,487 16×16`；**选中**节点右下角那个缩放把手 = `912,484 56×56`
+  —— 按钮整块落在把手那个**透明盒子**里，`elementFromPoint` 在按钮中心命中的是把手自己；
+- 于是两条症状同源：点下去会变成缩放（点不到截图），而指针一进那块透明区，视频播放器的
+  `onMouseLeave` 就触发 → 底栏淡出 → 按钮「消失」。左邻的「截取视频帧」菜单入口在把手左缘外
+  （`883,487`），所以它一直是好的 —— 这也解释了为什么只有「截取当前帧」点不到。
+
+改法（画布皮肤 `src/client/canvas/skin.ts`，不动 vendor 那圈弧线的外观）：
+
+- 把手本体 `pointer-events: none`，只让**贴卡片外角**的 32×32 伪元素吃指针
+  （横向外扩 24px、往卡片里只伸进 8px，离底栏按钮 16px）；
+- 缩放照旧：卡片外那一角仍命中把手（真机验过），只是它不再盖住卡片里的内容。
+
+- 回归：`browser-check` 新增 `video-frame-hit` 场景（**8 项**：截图按钮中心命中自己 /
+  整块 3×3 采样全命中 / 菜单入口也命中 / 底栏淡入后没被收起 / 卡片外那一角仍抓得住把手 /
+  卡片内 10px 处已经不归把手）；`test:canvas-skin` 21 → **23 项**（皮肤里那两条规则别被删）。
+  顺手修了 `video-history` 场景两条**假红**：启动动画（`#afb-root`）铺满视口时
+  `elementFromPoint` 只会打到它，药丸/历史格的「点得到」断言在真机上一直假红 ——
+  现在场景先按 Esc 摘掉启动动画再量。
+- ⚠️ 只改画布产物：**刷新画布页即生效**；版本号要显示 1.119.0 需重启 DSH。
+
+## v1.118.0 — 2026-12-03
+
+### 新：ZZAI 接上 MiniMax H3 官方（OW）的 i2v / r2v
+
+用户原话（2026-12-03）：**「帮我接入这个模型minimax-h3-ow-i2v和minimax-h3-ow-r2v」**
+（定价页 https://www.zzai.app/pricing?kind=video&sort=hottest ）。
+
+这两条是 **MiniMax H3 官方（OW）** 系列，端点与 ComfyUI 那批**同一套**
+（`POST /v1/video/generations`，`images` 在顶层、档位在 `metadata`），差的只有参数是**枚举**：
+
+- **时长只有 5 / 10 / 15 秒**（不是区间）。新增 `ChannelVideoProfile.secondStep`：
+  host 的 `clampSeconds` 按 `min + n×step` 吸附（4→5、7→5、8→10、11→10、20→15），
+  client 直接把它当滑杆的 `step` —— 用户拖不出 7 秒这种端点不认的档。
+- **档位只有 480p / 768p / 1080p**（官方表写大写 `480P`，免费探针实测大小写都收，统一小写）；
+  画布的 720p 折成 768p。宽高比 8 种（含 21:9、2:3、3:2），默认 16:9。
+- **素材上限 9 图 + 3 音频 + 3 视频**；计费是固定零售价（480P 5/10/15s = ¥0.2/0.5/1.0，失败全额退款）。
+- **不改写提示词**：官方模型是原生首帧/尾帧语义（i2v 的 `images[0]` 就是首帧），
+  不认 ComfyUI 工作流的 `<Picture n>`，所以参数表带 `pictureMentions: false`，
+  host 原样透传（ComfyUI 那批的「补 <Picture 1> 首帧句」行为保持不变）。
+- **参数表两个方言都下发**：FisherAI（`api.work-fisher.com`）与 ZZAI 是同一套上游，
+  以前只有 `zhenzhen` 方言给参数表，于是 FisherAI 里那条 `minimax-h3-ow-r2v` 的界面
+  会放出 720p 这种该族不认的档。现在两条视频分支合并成一条，夹取逻辑共用。
+- 本机通道已补两条（备份 `cloud-channels.json.bak-v26-20261203`）：
+  `H3 OW 首帧生视频` / `H3 OW 参考生视频`。
+- 真机验证：两条模型各跑一次 480P / 5 秒（¥0.2/次，共 ¥0.4），host 链路端到端出片
+  （i2v 495KB、r2v 931KB 的 mp4）。
+- host 半（`lib/index.js`）变了，**要重启 DSH 才生效**；画布页刷新即可。
+- 回归：`test:cloud-channels` 新增 9 项（参数表 / 关掉提示词改写 / 秒数吸附 / i2v 折算 /
+  r2v 上限 / 不塞未承诺字段 / workfisher 也带参数表），
+  `test:canvas-video-references` 新增 2 项（滑杆 step=5、档位收窄），
+  `test:model-hints` 抽查 33 → 36 条。
+
 ## v1.117.0 — 2026-12-02
 
 ### 新：ZZAI 接上 GPT Image 2.5 三档（低价 / Sunburst / Flare）

@@ -2323,8 +2323,11 @@ export { queryCanvas } from './canvas/query';
 export { PHASE_LABELS, PHASES, formatProgressForPrompt, nextPhase } from './canvas/progress';
 // v1.100：视频超分（ZZAI 的 Topaz-Upscale-LowPirce）纯函数出口 ——
 // 回归直接 import 产物验「只收一段源视频」的请求体，不必起假端点。
+// v1.118 起多导出 `clampSeconds`：MiniMax H3 官方（OW）那族只收 5/10/15 三档，
+// 吸附逻辑（7 → 5、11 → 10）由回归直接钉。
 export {
   buildChannelRequest,
+  clampSeconds,
   isVideoUpscaler,
   upscaleQuality,
   upscaleTargetResolution,

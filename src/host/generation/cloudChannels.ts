@@ -65,7 +65,8 @@ export type ChannelDialect =
   | 'workfisher'
   | 'dashscope'
   | 'midjourney'
-  | 'zhenzhen';
+  | 'zhenzhen'
+  | 'ecloud';
 
 export const CHANNEL_DIALECTS: readonly ChannelDialect[] = Object.freeze([
   'openai',
@@ -74,6 +75,7 @@ export const CHANNEL_DIALECTS: readonly ChannelDialect[] = Object.freeze([
   'dashscope',
   'midjourney',
   'zhenzhen',
+  'ecloud',
 ]);
 
 export const CHANNEL_DIALECT_LABELS: Readonly<Record<ChannelDialect, string>> = Object.freeze({
@@ -83,6 +85,7 @@ export const CHANNEL_DIALECT_LABELS: Readonly<Record<ChannelDialect, string>> = 
   dashscope: '阿里云百炼（DashScope）',
   midjourney: 'Midjourney（/v1/midjourney）',
   zhenzhen: 'ZZAI 真真AI（api.seedance.nz）',
+  ecloud: '移动云 MoMA（cmecloud）',
 });
 
 /**
@@ -422,6 +425,11 @@ const ZHENZHEN_HOST_PATTERN = /(?:^|\.)(?:seedance\.nz|zzai\.app|openzhenzhen\.c
  * 它和 FisherAI 图像/视频**同一个域名、同一个密钥**，唯一的分界是路径 `/v1/midjourney/*`。
  * 按域名猜只会把它判成 workfisher，然后把聊天/图像那套请求体打到 Midjourney 路径上 ——
  * 所以这类通道必须在设置页显式选「Midjourney」，界面上也有「自动 → 判成了哪套」那行小字提醒。
+ *
+ * **`ecloud` 同样不猜**（2026-12-04 接移动云 MoMA）：同一个 `*.cmecloud.cn` 域名下，
+ * Seedance 视频走 `/api/v3/contents/generations/tasks`，而文本/图像走 `/v1`（OpenAI 兼容）；
+ * 按域名判成 ecloud 会让文本/图像节点直接 422，判成 openai 又会让视频打到错误路径。
+ * 所以这类通道必须显式选方言（设置页有「+ 移动云 MoMA」预设帮你填好）。
  */
 export function detectChannelDialect(baseUrl: string): ChannelDialect {
   try {
@@ -532,10 +540,27 @@ export interface ChannelVideoProfile {
   aspectRatios: string[];
   minSeconds: number;
   maxSeconds: number;
+  /**
+   * 秒数只能取**等间距的几档**时给步长（v1.118，MiniMax H3 官方 OW 系列 5/10/15）。
+   *
+   * 这类端点的时长不是区间而是枚举：发 7 会 400（或按未知参数处理）。
+   * 两头一起用：client 拿它当滑杆的 `step`（5→10→15 只会停在这三档），
+   * host 的 clampSeconds 按 `min + n×step` 吸附（老节点上残留 4/7 这类值也能落地）。
+   */
+  secondStep?: number;
   maxImages: number;
   maxAudios: number;
   maxVideos: number;
   seed: boolean;
+  /**
+   * 提示词要不要按 ComfyUI 工作流那套规整（`{image1}` → `<Picture 1>` + 首帧点名）。
+   *
+   * 缺省 true（ZZAI_H3_PROFILES 那一批工作流没有首帧参数，只能靠提示词点名称呼）。
+   * **MiniMax H3 官方 OW 系列显式给 false**：它的 i2v 是原生首帧/尾帧语义（`images[0]`
+   * 就是首帧，见官方文档 hailuo-h3-i2v 的 firstFrameUrl / lastFrameUrl 映射），
+   * `<Picture n>` 是 ComfyUI 工作流的私有写法，官方模型不认，硬塞进去只会污染提示词。
+   */
+  pictureMentions?: boolean;
   /**
    * 超分模型（v1.100，Topaz-Upscale）：
    *   - `qualities` 是它自己的「超分模型」词表（Ultra/Max/High/Medium/Low），画布上出一个下拉；
@@ -671,6 +696,47 @@ const ZZAI_H3_PROFILES: Readonly<Record<string, ChannelVideoProfile>> = Object.f
 });
 
 /**
+ * MiniMax H3 **官方（OW）** 系列的参数表（v1.118，2026-12-03 用户给的
+ * `https://www.zzai.app/pricing?kind=video&sort=hottest`：要接 `minimax-h3-ow-i2v` 与
+ * `minimax-h3-ow-r2v`）。
+ *
+ * 与上面 ComfyUI 那批的**四处差异**（照 `https://api.seedance.nz/docs/` 的
+ * 「Minimax H3 OW / FlashVSR / VOSR2」表，逐条抄）：
+ *   ① 时长是**枚举** 5 / 10 / 15 秒，不是区间 —— 所以给 `secondStep: 5`（滑杆只有三档，
+ *      host 也把 4/7 这类残值吸附到 5/10/15）；
+ *   ② 档位只有 480p / 768p / 1080p（官方表写 `480P/768P/1080P`，免费探针实测大小写都收，
+ *      这里统一小写，与 ComfyUI 那批同一个写法）；
+ *   ③ 宽高比 8 种：1:1 / 2:3 / 3:2 / 3:4 / 4:3 / 9:16 / 16:9 / 21:9（默认 16:9）；
+ *   ④ 素材上限 9 图 + 3 音频 + 3 视频（`-r2v-fast` 只收 1 条视频），媒体都可选。
+ *
+ * `pictureMentions: false` 的原因：这一族是**原生语义**（i2v 的 `images[0]` 就是首帧、
+ * `images[1]` 是尾帧，r2v 传的是参考图），不认 ComfyUI 工作流的 `<Picture n>` 写法，
+ * 所以 host 不改写这些模型的提示词（见 ChannelVideoProfile.pictureMentions）。
+ *
+ * 真机探针（`POST /v1/video/generations/estimate`，不建任务、不扣费）实测：
+ *   - `prompt` 必填（缺了 → 400 `prompt is required`），`images` 可选（1 张也能过）；
+ *   - `metadata.seed` 传了不报错，但官方参数表没承诺，`seed: false` 照旧不发。
+ *
+ * 计费是**固定零售价**（失败全额退款）：480P 的 5/10/15s = ¥0.2/0.5/1.0，
+ * 768P = ¥0.5/1.0/2.0，1080P = ¥0.6/1.5/3.0；fast 档另价。
+ */
+const ZZAI_H3_OW_PROFILE: ChannelVideoProfile = Object.freeze({
+  resolutions: ['480p', '768p', '1080p'],
+  aspectRatios: ['1:1', '2:3', '3:2', '3:4', '4:3', '9:16', '16:9', '21:9'],
+  minSeconds: 5,
+  maxSeconds: 15,
+  secondStep: 5,
+  maxImages: 9,
+  maxAudios: 3,
+  maxVideos: 3,
+  seed: false,
+  pictureMentions: false,
+});
+
+/** 认 `minimax-h3-ow-*` 这一族里的 t2v / i2v / r2v（含 -fast 变体）。 */
+const ZZAI_H3_OW_PATTERN = /^minimax-h3-ow-(?:t2v|i2v|r2v)(?:-fast)?$/i;
+
+/**
  * ZZAI 的「视频超分」模型（2026-11-21 用户给的
  * `https://www.zzai.app/pricing?kind=video&capability=video-upscale`）。
  *
@@ -699,11 +765,76 @@ const ZZAI_TOPAZ_UPSCALER_PROFILE: ChannelVideoProfile = Object.freeze({
   upscaler: true,
 });
 
-/** 该模型在这家端点上的参数表；认不出来（别家的视频模型）回 null = 原样透传，不做夹取。 */
+/**
+ * 该模型在这家端点上的参数表；认不出来（别家的视频模型）回 null = 原样透传，不做夹取。
+ *
+ * 两个方言共用这一张表：ZZAI（api.seedance.nz）与 FisherAI（api.work-fisher.com）
+ * 是**同一套上游**（同样的 `/v1/video/generations` 形状与同样的模型 ID），
+ * 所以 FisherAI 通道里那条 `minimax-h3-ow-r2v` 也照着 OW 的枚举夹参数。
+ */
 export function zzaiVideoProfile(modelId: string): ChannelVideoProfile | null {
   const id = modelId.trim();
   if (id === 'Topaz-Upscale-LowPirce' || id === 'RH-Upscale') return ZZAI_TOPAZ_UPSCALER_PROFILE;
+  if (ZZAI_H3_OW_PATTERN.test(id)) return ZZAI_H3_OW_PROFILE;
   return ZZAI_H3_PROFILES[id] ?? null;
+}
+
+/**
+ * 移动云 MoMA 的 Seedance 视频模型（2026-12-04 用户给
+ * `https://ecloud.10086.cn/api/page/maas/moma/modelSquare/modelSquareDetails?modelName=AICC-doubao-seedance-2.0`）。
+ *
+ * 网关是 `/api/v3/contents/generations/tasks`（与火山方舟**同一套异步任务形状**），
+ * 认证头 `Authorization: Bearer {API Key}`：
+ *
+ *   POST {网关}/api/v3/contents/generations/tasks
+ *   { model:'doubao-seedance-2.0', content:[{type:'text',text},
+ *       {type:'image_url', image_url:{url}, role:'first_frame'|'last_frame'|'reference_image'}],
+ *     resolution:'480p|720p|1080p', ratio:'16:9|…|adaptive', duration:4–15,
+ *     generate_audio, watermark, return_last_frame }
+ *   → { id, model }
+ *   GET  {网关}/api/v3/contents/generations/tasks/{id}
+ *   → { id, status:'queued|running|succeeded|failed|cancelled|expired',
+ *       content:{ video_url, last_frame_url }, error:{ code, message } }
+ *
+ * 与方舟的差别只有三处：网关地址、模型 ID（**不带日期后缀**，网关不做名字转换）、
+ * 以及 `video_url` 是 24 小时有效的签名地址（host 照常立刻下载转存）。
+ *
+ * 图片参考可以内联成 base64（文档明确 `data:image/<格式>;base64,…` 与公网 URL 都收，
+ * 请求体 ≤64MB），所以画布本机素材能直接喂；**视频/音频参考只收公网直链或素材 ID**，
+ * 画布素材传不上去，所以这里不给「视频参考」模式（maxVideos: 0）。
+ */
+const ECLOUD_SEEDANCE_PATTERN = /^(?:AICC-)?(?:gdmz\/)?doubao-seedance-(2\.0|2\.5)$/i;
+
+const ECLOUD_SEEDANCE_20_PROFILE: ChannelVideoProfile = Object.freeze({
+  resolutions: ['480p', '720p', '1080p'],
+  aspectRatios: ['16:9', '4:3', '1:1', '3:4', '9:16', '21:9', 'adaptive'],
+  minSeconds: 4,
+  maxSeconds: 15,
+  maxImages: 9,
+  maxAudios: 3,
+  maxVideos: 0,
+  seed: false,
+  pictureMentions: false,
+});
+
+/** Seedance 2.5：同一个端点、时长放到 30 秒、参考图最多 30 张（画布界面仍按 9 张给）。 */
+const ECLOUD_SEEDANCE_25_PROFILE: ChannelVideoProfile = Object.freeze({
+  resolutions: ['480p', '720p', '1080p'],
+  aspectRatios: ['16:9', '4:3', '1:1', '3:4', '9:16', '21:9', 'adaptive'],
+  minSeconds: 4,
+  maxSeconds: 30,
+  maxImages: 30,
+  maxAudios: 10,
+  maxVideos: 0,
+  seed: false,
+  pictureMentions: false,
+});
+
+/** 该模型在移动云 MoMA 上的参数表；认不出来（别家的视频模型）回 null。 */
+export function ecloudVideoProfile(modelId: string): ChannelVideoProfile | null {
+  const match = ECLOUD_SEEDANCE_PATTERN.exec(modelId.trim());
+  if (!match) return null;
+  return match[1] === '2.5' ? ECLOUD_SEEDANCE_25_PROFILE : ECLOUD_SEEDANCE_20_PROFILE;
 }
 
 /**
@@ -1556,11 +1687,23 @@ export function closestAspectRatio(desired: string, allowed: readonly string[]):
   return best;
 }
 
-/** 视频时长 → 该模型允许的整秒（夹到区间里）。 */
-export function clampSeconds(value: unknown, profile: Pick<ChannelVideoProfile, 'minSeconds' | 'maxSeconds'>): number | null {
+/**
+ * 视频时长 → 该模型允许的整秒（夹到区间里；有 `secondStep` 时再吸附到等间距的枚举档）。
+ *
+ * 例（MiniMax H3 OW：5/10/15，step 5）：4 → 5、7 → 5、8 → 10、11 → 10、20 → 15。
+ * 吸附而不是直接夹到上下限：用户选 11 秒想要的是「长一点」，给 10 比给 5 更贴近意图。
+ */
+export function clampSeconds(
+  value: unknown,
+  profile: Pick<ChannelVideoProfile, 'minSeconds' | 'maxSeconds' | 'secondStep'>,
+): number | null {
   const seconds = Number(value);
   if (!Number.isFinite(seconds) || seconds <= 0) return null;
-  return Math.min(profile.maxSeconds, Math.max(profile.minSeconds, Math.round(seconds)));
+  const clamped = Math.min(profile.maxSeconds, Math.max(profile.minSeconds, Math.round(seconds)));
+  const step = Number(profile.secondStep);
+  if (!Number.isFinite(step) || step <= 1) return clamped;
+  const snapped = profile.minSeconds + Math.round((clamped - profile.minSeconds) / step) * step;
+  return Math.min(profile.maxSeconds, Math.max(profile.minSeconds, snapped));
 }
 
 
@@ -1891,9 +2034,20 @@ export function publicChannel(channel: CloudChannel): Record<string, unknown> {
     // 视频模型的参数表顺手带给界面：档位 / 宽高比 / 时长区间按模型**真收的**来出下拉，
     // 别让用户选到必然 400 的组合（ZZAI 的 ComfyUI 各工作流词表完全不同）。
     models: channel.models.map((model) => {
-      const zhenzhen = channelDialect(channel) === 'zhenzhen';
+      const dialectOfChannel = channelDialect(channel);
+      const zhenzhen = dialectOfChannel === 'zhenzhen';
+      // 视频参数表两个方言都给：FisherAI 与 ZZAI 是同一套上游（同一批模型 ID、
+      // 同样的 /video/generations 形状），`zzaiVideoProfile` 只认它认得的那批，
+      // 其余（别家 t2v/i2v）照旧回 null —— 界面上不会凭空多出档位限制。
+      const sharesVideoProfiles = zhenzhen || dialectOfChannel === 'workfisher';
       if (model.kind === 'video') {
-        const profile = zhenzhen ? zzaiVideoProfile(model.id) : null;
+        // 移动云 MoMA 是另一张表（Seedance 2.0/2.5：480p–1080p、4–15s / 4–30s、ratio 7 档）。
+        const profile =
+          dialectOfChannel === 'ecloud'
+            ? ecloudVideoProfile(model.id)
+            : sharesVideoProfiles
+              ? zzaiVideoProfile(model.id)
+              : null;
         return profile ? { ...model, videoProfile: profile } : model;
       }
       // 图像侧同理：图层拆分模型要带档位表（`auto`/`1k`/`1.5k`/`2k`）与「只吃一张图」的语义，
@@ -2671,70 +2825,35 @@ export function buildChannelPayload(input: {
       parameters,
     };
   }
-  if (kind === 'video' && dialect === 'workfisher') {
+  if (kind === 'video' && (dialect === 'workfisher' || dialect === 'zhenzhen')) {
     /**
-     * FisherAI 视频任务（2026-10-20 用户给的 minimax-h3-ow-r2v curl + 用真 key 实测的收尾形状）：
-     *   POST {base}/video/generations
-     *   { model, prompt, images: [公网直链], seconds: "5",
-     *     metadata: { resolution: "480p", ratio: "16:9", audio_urls: [...], video_url: [...] } }
-     *   → 回 `{ id, task_id, status: "queued", progress: 0 }`
-     *   → GET {base}/video/generations/{id}，是**图片那套两层 data**：
-     *     `{code:'success', data:{status:'IN_PROGRESS'|'SUCCESS', progress:'100%',
-     *       usage:{amount,currency}, result_url, data:{content:{video_url}}}}`
-     *     （状态全大写；视频地址同时出现在 `data.result_url` 与 `data.data.content.video_url`，
-     *      collectResultRefs 两处都认，URL 相同所以去重后只剩一条）
+     * 异步视频任务（两家**同一套上游**，v1.118 起合并成一条分支）。
+     *
+     *   FisherAI: POST {base}/video/generations  → GET {base}/video/generations/{id}
+     *   ZZAI:     POST {base}/v1/video/generations → GET {base}/v1/video/generations/{id}
+     *   { model, prompt, images:[公网直链], seconds:"5",
+     *     metadata:{ resolution:"480p", ratio:"16:9", audio_urls:[…], video_url:[…] } }
+     *   → 任务号在 `id` / `data.task_id`，状态全大写（SUCCESS / FAILURE / IN_PROGRESS），
+     *     视频地址在 `data.result_url` 与 `data.data.content.video_url` 两处。
      *
      * 与图片那套的四处不同，每一处配错都不报错：
      *   ① 路径是**单数** video（`/videos/generations` 实测 404 "Invalid URL"）；
      *   ② `seconds` 必须是**字符串**（实测传数字：`cannot unmarshal number into Go struct
      *      field .Alias.seconds of type string`）；
-     *   ③ 档位/宽高比不在顶层，而在 `metadata` 里（`resolution` 必填且只有小写三档，
-     *      例如 r2v 只收 1080p/480p/768p —— 大写 `480P` 会被拒）；
+     *   ③ 档位/宽高比不在顶层，而在 `metadata` 里；
      *   ④ 参考图走顶层 `images`（数组，公网直链），不是 OpenAI 的 `image`。
-     */
-    const payload: Record<string, unknown> = { model: model.id, prompt };
-    const seconds = Number(body?.duration);
-    if (Number.isFinite(seconds) && seconds > 0) payload.seconds = String(seconds);
-    if (images.length) payload.images = [...images];
-    const metadata: Record<string, unknown> = {};
-    const resolution =
-      typeof body?.resolution === 'string' ? body.resolution.trim().toLowerCase() : '';
-    if (resolution) metadata.resolution = resolution;
-    const ratio = channelAspectRatio(body);
-    if (ratio) metadata.ratio = ratio;
-    // 画布视频节点自带的高级参数（有才带，别把未声明的字段塞给端点）
-    if (typeof body?.generate_audio === 'boolean') metadata.generate_audio = body.generate_audio;
-    const seed = Number(body?.seed);
-    if (body?.seed !== undefined && body.seed !== '' && Number.isFinite(seed)) metadata.seed = seed;
-    if (typeof body?.return_last_frame === 'boolean') {
-      metadata.return_last_frame = body.return_last_frame;
-    }
-    // 文档样例里这两个都是**数组**；`-multi`/`g-omni` 一类模型才看它们，r2v 不带就整个省略。
-    if (videos.length) metadata.video_url = [...videos];
-    if (audios.length) metadata.audio_urls = [...audios];
-    if (Object.keys(metadata).length) payload.metadata = metadata;
-    return payload;
-  }
-  if (kind === 'video' && dialect === 'zhenzhen') {
-    /**
-     * ZZAI 的异步视频任务（MiniMax H3 ComfyUI 系列走这条，2026-11-21 接）：
      *
-     *   POST {base}/v1/video/generations
-     *   { model, prompt, images:[公网直链], seconds:"5",
-     *     metadata:{ resolution:"480p", ratio:"16:9", audio_urls:[…], video_url:[…], seed } }
-     *   → { code:'success', data:{ task_id } }（任务号也可能在顶层 `id`，channelTaskId 两边都认）
-     *   GET {base}/v1/video/generations/{id}
-     *   → { code:'success', data:{ status:'SUCCESS', result_url, data:{content:{video_url}} } }
-     *
-     * 三处**按模型夹**（表在 ZZAI_H3_PROFILES）：秒数区间、分辨率档、宽高比 ——
-     * 这一家对不认识的档位是提交即拒，报错只写 "invalid request parameters"，
-     * 从画布这边看不出是档位的问题。认不出来的模型（别家的 t2v/i2v）原样透传。
+     * 三处**按模型夹**（表在 ZZAI_H3_PROFILES / ZZAI_H3_OW_PROFILE）：秒数（区间或枚举档）、
+     * 分辨率档、宽高比 —— 这一家对不认识的档位是提交即拒，报错只写
+     * "invalid request parameters"，从画布这边看不出是档位的问题。
+     * 认不出来的模型（别家的 t2v/i2v）原样透传。
      * 参考视频 / 参考音频只在该模型真收时才带上（角色替换收视频、数字人收音频）。
      */
+    const profile = zzaiVideoProfile(model.id);
     // 超分模型（Topaz-Upscale-LowPirce / RH-Upscale，v1.100）：只收一段源视频 + 目标档位 + 超分质量。
     // 与 H3 那批**形状完全不同**（没有 prompt/seconds/ratio/images）—— 照 H3 的字段发过去
     // 端点不会报错，只会当没收到视频，最后回一句「没有结果」，所以单独一条分支。
-    if (zzaiVideoProfile(model.id)?.upscaler === true) {
+    if (profile?.upscaler === true) {
       const source = videos[0];
       if (!source) {
         throw new ChannelRequestError(
@@ -2753,19 +2872,21 @@ export function buildChannelPayload(input: {
         },
       };
     }
-    const profile = zzaiVideoProfile(model.id);
     /**
-     * H3 ComfyUI 系列（profile 认得出来的那几个工作流）：`images` 是**参考图**，
-     * 提示词里得用 `<Picture n>` 点名，选了首帧还得说清「哪张是首帧」（上游没有这个参数）。
-     * 认不出来的模型（别家 t2v/i2v）不动它的提示词。
+     * 提示词规整只对 **ComfyUI 工作流**那批（`pictureMentions` 缺省 true）：
+     * 它们的 `images` 只是参考图，提示词里得用 `<Picture n>` 点名，选了首帧还得说清
+     * 「哪张是首帧」（上游没有这个参数）。
+     * MiniMax H3 官方 OW 系列是原生首帧/尾帧语义（见 ZZAI_H3_OW_PROFILE），
+     * 不认这套私有写法，所以原样透传。
      */
-    const promptText = profile
-      ? applyH3FrameCue(
-          canonicalizeH3PictureMentions(prompt, images.length),
-          videoModeOf(body),
-          images.length,
-        )
-      : prompt;
+    const promptText =
+      profile && profile.pictureMentions !== false
+        ? applyH3FrameCue(
+            canonicalizeH3PictureMentions(prompt, images.length),
+            videoModeOf(body),
+            images.length,
+          )
+        : prompt;
     const payload: Record<string, unknown> = { model: model.id, prompt: promptText };
     const requestedSeconds = Number(body?.duration);
     const seconds = profile
@@ -2789,9 +2910,17 @@ export function buildChannelPayload(input: {
       const ratio = channelAspectRatio(body);
       if (ratio) metadata.ratio = ratio;
     }
+    // 画布视频节点自带的高级参数（有才带，别把未声明的字段塞给端点）。
+    // 这两条只在 FisherAI 那条链上实测过，ZZAI 的 H3 文档没承诺，所以只给 workfisher。
+    if (dialect === 'workfisher') {
+      if (typeof body?.generate_audio === 'boolean') metadata.generate_audio = body.generate_audio;
+      if (typeof body?.return_last_frame === 'boolean') {
+        metadata.return_last_frame = body.return_last_frame;
+      }
+    }
     const seed = Number(body?.seed);
     if (body?.seed !== undefined && body.seed !== '' && Number.isFinite(seed)) {
-      if (!profile || profile.seed) metadata.seed = Math.trunc(seed);
+      if (!profile || profile.seed) metadata.seed = profile ? Math.trunc(seed) : seed;
     }
     if (audios.length && (!profile || profile.maxAudios > 0)) {
       metadata.audio_urls = [...audios.slice(0, profile?.maxAudios ?? audios.length)];
@@ -2800,6 +2929,115 @@ export function buildChannelPayload(input: {
       metadata.video_url = [...videos.slice(0, profile?.maxVideos ?? videos.length)];
     }
     if (Object.keys(metadata).length) payload.metadata = metadata;
+    return payload;
+  }
+  if (kind === 'video' && dialect === 'ecloud') {
+    /**
+     * 移动云 MoMA 的 Seedance 视频（`/api/v3/contents/generations/tasks`）。
+     *
+     * 请求形状与方舟同源，但**参数校验是强校验**：resolution / ratio / duration 写错会直接 400，
+     * 所以按 `ecloudVideoProfile` 的档位夹一遍再发。四个必须照抄的点：
+     *   ① `content` 是数组，文本与图片都在里面（没有顶层 `prompt`）；
+     *   ② 图片靠 `role` 区分语义：`first_frame` / `last_frame` / `reference_image`，
+     *      三种场景互斥（首帧、首尾帧、多模态参考不能混用）；
+     *   ③ 时长是**整数秒** 4–15（2.5 到 30），最小 4 —— 画布传来 3 会被夹成 4；
+     *   ④ 默认**有声**（`generate_audio` 缺省 true），画布视频节点的「生成视频音频」开关控制它。
+     *
+     * 图片是 host 已经内联好的 `data:image/...;base64,…`（文档明确收 base64），
+     * 所以本机素材不需要图床；视频/音频参考只收公网直链，这条路没开（profile.maxVideos=0）。
+     */
+    const profile = ecloudVideoProfile(model.id);
+    if (!profile) {
+      throw new ChannelRequestError(
+        `「${model.label ?? model.id}」不是移动云 MoMA 的 Seedance 视频模型：` +
+          '这条通道只翻了 Seedance 2.0 / 2.5 的 /api/v3/contents/generations/tasks。',
+        422,
+        'CHANNEL_ECLOUD_MODEL_UNSUPPORTED',
+        '在设置页把这条模型换成 doubao-seedance-2.0（或 2.5），别的视频模型在 MoMA 上不是这套请求体。',
+      );
+    }
+    const mode = videoModeOf(body).toLowerCase();
+    const text = prompt.trim();
+    const content: Array<Record<string, unknown>> = [];
+    if (text) content.push({ type: 'text', text });
+    const pushImage = (url: string, role: string) => {
+      content.push({ type: 'image_url', image_url: { url }, role });
+    };
+    const firstLast = mode === 'i2v-first-last-frame';
+    const firstFrame = firstLast || mode === 'first-frame' || mode === 'omni-image-to-video';
+    if (firstLast) {
+      if (images.length < 2) {
+        throw new ChannelRequestError(
+          `「${model.label ?? model.id}」的首尾帧模式要连接两张图（首帧 + 尾帧），现在连了 ${images.length} 张。`,
+          422,
+          'CHANNEL_ECLOUD_FRAMES_REQUIRED',
+          '把首帧与尾帧两张图都连到视频节点上；只想用一张就切「首帧」模式。',
+        );
+      }
+      pushImage(images[0]!, 'first_frame');
+      pushImage(images[1]!, 'last_frame');
+    } else if (firstFrame) {
+      if (!images.length) {
+        throw new ChannelRequestError(
+          `「${model.label ?? model.id}」选了${mode === 'first-frame' ? '首帧' : '图生视频'}模式，但节点上没有连图片。`,
+          422,
+          'CHANNEL_ECLOUD_FRAME_REQUIRED',
+          '连一张图作首帧，或把模式切回「文生视频」。',
+        );
+      }
+      pushImage(images[0]!, 'first_frame');
+    } else {
+      for (const url of images.slice(0, profile.maxImages)) pushImage(url, 'reference_image');
+    }
+    if (!content.length) {
+      throw new ChannelRequestError(
+        '移动云 MoMA 的视频任务至少要有提示词或一张参考图。',
+        422,
+        'CHANNEL_ECLOUD_INPUT_EMPTY',
+        '在节点里写提示词，或连一张图（首帧 / 参考图）。',
+      );
+    }
+    const payload: Record<string, unknown> = { model: model.id, content };
+    /**
+     * 档位：画布下拉只给 480p/720p/1080p，但 agent 直连时可能传 `4K`/`2K`。
+     * `closestVideoResolution` 对认不出的词会退回 allowed[0]（480p）—— 那看起来像「画质被悄悄降了」，
+     * 所以先把 K 口径换成 p 长边（2K≈1440p、4K≈2160p）再取最近档；认不出的词按平台默认 720p。
+     */
+    const rawResolution =
+      typeof body?.resolution === 'string' ? body.resolution.trim().toLowerCase() : '';
+    const tierMatch = /^(\d+(?:\.\d+)?)\s*k$/.exec(rawResolution);
+    const resolutionHint = tierMatch ? `${Number(tierMatch[1]) * 540}p` : rawResolution;
+    const resolutionKnown = !rawResolution || /^\d+(?:\.\d+)?\s*[pk]$/.test(rawResolution);
+    payload.resolution = resolutionKnown
+      ? (closestVideoResolution(resolutionHint, profile.resolutions) ?? '720p')
+      : '720p';
+    const rawRatio = typeof body?.aspectRatio === 'string' ? body.aspectRatio.trim().toLowerCase() : '';
+    if (rawRatio === 'adaptive') payload.ratio = 'adaptive';
+    else {
+      const ratio = closestAspectRatio(
+        rawRatio,
+        profile.aspectRatios.filter((value) => value !== 'adaptive'),
+      );
+      if (ratio) payload.ratio = ratio;
+    }
+    const seconds = clampSeconds(body?.duration, profile);
+    if (seconds !== null) payload.duration = seconds;
+    if (typeof body?.generate_audio === 'boolean') payload.generate_audio = body.generate_audio;
+    if (typeof body?.watermark === 'boolean') payload.watermark = body.watermark;
+    if (typeof body?.return_last_frame === 'boolean') payload.return_last_frame = body.return_last_frame;
+    // Seedance 2.5 专属参数（2.0 发过去会被上游当未知参数，所以只给 2.5 带）。
+    if (profile.maxSeconds > 15) {
+      const format = typeof body?.output_format === 'string' ? body.output_format.trim().toLowerCase() : '';
+      if (format === 'mp4' || format === 'mov') payload.output_format = format;
+      const taskType =
+        typeof body?.omni_reference_task_type === 'string'
+          ? body.omni_reference_task_type.trim().toLowerCase()
+          : '';
+      if (['auto', 'reference', 'edit', 'extend'].includes(taskType)) {
+        payload.omni_reference_task_type = taskType;
+      }
+      if (typeof body?.draft === 'boolean') payload.draft = body.draft;
+    }
     return payload;
   }
   if (kind === 'audio' && isSunoMusicModel(model.id)) {
@@ -3101,6 +3339,28 @@ export function dashscopeImagePath(baseUrl: string): string {
 }
 
 /**
+ * 移动云 MoMA 的网关根（`…/api/v3`）。
+ *
+ * 文档给的「网关地址」是域名（`https://zhenze-huhehaote.cmecloud.cn`），而接口基础路径是
+ * `/api/v3/contents/generations/tasks`；控制台「接入点列表」里又常把两者拼在一起给。
+ * 两种写法都不该让人手动补前缀 —— 带 `/api/v3` 就用，带 `/api` 补 `/v3`，只给域名补 `/api/v3`。
+ */
+export function ecloudApiRoot(baseUrl: string): string {
+  const base = baseUrl.replace(/\/+$/u, '');
+  if (/\/api\/v3$/i.test(base)) return base;
+  if (/\/api$/i.test(base)) return `${base}/v3`;
+  return `${base}/api/v3`;
+}
+
+/** 移动云 MoMA 的视频任务提交/轮询路径（相对 Base URL；补前缀规则见 ecloudApiRoot）。 */
+export function ecloudTaskPath(baseUrl: string): string {
+  const base = baseUrl.replace(/\/+$/u, '');
+  if (/\/api\/v3$/i.test(base)) return '/contents/generations/tasks';
+  if (/\/api$/i.test(base)) return '/v3/contents/generations/tasks';
+  return '/api/v3/contents/generations/tasks';
+}
+
+/**
  * 该通道该媒体类型该打哪个路径：用户显式填的 > 方言自带的 > OpenAI 默认。
  *
  * `modelId` 只对 Midjourney 有意义：它的 16 个动作各是一个路径（`/midjourney/generations/{action}`），
@@ -3118,6 +3378,8 @@ export function channelPath(channel: CloudChannel, kind: CloudKind, modelId?: st
   // 百炼的图像路径依赖 baseUrl 是否已经带 /api/v1，必须按实例算（见 dashscopeImagePath）；
   // 文本走兼容模式，路径固定。
   if (dialect === 'dashscope' && kind === 'image') return dashscopeImagePath(channel.baseUrl);
+  // 移动云 MoMA：视频任务统一挂 /api/v3/contents/generations/tasks，Base URL 已带 /api/v3 就不叠。
+  if (dialect === 'ecloud') return ecloudTaskPath(channel.baseUrl);
   // ZZAI 的路径同样取决于 baseUrl 有没有带 /v1（见 zhenzhenApiPath），必须按实例算。
   if (dialect === 'zhenzhen') return zhenzhenApiPath(channel.baseUrl, kind);
   return DIALECT_PATHS[dialect]?.[kind] ?? DEFAULT_PATHS[kind];
@@ -3178,6 +3440,8 @@ export function channelAsyncHeaders(dialect: ChannelDialect = 'modelscope'): Rec
     return { 'user-agent': CHANNEL_USER_AGENT };
   }
   if (dialect === 'workfisher' || dialect === 'midjourney') return {};
+  // 移动云 MoMA（方舟同源网关）不认这个头，带上只会让网关按未知头处理。
+  if (dialect === 'ecloud') return {};
   return { 'X-ModelScope-Async-Mode': 'true' };
 }
 
@@ -3216,6 +3480,13 @@ export function channelTaskPoll(input: {
     // GET {base}/api/v1/tasks/{task_id}（只要 Authorization，不要异步头）
     return {
       url: `${dashscopeApiRoot(input.channel.baseUrl)}/tasks/${encodeURIComponent(input.taskId)}`,
+      headers: { accept: 'application/json' },
+    };
+  }
+  if (dialect === 'ecloud') {
+    // GET {网关}/api/v3/contents/generations/tasks/{task_id} —— 与提交地址同一层，不是 base + /tasks。
+    return {
+      url: `${ecloudApiRoot(input.channel.baseUrl)}/contents/generations/tasks/${encodeURIComponent(input.taskId)}`,
       headers: { accept: 'application/json' },
     };
   }
@@ -3314,6 +3585,9 @@ export function channelTaskState(parsed: unknown): { state: ChannelTaskState; ra
       'TIMEOUT',
       'UNKNOWN',
       'MODAL',
+      // 移动云 MoMA / 方舟那套状态里 expired＝任务超过 execution_expires_after 被终止，
+      // 不会再产出结果；当 running 会白等到超时。
+      'EXPIRED',
     ].includes(value)
   ) {
     return { state: 'failed', raw };

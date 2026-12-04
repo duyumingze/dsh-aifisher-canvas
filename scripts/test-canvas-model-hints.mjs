@@ -235,6 +235,9 @@ console.log('\n=== A) 纯逻辑：取到的是具体那一条 / 认不出来就�
     ['H3 WF漫剧（15 步）', /漫剧分镜/],
     ['H3 JY特调（12 步）', /风格特调/],
     ['H3 角色替换', /换成你的人物/],
+    ['H3 OW 首帧生视频', /官方图生视频/],
+    ['H3 OW 参考生视频', /官方参考生视频/],
+    ['FisherAI · MiniMax H3 参考生视频', /官方参考生视频/],
     ['MJ · Upscale 放大单张', /放大单张/],
     ['MJ · Imagine 文生图', /4 格候选/],
     ['MJ · Remix 强重塑', /大幅改写/],
@@ -268,7 +271,7 @@ console.log('\n=== A) 纯逻辑：取到的是具体那一条 / 认不出来就�
     const hint = modelHintFor(name);
     if (!pattern.test(hint)) misses.push(`${name} → ${hint || '(空)'}`);
   }
-  check('家族内部按「具体 > 笼统」取说明（33 条抽查）', misses.length === 0, misses.join(' | '));
+  check('家族内部按「具体 > 笼统」取说明（36 条抽查）', misses.length === 0, misses.join(' | '));
 
   check(
     '认不出来的模型回空串（界面就不显示那一行，绝不瞎猜）',

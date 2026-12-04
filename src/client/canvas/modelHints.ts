@@ -171,10 +171,22 @@ export const MODEL_HINT_RULES: readonly ModelHintRule[] = Object.freeze([
   { match: /H3.*武戏/i, hint: '打斗专用：动作连贯、招式不乱' },
   { match: /H3.*文戏/i, hint: '对话/情绪戏专用：脸稳、表演细' },
   { match: /H3.*角色替换/i, hint: '保留原视频动作，把角色换成你的人物图' },
-  { match: /H3.*通用/i, hint: '通用档：一句提示词出 3–15s，最省心' },
   {
-    match: /minimax-h3-ow-r2v|H3.*参考生视频/i,
-    hint: '参考生视频快速档：拿参考视频迁动作/风格',
+    match: /H3.*通用/i,
+    hint: '通用档：一句提示词出 3–15s，最省心',
+  },
+  /**
+   * MiniMax H3 **官方（OW）** 系列（v1.118，2026-12-03 接的 i2v / r2v）。
+   * 与 ComfyUI 那批的区别要写在说明里：时长只有 5/10/15 三档、档位只到 1080p，
+   * 而画布默认滑杆是「区间」—— 不说清的话用户会以为能拖 7 秒。
+   */
+  {
+    match: /H3\s*OW.*首帧|H3.*首帧生视频|minimax-h3-ow-i2v/i,
+    hint: '官方图生视频：一张图起画，动作自然；只有 5/10/15s 三档',
+  },
+  {
+    match: /H3\s*OW.*参考|H3.*参考生视频|minimax-h3-ow-r2v/i,
+    hint: '官方参考生视频：最多 9 图 + 3 视频当参考，5/10/15s',
   },
   {
     match: /^MiniMax\s*H3/i,
