@@ -67,6 +67,7 @@ import {
   isVideoUpscaler,
   isWorkfisherVoiceCloneModel,
   isZzaiGptImageModel,
+  isZzaiNanoBananaModel,
   isZzaiSpeechModel,
   isSunoMusicModel,
   layerResultUrls,
@@ -857,7 +858,9 @@ async function handleChannelGeneration(
     // Suno 音乐：一次任务固定出 2 首、按任务计费 —— 「生成数量」再提交一次就是多付一次钱。
     (kind === 'audio' && isSunoMusicModel(model.id)) ||
     // GPT Image「g」系：端点 n 只收 1（n=2 是 400），「生成数量」不能变成多次付费提交
-    (kind === 'image' && isZzaiGptImageModel(model.id));
+    (kind === 'image' && isZzaiGptImageModel(model.id)) ||
+    // Nano Banana 同理（n 只收 1，按张计费）：旧节点上残留的 generateCount>1 也只提交一次
+    (kind === 'image' && isZzaiNanoBananaModel(model.id));
   const wanted = singleShot ? 1 : channelRequestCount(body);
   // 魔搭与 FisherAI 都不认「一次多张」：魔搭忽略 n，FisherAI 的低价扩展版一个任务只回一张；
   // ZZAI 的这批工作流同样是一任务一结果（n 不参与），所以叫了几张就真的提交几次，再合并 ——

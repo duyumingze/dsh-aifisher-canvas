@@ -6,6 +6,50 @@
 > 对不上的（v1.70–v1.76 调色面板迭代、v1.82–v1.83 整页扩图）按批次合并并保留日期，
 > 不再写「未发布」这种既不是版本也不是日期的标题。
 
+## v1.121.0 — 2026-12-06
+
+### 新：接真真AI 的 Nano Banana（香蕉）七条图片模型
+
+用户原话（2026-12-06）：**「给画布接上真真网站的香蕉模型」**。真真AI（ZZAI，`api.seedance.nz`）
+文档的「Nano Banana」三节 + 模型总表一共七条 SKU，按同一套请求形状接进 ZZAI 通道：
+
+```
+POST {base}/v1/image/generations
+{ model:'zhenzhen-image-nb-*', prompt, images?:[≤14 张公网直链],
+  n:1, size:'auto|1:1|2:3|3:2|3:4|4:3|9:16|16:9|21:9',
+  metadata:{ resolution:'0.5k|1k|2k|4k' } }
+→ 顶层 TaskDto（task_id 在根上）
+GET {base}/v1/image/generations/{id}
+→ { code:'success', data:{ status:'SUCCESS', result_url } }
+```
+
+七条与各自能选的档位：
+
+| 显示名 | 模型 ID | 档位 | 计费 |
+|---|---|---|---|
+| Nano Banana 2.1 低价版 | `zhenzhen-image-nb-2.1-lowprice` | 1K/2K/4K | ¥0.06 / ¥0.08 / ¥0.10 固定价 |
+| Nano Banana Pro 低价版 | `zhenzhen-image-nb-pro-lowprice` | 1K/2K/4K | ¥0.09 / ¥0.12 / ¥0.15 固定价 |
+| Nano Banana 2.1 | `zhenzhen-image-nb-2.1` | 1K/2K/4K | 按实际消耗 |
+| Nano Banana Pro | `zhenzhen-image-nb-pro` | 1K/2K/4K | 按实际消耗 |
+| Nano Banana 2 | `zhenzhen-image-nb-2` | 0.5K/1K/2K/4K | 按实际消耗 |
+| Nano Banana 2 Lite | `zhenzhen-image-nb-2-lite` | 1K | 按实际消耗 |
+| Nano Banana Flash | `zhenzhen-image-nb-flash` | 1K | 按实际消耗 |
+
+与同通道 GPT Image「g」系**三处不同**，混用会 400：
+
+- **档位在 `metadata.resolution`（小写）**，不是顶层 `resolution`；猜不出来按 `1k`（最便宜那档）；
+- **没有 quality / output_format** —— nb-2 文档写「传入 `output_format` 返回 400」，
+  所以节点上不给这两个下拉、请求里一个字段都不发（画布即使带着它们也会被丢掉）；
+- 参考图上限 **14 张**（g 系是 16 张），提示词里用 `<Picture n>` 指第 n 张。
+
+界面：ZZAI 一键预设新增这七条；节点上没有「生成数量」（端点 `n` 固定 1，按张计费，
+再提交一次就是再扣一笔），条目说明按各自价格/档位显示。模型说明补了 2.1 一行
+（「Pro 级一致性 + 按张便宜」），并排到 `Nano Banana 2` 之前，避免被 `2\b` 那条笼统规则吃掉。
+
+回归：`test-cloud-channels` 新增「3d-septies」整段 + 纯函数断言（请求体形状、缺省 1k/1:1、
+0.5K 映射、14 张夹取、n 恒 1、七条参数表）与画布条目断言（无画质/格式/生成数量、参考图 14 张）；
+`test-canvas-model-hints` 补五条香蕉模型说明抽查。
+
 ## v1.120.0 — 2026-12-04
 
 ### 新：接移动云 MoMA 的 Seedance 视频（AICC-Doubao-Seedance 2.0 / 2.5）

@@ -80,6 +80,12 @@ export const MODEL_HINT_RULES: readonly ModelHintRule[] = Object.freeze([
     hint: '参考图改图最强档：人物一致性、局部替换都稳',
   },
   {
+    // 2.1 必须排在 `2\b` 之前：`\b` 在「2.1」的「2」和「.」之间也成立，否则 2.1 会被
+    // 当成 2 代拿到那条「性价比改图」的说明。
+    match: /nano[- ]?banana[- ]?2\.1/i,
+    hint: '2.1：Pro 级一致性 + 按张便宜，日常改图首选',
+  },
+  {
     match: /nano[- ]?banana[- ]?2[- ]?lite/i,
     hint: '轻量改图：便宜快，复杂指令会掉',
   },

@@ -249,6 +249,12 @@ console.log('\n=== A) 纯逻辑：取到的是具体那一条 / 认不出来就�
     ['GPT Image 2.5 Flare 快速版', /低价档/],
     ['GPT Image 2.5 低价版', /高速标准档/],
     ['GPT Image 2.6 低价版', /2\.6 低价档/],
+    // v1.121 真真通道的 Nano Banana（香蕉）系列：具体档位不能被笼统的「Nano Banana 2」吃掉
+    ['Nano Banana Pro 低价版', /最强档/],
+    ['Nano Banana 2.1 低价版', /2\.1/],
+    ['Nano Banana 2', /性价比改图/],
+    ['Nano Banana 2 Lite', /轻量改图/],
+    ['Nano Banana Flash', /草稿档/],
     ['豆包图片5.0-pro(方舟直连)', /中文提示词友好/],
     ['豆包图片4.0(多参考)', /老版多参考/],
     ['魔塔/Qwen-lmage-2.1-Turbo', /开源文生图/],
@@ -271,7 +277,7 @@ console.log('\n=== A) 纯逻辑：取到的是具体那一条 / 认不出来就�
     const hint = modelHintFor(name);
     if (!pattern.test(hint)) misses.push(`${name} → ${hint || '(空)'}`);
   }
-  check('家族内部按「具体 > 笼统」取说明（36 条抽查）', misses.length === 0, misses.join(' | '));
+  check('家族内部按「具体 > 笼统」取说明（41 条抽查）', misses.length === 0, misses.join(' | '));
 
   check(
     '认不出来的模型回空串（界面就不显示那一行，绝不瞎猜）',

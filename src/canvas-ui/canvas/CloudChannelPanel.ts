@@ -292,6 +292,26 @@ const ZHENZHEN_PRESET = Object.freeze({
       kind: 'image' as ChannelKind,
       label: 'GPT Image 2.5 Flare 快速版',
     },
+    // v1.121：Nano Banana（香蕉）七条（2026-12-06 用户原话「给画布接上真真网站的香蕉模型」，
+    // 文档 https://api.seedance.nz/docs/ 的 Nano Banana 三节 + 模型总表）——
+    // 与上面 GPT Image 同一套 `/v1/image/generations`，但档位在 `metadata.resolution`
+    // （小写 0.5k/1k/2k/4k）、比例走顶层 `size`、**没有** quality/output_format、参考图 ≤14 张、
+    // n 恒 1。低价两条按档位固定价，其余按实际消耗结算。
+    {
+      id: 'zhenzhen-image-nb-2.1-lowprice',
+      kind: 'image' as ChannelKind,
+      label: 'Nano Banana 2.1 低价版',
+    },
+    {
+      id: 'zhenzhen-image-nb-pro-lowprice',
+      kind: 'image' as ChannelKind,
+      label: 'Nano Banana Pro 低价版',
+    },
+    { id: 'zhenzhen-image-nb-2.1', kind: 'image' as ChannelKind, label: 'Nano Banana 2.1' },
+    { id: 'zhenzhen-image-nb-pro', kind: 'image' as ChannelKind, label: 'Nano Banana Pro' },
+    { id: 'zhenzhen-image-nb-2', kind: 'image' as ChannelKind, label: 'Nano Banana 2' },
+    { id: 'zhenzhen-image-nb-2-lite', kind: 'image' as ChannelKind, label: 'Nano Banana 2 Lite' },
+    { id: 'zhenzhen-image-nb-flash', kind: 'image' as ChannelKind, label: 'Nano Banana Flash' },
     // v1.109：MiniMax Speech 2.8 语音合成（2026-11-24 用户原话「帮我接这个模型
     // minimax-speech-2.8-turbo」，定价页 /pricing?kind=audio&sort=hottest）——
     // 异步 `POST /v1/audio/generations`，提示词 = 台词（5–10000 字）、音色走 metadata.voice_id；

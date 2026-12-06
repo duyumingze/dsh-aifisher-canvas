@@ -882,6 +882,11 @@ export interface ChannelImageProfile {
    * 界面上就别给「生成数量」—— 那个控件在这条路上只会让人以为能一次出多张。
    */
   fixedCount?: boolean;
+  /**
+   * 这个模型真收的参考图上限（缺省：固定 1 张的模型 16 张、其它 14 张）。
+   * Nano Banana 全系只收 14 张，多连的图会被端点忽略/400，所以界面按它放行。
+   */
+  maxImages?: number;
   /** 画布下拉里的显示名（不填就退到「通道名 · 模型 ID」）。 */
   label?: string;
   /**
@@ -1006,9 +1011,136 @@ const ZZAI_GPT_IMAGE_PROFILES: Readonly<Record<string, ChannelImageProfile>> = O
   'zhenzhen-image-g-v2.6-lowprice': ZZAI_GPT_IMAGE_PROFILE,
 });
 
+/**
+ * ZZAI 的 **Nano Banana（香蕉）系列**（2026-12-06 用户原话「给画布接上真真网站的香蕉模型」）。
+ *
+ * 官方文档（https://api.seedance.nz/docs/ 的 Nano Banana 三节 + 模型总表）与实时定价
+ * （`GET /api/pricing/fixed-retail?model=…`）合起来是这套形状：
+ *
+ *   POST {base}/v1/image/generations
+ *   { model, prompt, images?[≤14 张公网直链],
+ *     n:1, size:'auto|1:1|2:3|3:2|3:4|4:3|9:16|16:9|21:9',
+ *     metadata:{ resolution:'0.5k|1k|2k|4k' } }
+ *   → 顶层 TaskDto（任务号在 `task_id`），GET /v1/image/generations/{id} 轮询到 SUCCESS，
+ *     结果在 `data.result_url`。
+ *
+ * 与同通道 GPT Image「g」系**三处不同**，混用会 400：
+ *   ① 档位在 `metadata.resolution`（g 系在顶层 `resolution`），且这里写小写；
+ *   ② **没有画质 / 输出格式**：nb-2 明确写「不支持 output_format，传入返回 400」，
+ *      所以画布上不给「画质 / 输出格式」两个下拉，请求里也一个字段都不发；
+ *   ③ 参考图上限是 **14 张**（不是 g 系的 16），平台对 `images` 的顺序编号 `<Picture n>`。
+ *
+ * 七条 SKU 的差别（同一套接口，只有档位 / 张数 / 价格不同）：
+ *   - `nb-2.1-lowprice` / `nb-pro-lowprice`：按档位固定价（实时价 1K/2K/4K =
+ *     ¥0.06/0.08/0.10 与 ¥0.09/0.12/0.15），最便宜的日常出图档；
+ *   - `nb-2.1` / `nb-pro`：同参数按实际消耗结算（贵一档，画质更稳）；
+ *   - `nb-2`：多一档 `0.5k`，并额外支持极端比例（1:8 / 8:1，画布只给常用八档）；
+ *   - `nb-2-lite` / `nb-flash`：只收 `1k`（flash 的提示词上限 1000 字符），草稿档。
+ *
+ * 全部 `n` 只收 1（lite 文档写 1–4，但画布按「一次一张、要几张就点几次」处理，
+ * 免得「生成数量」在按张计费的模型上变成一笔看不见的重复扣费）。
+ */
+const ZZAI_NANO_BANANA_PATTERN = /^zhenzhen-image-nb-(?:flash|2-lite|2\.1-lowprice|2\.1|2|pro-lowprice|pro)$/i;
+
+/** 是不是 ZZAI 的 Nano Banana（香蕉）系列。 */
+export function isZzaiNanoBananaModel(modelId: unknown): boolean {
+  return typeof modelId === 'string' && ZZAI_NANO_BANANA_PATTERN.test(modelId.trim());
+}
+
+/** 这七条共用的参考图上限（官方文档：`images` 最多 14 张）。 */
+const ZZAI_NANO_BANANA_MAX_IMAGES = 14;
+const ZZAI_NANO_RES_1K = ['1K'];
+const ZZAI_NANO_RES_STANDARD = ['1K', '2K', '4K'];
+const ZZAI_NANO_RES_2 = ['0.5K', '1K', '2K', '4K'];
+/** 按实际消耗结算时的统一说明（不给假数字，定价以端点控制台为准）。 */
+const ZZAI_NANO_USAGE_NOTE = '按实际消耗结算，失败全额退款；单价以端点控制台为准。';
+
+/** Nano Banana 2.1 低价版：按档位固定价，日常出图最便宜的一档。 */
+const ZZAI_NANO_BANANA_21_LOWPRICE_PROFILE: ChannelImageProfile = Object.freeze({
+  label: 'Nano Banana 2.1 低价版',
+  resolutions: [...ZZAI_NANO_RES_STANDARD],
+  fixedCount: true,
+  maxImages: ZZAI_NANO_BANANA_MAX_IMAGES,
+  cost: { '1K': 0.06, '2K': 0.08, '4K': 0.1 },
+  outputNote: '每次出 1 张；1K ¥0.06 / 2K ¥0.08 / 4K ¥0.10（按档位固定价，失败退费）',
+});
+
+/** Nano Banana Pro 低价版：Pro 画质 + 固定价，做人物一致性/局部替换的首选便宜档。 */
+const ZZAI_NANO_BANANA_PRO_LOWPRICE_PROFILE: ChannelImageProfile = Object.freeze({
+  label: 'Nano Banana Pro 低价版',
+  resolutions: [...ZZAI_NANO_RES_STANDARD],
+  fixedCount: true,
+  maxImages: ZZAI_NANO_BANANA_MAX_IMAGES,
+  cost: { '1K': 0.09, '2K': 0.12, '4K': 0.15 },
+  outputNote: '每次出 1 张；1K ¥0.09 / 2K ¥0.12 / 4K ¥0.15（按档位固定价，失败退费）',
+});
+
+/** Nano Banana 2.1：标准档，按实际消耗结算。 */
+const ZZAI_NANO_BANANA_21_PROFILE: ChannelImageProfile = Object.freeze({
+  label: 'Nano Banana 2.1',
+  resolutions: [...ZZAI_NANO_RES_STANDARD],
+  fixedCount: true,
+  maxImages: ZZAI_NANO_BANANA_MAX_IMAGES,
+  priceNote: ZZAI_NANO_USAGE_NOTE,
+  outputNote: '每次出 1 张；文生图 / 最多 14 张参考图的图生图',
+});
+
+/** Nano Banana Pro：参考图改图最强档，按实际消耗结算。 */
+const ZZAI_NANO_BANANA_PRO_PROFILE: ChannelImageProfile = Object.freeze({
+  label: 'Nano Banana Pro',
+  resolutions: [...ZZAI_NANO_RES_STANDARD],
+  fixedCount: true,
+  maxImages: ZZAI_NANO_BANANA_MAX_IMAGES,
+  priceNote: ZZAI_NANO_USAGE_NOTE,
+  outputNote: '每次出 1 张；人物一致性与局部替换最稳的一档',
+});
+
+/** Nano Banana 2：多一档 0.5K，支持极端长条比例（画布只暴露常用八档）。 */
+const ZZAI_NANO_BANANA_2_PROFILE: ChannelImageProfile = Object.freeze({
+  label: 'Nano Banana 2',
+  resolutions: [...ZZAI_NANO_RES_2],
+  fixedCount: true,
+  maxImages: ZZAI_NANO_BANANA_MAX_IMAGES,
+  priceNote: ZZAI_NANO_USAGE_NOTE,
+  outputNote: '每次出 1 张；档位含 0.5K，适合先出草图再放大',
+});
+
+/** Nano Banana 2 Lite：只收 1K 的轻量档。 */
+const ZZAI_NANO_BANANA_2_LITE_PROFILE: ChannelImageProfile = Object.freeze({
+  label: 'Nano Banana 2 Lite',
+  resolutions: [...ZZAI_NANO_RES_1K],
+  fixedCount: true,
+  maxImages: ZZAI_NANO_BANANA_MAX_IMAGES,
+  priceNote: ZZAI_NANO_USAGE_NOTE,
+  outputNote: '每次出 1 张；只有 1K 档，便宜快，复杂指令会掉',
+});
+
+/** Nano Banana Flash：最快最便宜的草稿档，提示词上限 1000 字符。 */
+const ZZAI_NANO_BANANA_FLASH_PROFILE: ChannelImageProfile = Object.freeze({
+  label: 'Nano Banana Flash',
+  resolutions: [...ZZAI_NANO_RES_1K],
+  fixedCount: true,
+  maxImages: ZZAI_NANO_BANANA_MAX_IMAGES,
+  priceNote: ZZAI_NANO_USAGE_NOTE,
+  outputNote: '每次出 1 张；只有 1K 档，提示词 ≤1000 字符，适合看构图',
+});
+
+const ZZAI_NANO_BANANA_PROFILES: Readonly<Record<string, ChannelImageProfile>> = Object.freeze({
+  'zhenzhen-image-nb-2.1-lowprice': ZZAI_NANO_BANANA_21_LOWPRICE_PROFILE,
+  'zhenzhen-image-nb-pro-lowprice': ZZAI_NANO_BANANA_PRO_LOWPRICE_PROFILE,
+  'zhenzhen-image-nb-2.1': ZZAI_NANO_BANANA_21_PROFILE,
+  'zhenzhen-image-nb-pro': ZZAI_NANO_BANANA_PRO_PROFILE,
+  'zhenzhen-image-nb-2': ZZAI_NANO_BANANA_2_PROFILE,
+  'zhenzhen-image-nb-2-lite': ZZAI_NANO_BANANA_2_LITE_PROFILE,
+  'zhenzhen-image-nb-flash': ZZAI_NANO_BANANA_FLASH_PROFILE,
+});
+
 /** 该图像模型在这家端点上的参数表；认不出来回 null = 走普通图像分支。 */
 export function zzaiImageProfile(modelId: string): ChannelImageProfile | null {
-  const gpt = ZZAI_GPT_IMAGE_PROFILES[modelId.trim().toLowerCase()];
+  const id = modelId.trim().toLowerCase();
+  const nb = ZZAI_NANO_BANANA_PROFILES[id];
+  if (nb) return nb;
+  const gpt = ZZAI_GPT_IMAGE_PROFILES[id];
   if (gpt) return gpt;
   return isLayerDecompositionModel(modelId) ? ZZAI_LAYER_DECOMPOSITION_PROFILE : null;
 }
@@ -1583,6 +1715,21 @@ export function zzaiLayerResolution(body: Record<string, unknown> | null): strin
  */
 export function zzaiGptImageResolution(body: Record<string, unknown> | null): string {
   const raw = typeof body?.resolution === 'string' ? body.resolution.trim().toLowerCase() : '';
+  if (raw === '4k') return '4k';
+  if (raw === '2k' || raw === '1440p' || raw === '1080p') return '2k';
+  return '1k';
+}
+
+/**
+ * Nano Banana（香蕉）系列的档位：`0.5k` / `1k` / `2k` / `4k`，**认不出来按 1k**。
+ *
+ * 与 g 系同一套「猜不出就走最小档」的思路：文档默认 1k，且 2K/4K 更贵。
+ * `0.5K` 只有 nb-2 收；别的 SKU 选了 0.5K（只可能来自手填/旧节点）也按 1k 发，
+ * 因为端点是「不认识的档位直接 400」，而不是自动降级。
+ */
+export function zzaiNanoBananaResolution(body: Record<string, unknown> | null): string {
+  const raw = typeof body?.resolution === 'string' ? body.resolution.trim().toLowerCase() : '';
+  if (raw === '0.5k' || raw === '0.5') return '0.5k';
   if (raw === '4k') return '4k';
   if (raw === '2k' || raw === '1440p' || raw === '1080p') return '2k';
   return '1k';
@@ -2768,6 +2915,16 @@ export function buildChannelPayload(input: {
       // n 固定 1（n=2 是 400）；参考图最多 16 张（多出来的由 router 在提交前拦）。
       payload.n = 1;
       if (images.length) payload.images = [...images.slice(0, 16)];
+      return payload;
+    }
+    // Nano Banana（香蕉）七条：**档位在 metadata.resolution**（g 系在顶层），比例走顶层
+    // `size`，参考图 ≤14 张且 `n` 只收 1。刻意不发 quality / output_format ——
+    // nb-2 文档写「传入 output_format 返回 400」，而另几条也不按画质分档。
+    if (isZzaiNanoBananaModel(model.id)) {
+      payload.size = channelAspectRatio(body) ?? '1:1';
+      payload.n = 1;
+      if (images.length) payload.images = [...images.slice(0, 14)];
+      payload.metadata = { resolution: zzaiNanoBananaResolution(body) };
       return payload;
     }
     if (images.length) payload.images = [...images];

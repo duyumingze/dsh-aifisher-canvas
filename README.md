@@ -6,10 +6,10 @@
 一块专业级 AI 创作无限画布 —— 你说一句话，DSH 原生 Agent 在画布上替你搭好整条流水线；<br>
 而按下「生成」的那一下（费用授权），永远由你自己按。</p>
 
-**Version**: v1.120.0 | **Node**: ≥22.19 | **React**: 19 | **TypeScript**: 5.8 | **License**: AIFISHER Noncommercial
+**Version**: v1.121.0 | **Node**: ≥22.19 | **React**: 19 | **TypeScript**: 5.8 | **License**: AIFISHER Noncommercial
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v1.120.0-5eead4?style=flat-square" alt="version">
+  <img src="https://img.shields.io/badge/version-v1.121.0-5eead4?style=flat-square" alt="version">
   <img src="https://img.shields.io/badge/Node-%E2%89%A522.19-3c873a?style=flat-square" alt="node">
   <img src="https://img.shields.io/badge/React-19-61dafb?style=flat-square" alt="react">
   <img src="https://img.shields.io/badge/TypeScript-5.8-3178c6?style=flat-square" alt="typescript">
@@ -129,6 +129,7 @@
 | ZZAI 真真AI | 一键预设（`api.seedance.nz`）：MiniMax H3 ComfyUI 系列 —— 通用 / WF漫剧 15 步 / JY特调 12 步 / 武戏 / 文戏 / 角色替换；异步任务轮询，档位·宽高比·时长按每个工作流真收的范围出下拉 |
 | ZZAI 图层拆分 | 两条一键预设：`dola-seedream-5.0-flash-layer-decomposition`（拆得更细）与 `dola-seedream-5.0-pro-layer-decomposition`（v1.104，更粗更语义化；及 5.5 同族）：一张图拆成 **1 张底图 + 最多 16 个透明 PNG 图层**，提示词可留空（自动识别主要元素），档位 `自动/1K/1.5K/2K`，按实际输出张数计费。结果落成**一个图层文档节点**（`N 层` 徽标，不堆卡片）：点「转成 PSD」合成扁平预览、点「下载 PSD」导出真 `.psd`（一层一个图层、位置/顺序/透明度原样，可直接进 Photoshop）；接调色节点时输入口**一层一个**，合成器自动铺「放置 → Alpha 上叠」链按原位叠加 |
 | ZZAI GPT Image（2.5 / 2.6） | 一键预置（v1.105 接 2.6 低价版；v1.117 接 2.5 的 `lowprice` / `sunburst` / `flare` 三档）：文生图 / 参考图编辑（最多 16 张参考图）；档位 `1K/2K/4K`。**2.5 低价版**最便宜（1K ≈¥0.045、2K ≈¥0.105、4K ≈¥0.158，不按画质分档，节点上没有画质/格式下拉）；**Sunburst 精修版 / Flare 快速版**可选画质（`auto`…`max`）+ 输出格式（`png/jpeg/webp`），单价按「画质 × 有无参考图」浮动；**2.6 低价版** 1K 固定 ¥0.044/张、2K/4K 按用量结算。所有档位端点 `n` 固定 1（节点上没有「生成数量」），`size/quality/output_format` 走请求体顶层 |
+| ZZAI Nano Banana（香蕉） | 一键预置（v1.121）：`zhenzhen-image-nb-2.1-lowprice` / `nb-pro-lowprice` / `nb-2.1` / `nb-pro` / `nb-2` / `nb-2-lite` / `nb-flash` 七条。文生图 / 最多 14 张参考图的编辑，每次出 1 张；档位 `0.5K/1K/2K/4K`（按 SKU），宽高比到 `21:9`。**档位写在 `metadata.resolution`（小写）**、比例走顶层 `size`，**没有** quality / output_format（nb-2 传 `output_format` 直接 400）；两条低价版按档位固定价（1K/2K/4K = ¥0.06/0.08/0.10 与 ¥0.09/0.12/0.15），其余按实际消耗结算。`n` 固定 1（节点上没有「生成数量」） |
 | ZZAI MiniMax 语音 2.8 | 一键预置（v1.109）：`minimax-speech-2.8-turbo` / `-hd` 语音合成，跑在**音频节点**上 —— 提示词就是台词本身（5–10000 字），音色在「高级设置 → 音色」里选（10 个系统音色，默认 `male-qn-qingse`）；异步 `POST /v1/audio/generations` → 轮询，结果 mp3 落素材库；不传音色/音色写错是「跑完失败」，所以 host 兜底默认音色 |
 
 - 新建节点自动沿用上一次你选过的模型，不用每次重新下拉

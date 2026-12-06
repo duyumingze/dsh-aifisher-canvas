@@ -2359,6 +2359,12 @@ export {
   ZZAI_SPEECH_VOICES,
   zzaiAudioProfile,
 } from './generation/cloudChannels';
+// v1.121：Nano Banana（香蕉）七条（ZZAI 的 zhenzhen-image-nb-*）纯函数出口 ——
+// 回归直接 import 产物验「档位在 metadata.resolution、比例走顶层 size、n=1、不发 quality/format」。
+export {
+  isZzaiNanoBananaModel,
+  zzaiNanoBananaResolution,
+} from './generation/cloudChannels';
 // v1.113：H3 系（ZZAI 的 ComfyUI 工作流）提示词规整纯函数出口 ——
 // 画布的 `@图1` 落到 node.prompt 是 `{image1}`，上游只承诺 `<Picture n>`；
 // 而且这套工作流没有「首帧」参数，选首帧只能在提示词里点名。回归直接 import 验这两件事。

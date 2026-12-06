@@ -110,6 +110,15 @@ const GPT_IMAGE_MODEL_ID = 'zhenzhen-image-g-v2.6-lowprice';
 let gptImageSeq = 0;
 const gptImagePolls = new Map();
 /**
+ * v1.121 Nano Banana（香蕉）系列（2026-12-06 用户原话「给画布接上真真网站的香蕉模型」）：
+ * 与 GPT Image「g」系共用 `/v1/image/generations`，但档位在 `metadata.resolution`（小写）、
+ * 比例走顶层 `size`、`n` 恒 1、**不发** quality/output_format、参考图 ≤14 张。
+ */
+const NB_MODEL_ID = 'zhenzhen-image-nb-2.1-lowprice';
+const NB_TWO_MODEL_ID = 'zhenzhen-image-nb-2';
+let nbSeq = 0;
+const nbPolls = new Map();
+/**
  * v1.109 语音合成（`minimax-speech-2.8-turbo`）：异步 `POST /v1/audio/generations`
  * → 顶层 TaskDto → 轮询 `GET /v1/audio/generations/{id}`。
  * 收尾同一份 mp3 给两个地址（不同签名、同文件名），用来验 `dedupeResultRefs` 的音频分支。
@@ -429,6 +438,48 @@ const upstream = createServer((req, res) => {
           status: 'SUCCESS',
           progress: '100%',
           usage: { amount: 0.044, currency: '¥' },
+          result_url: `${base}/result-${taskId}.png`,
+        },
+      });
+    }
+    // ---- v1.121 ZZAI Nano Banana（香蕉）：官方文档形状（2026-12-06）----
+    //   POST /v1/image/generations {model,prompt,images?[≤14],n:1,size,metadata:{resolution}}
+    //     → 顶层 TaskDto：{ id, task_id, model, status:'queued', created_at }
+    //   GET  /v1/image/generations/{id} → {code,data:{status:'SUCCESS', result_url}}
+    if (
+      req.method === 'POST' &&
+      req.url === '/v1/image/generations' &&
+      /^zhenzhen-image-nb-/.test(String(body?.model ?? ''))
+    ) {
+      const taskId = `nb-${++nbSeq}`;
+      return json(200, {
+        created_at: Math.floor(Date.now() / 1000),
+        id: taskId,
+        task_id: taskId,
+        model: body.model,
+        status: 'queued',
+      });
+    }
+    if (req.method === 'GET' && /^\/v1\/image\/generations\/nb-\d+$/.test(req.url)) {
+      const taskId = req.url.split('/').pop();
+      const polls = (nbPolls.get(taskId) ?? 0) + 1;
+      nbPolls.set(taskId, polls);
+      // 第一次故意 IN_PROGRESS：证明等到了终态，而不是把提交回执当结果
+      if (polls === 1) {
+        return json(200, {
+          code: 'success',
+          message: '',
+          data: { task_id: taskId, status: 'IN_PROGRESS', progress: '40%' },
+        });
+      }
+      return json(200, {
+        code: 'success',
+        message: '',
+        data: {
+          task_id: taskId,
+          status: 'SUCCESS',
+          progress: '100%',
+          usage: { amount: 0.08, currency: '¥' },
           result_url: `${base}/result-${taskId}.png`,
         },
       });
@@ -2143,6 +2194,157 @@ console.log('\n=== 通道表：读取 / 探测 / 保存 ===');
     await channelsApi('POST', '', { action: 'delete', id: gptChannel.id });
   }
 
+  // ---- 3d-septies. 图像通道：ZZAI Nano Banana（香蕉）系列（v1.121）------------
+  //
+  // 用户原话（2026-12-06）：「给画布接上真真网站的香蕉模型」。
+  // 官方文档 https://api.seedance.nz/docs/（Nano Banana 2.1 / 2.1 低价版 / Pro 低价版三节 +
+  // 模型总表）与实时定价 `GET /api/pricing/fixed-retail?model=…` 合起来是这套形状：
+  //   POST /v1/image/generations
+  //        { model, prompt, images?[≤14], n:1, size:'16:9',
+  //          metadata:{ resolution:'1k|2k|4k' } }
+  //   → 顶层 TaskDto → GET /v1/image/generations/{id} → data.result_url
+  // 与同通道 GPT Image「g」系**三处不能混**：档位在 metadata（不是顶层）、
+  // 没有 quality / output_format（nb-2 传入直接 400）、参考图上限 14（不是 16）。
+  console.log('\n=== 图像通道：ZZAI Nano Banana（zhenzhen-image-nb-*） ===');
+  {
+    const savedNb = await channelsApi('POST', '', {
+      action: 'save',
+      channel: {
+        label: 'ZZAI 香蕉',
+        baseUrl: CHANNEL_BASE_URL,
+        apiKey: 'sk-nano-banana',
+        dialect: 'zhenzhen',
+        models: [
+          { id: NB_MODEL_ID, kind: 'image' },
+          { id: NB_TWO_MODEL_ID, kind: 'image' },
+        ],
+      },
+    });
+    const nbChannel =
+      (savedNb.json().channels ?? []).find((item) => item.label === 'ZZAI 香蕉') ?? {};
+    const nbModel = (nbChannel.models ?? []).find((model) => model.id === NB_MODEL_ID) ?? {};
+    check(
+      'Nano Banana：通道表带 imageProfile（1K/2K/4K + n 固定 1 + 参考图上限 14 + 按档位固定价）',
+      nbModel.imageProfile?.resolutions?.join(',') === '1K,2K,4K' &&
+        nbModel.imageProfile?.fixedCount === true &&
+        nbModel.imageProfile?.maxImages === 14 &&
+        nbModel.imageProfile?.cost?.['1K'] === 0.06 &&
+        !nbModel.imageProfile?.qualities &&
+        !nbModel.imageProfile?.outputFormats,
+      JSON.stringify(nbModel.imageProfile ?? null).slice(0, 260),
+    );
+    const nbTwoProfile = (nbChannel.models ?? []).find(
+      (model) => model.id === NB_TWO_MODEL_ID,
+    )?.imageProfile;
+    check(
+      'Nano Banana 2：档位多一档 0.5K（其余六条只有 1K/2K/4K）',
+      nbTwoProfile?.resolutions?.join(',') === '0.5K,1K,2K,4K' &&
+        nbTwoProfile?.fixedCount === true &&
+        nbTwoProfile?.maxImages === 14,
+      JSON.stringify(nbTwoProfile ?? null).slice(0, 220),
+    );
+
+    const refImage = seedLibraryImage('nano-banana-src.png');
+    const beforeNb = received.length;
+    const nbGen = await host.dispatch('POST', '/api/aifisher/canvas/generate-image', {
+      projectId: PROJECT_ID,
+      nodeId: 'node-nano-banana',
+      prompt: '把第一张图里的人换成第二张图的角色，保留原姿势与光线',
+      imageModel: `ZZAI 香蕉 · ${NB_MODEL_ID}`,
+      imageMode: 'image-to-image',
+      resolution: '2K',
+      aspectRatio: '16:9',
+      // 界面上不存在的两个字段也故意带上：端点不支持，host 一个都不许发出去
+      quality: 'xhigh',
+      output_format: 'webp',
+      // n 固定 1：生成数量 3 也不能变成 3 次付费提交
+      generateCount: 3,
+      imageBase64: [refImage],
+    });
+    const nbBody = JSON.parse(nbGen.body);
+    const nbCalls = received.slice(beforeNb);
+    const nbPosts = nbCalls.filter(
+      (item) => item.method === 'POST' && item.url === '/v1/image/generations',
+    );
+    const nbPost = nbPosts[0];
+    check(
+      'Nano Banana：打到 /v1/image/generations（baseUrl 带 /v1 不叠层）且只提交一次',
+      nbPosts.length === 1 && !nbCalls.some((item) => item.url.includes('/v1/v1/')),
+      JSON.stringify(nbCalls.map((item) => [item.method, item.url])),
+    );
+    check(
+      'Nano Banana：档位在 metadata.resolution（小写），比例走顶层 size，n 恒 1',
+      nbPost?.body?.size === '16:9' &&
+        nbPost?.body?.n === 1 &&
+        nbPost?.body?.metadata?.resolution === '2k' &&
+        !('resolution' in (nbPost?.body ?? {})) &&
+        !('quality' in (nbPost?.body ?? {})) &&
+        !('output_format' in (nbPost?.body ?? {})),
+      JSON.stringify(nbPost?.body ?? null).slice(0, 300),
+    );
+    check(
+      'Nano Banana：参考图走顶层 images（已换成端点上传回来的公网直链，最多 14 张）',
+      nbPost?.body?.images?.length === 1 &&
+        /^https?:\/\/.+uploaded-\d+/.test(String(nbPost?.body?.images?.[0] ?? '')),
+      String(nbPost?.body?.images?.[0] ?? ''),
+    );
+    check(
+      'Nano Banana：任务号在顶层 task_id → 轮询 /v1/image/generations/{id} 到终态',
+      nbCalls.some(
+        (item) => item.method === 'GET' && /^\/v1\/image\/generations\/nb-\d+$/.test(item.url),
+      ),
+      JSON.stringify(nbCalls.filter((item) => item.method === 'GET').map((item) => item.url)),
+    );
+    check(
+      'Nano Banana：结果落盘成素材（resultUrls 一条，指向本站图片）',
+      nbGen.status === 200 &&
+        nbBody.resultUrls?.length === 1 &&
+        /\/media\/.+\/images\/.+\.png$/.test(String(nbBody.resultUrl ?? '')) &&
+        nbBody.channelDialect === 'zhenzhen',
+      `${nbGen.status} ${JSON.stringify(nbBody.resultUrls ?? null).slice(0, 200)}`,
+    );
+
+    // 缺省参数：档位按 1k（文档默认、也是固定价里最便宜那档），比例按 1:1
+    const beforeNbDefault = received.length;
+    await host.dispatch('POST', '/api/aifisher/canvas/generate-image', {
+      projectId: PROJECT_ID,
+      nodeId: 'node-nano-banana-default',
+      prompt: '一只橘猫坐在窗台上看夕阳',
+      imageModel: `ZZAI 香蕉 · ${NB_MODEL_ID}`,
+    });
+    const nbDefaultPost = received
+      .slice(beforeNbDefault)
+      .find((item) => item.method === 'POST' && item.url === '/v1/image/generations');
+    check(
+      'Nano Banana：缺省档位按 1k、缺省比例按 1:1（不让没填档位的请求按 2K/4K 计费）',
+      nbDefaultPost?.body?.metadata?.resolution === '1k' &&
+        nbDefaultPost?.body?.size === '1:1' &&
+        nbDefaultPost?.body?.n === 1,
+      JSON.stringify(nbDefaultPost?.body ?? null).slice(0, 220),
+    );
+
+    // 0.5K 只有 nb-2 收：画布下拉里选了它，要原样发成小写 0.5k
+    const beforeNbHalf = received.length;
+    await host.dispatch('POST', '/api/aifisher/canvas/generate-image', {
+      projectId: PROJECT_ID,
+      nodeId: 'node-nano-banana-half',
+      prompt: '先出个草图看构图',
+      imageModel: `ZZAI 香蕉 · ${NB_TWO_MODEL_ID}`,
+      resolution: '0.5K',
+      aspectRatio: '21:9',
+    });
+    const nbHalfPost = received
+      .slice(beforeNbHalf)
+      .find((item) => item.method === 'POST' && item.url === '/v1/image/generations');
+    check(
+      'Nano Banana 2：0.5K 档原样发成 0.5k（21:9 也支持）',
+      nbHalfPost?.body?.metadata?.resolution === '0.5k' && nbHalfPost?.body?.size === '21:9',
+      JSON.stringify(nbHalfPost?.body ?? null).slice(0, 220),
+    );
+
+    await channelsApi('POST', '', { action: 'delete', id: nbChannel.id });
+  }
+
   // ---- 3f. 音频通道：ZZAI MiniMax Speech 2.8 语音合成（v1.109）----------------
   //
   // 用户原话（2026-11-24）：「帮我接这个模型 minimax-speech-2.8-turbo」，
@@ -3030,6 +3232,9 @@ console.log('\n=== 通道表：读取 / 探测 / 保存 ===');
         { id: GPT_IMAGE_MODEL_ID, kind: 'image', label: 'GPT Image 2.6 低价版' },
         // v1.117：同通道再挂一条 GPT Image 2.5 低价版 —— 画布那一段验「lowprice 不给画质/格式下拉」。
         { id: 'zhenzhen-image-g-v2.5-lowprice', kind: 'image', label: 'GPT Image 2.5 低价版' },
+        // v1.121：同通道再挂两条 Nano Banana（香蕉）—— 画布那一段验「档位/参考图上限/价格」。
+        { id: NB_MODEL_ID, kind: 'image', label: 'Nano Banana 2.1 低价版' },
+        { id: NB_TWO_MODEL_ID, kind: 'image', label: 'Nano Banana 2' },
         // v1.109：同通道再挂一条音频模型 —— 画布那一段验「音频条目带音色下拉」
         { id: SPEECH_MODEL_ID, kind: 'audio', label: SPEECH_MODEL_NAME },
       ],
@@ -3288,8 +3493,34 @@ console.log('\n=== 画布：模型目录 + 真发一次生成 ===');
       modes: (gptEntry?.imageModes ?? []).map((mode) => [mode?.value, mode?.allowedInputs]),
     }),
   );
-  const lowEntry = registry?.image?.find((entry) => entry?.name === 'GPT Image 2.5 低价版');
-  const lowParams = (lowEntry?.advancedParams ?? []).map((item) => item?.key);
+  const nbEntry = registry?.image?.find((entry) => entry?.name === 'Nano Banana 2.1 低价版');
+  const nbParams = (nbEntry?.advancedParams ?? []).map((item) => item?.key);
+  check(
+    'Nano Banana：画布条目 1K/2K/4K、无画质/格式下拉、无「生成数量」、参考图 14 张、固定价',
+    Boolean(nbEntry) &&
+      JSON.stringify(nbEntry.resolutions) === '["1K","2K","4K"]' &&
+      nbParams.length === 0 &&
+      !nbParams.includes('generateCount') &&
+      nbEntry.cost?.['1K'] === 0.06 &&
+      nbEntry.maxInputs === 14 &&
+      (nbEntry.imageModes ?? []).some(
+        (mode) => mode?.value === 'image-to-image' && mode?.allowedInputs?.image === 14,
+      ) &&
+      String(nbEntry.description ?? '').includes('Nano Banana 2.1 低价版'),
+    JSON.stringify({
+      params: nbParams,
+      cost: nbEntry?.cost ?? null,
+      maxInputs: nbEntry?.maxInputs,
+      description: nbEntry?.description ?? '',
+    }).slice(0, 300),
+  );
+  const nbTwoEntry = registry?.image?.find((entry) => entry?.name === 'Nano Banana 2');
+  check(
+    'Nano Banana 2：画布条目多一档 0.5K（0.5K/1K/2K/4K）',
+    JSON.stringify(nbTwoEntry?.resolutions ?? null) === '["0.5K","1K","2K","4K"]',
+    JSON.stringify(nbTwoEntry?.resolutions ?? null),
+  );
+  const lowEntry = registry?.image?.find((entry) => entry?.name === 'GPT Image 2.5 低价版');  const lowParams = (lowEntry?.advancedParams ?? []).map((item) => item?.key);
   check(
     'GPT Image 2.5 低价版：画布条目没有画质/格式下拉（请求里也不发），价格换成 2.5 的三档',
     Boolean(lowEntry) &&
@@ -4242,6 +4473,122 @@ console.log('\n=== GPT Image 2.6 低价版（纯函数） ===');
       JSON.stringify(v25Sun.payload.images) === '["https://cdn.example.com/b.png"]' &&
       hostMod.zzaiImageProfile('zhenzhen-image-g-v2.5-flare')?.qualities?.length === 6,
     JSON.stringify(v25Sun.payload).slice(0, 240),
+  );
+}
+
+console.log('\n=== Nano Banana（香蕉）系列（纯函数） ===');
+{
+  const hostMod = await import(pathToFileURL(join(process.cwd(), 'lib/index.js')).href);
+  const ids = [
+    'zhenzhen-image-nb-flash',
+    'zhenzhen-image-nb-2',
+    'zhenzhen-image-nb-2-lite',
+    'zhenzhen-image-nb-2.1',
+    'zhenzhen-image-nb-2.1-lowprice',
+    'zhenzhen-image-nb-pro',
+    'zhenzhen-image-nb-pro-lowprice',
+  ];
+  check(
+    'Nano Banana：七条 SKU 全认（大小写/首尾空格都收），不误伤同通道的 g 系 / nb 之外的变体',
+    ids.every((id) => hostMod.isZzaiNanoBananaModel(id)) &&
+      hostMod.isZzaiNanoBananaModel('  ZHENZHEN-IMAGE-NB-PRO  ') &&
+      !hostMod.isZzaiNanoBananaModel('zhenzhen-image-nb-2-preview') &&
+      !hostMod.isZzaiNanoBananaModel('zhenzhen-image-g-v2.6-lowprice') &&
+      !hostMod.isZzaiNanoBananaModel('zhenzhen-image-g2-t2i') &&
+      !hostMod.isZzaiNanoBananaModel('nb-2') &&
+      !hostMod.isZzaiNanoBananaModel(''),
+    JSON.stringify(ids.map((id) => hostMod.isZzaiNanoBananaModel(id))),
+  );
+  check(
+    'Nano Banana：七条各有参数表（n 固定 1 + 参考图 14 张 + 无画质/格式下拉），低价两条带固定档位价',
+    ids.every((id) => {
+      const profile = hostMod.zzaiImageProfile(id);
+      return (
+        Boolean(profile) &&
+        profile.fixedCount === true &&
+        profile.maxImages === 14 &&
+        !profile.qualities &&
+        !profile.outputFormats &&
+        profile.resolutions.length >= 1
+      );
+    }) &&
+      hostMod.zzaiImageProfile('zhenzhen-image-nb-flash')?.resolutions.join(',') === '1K' &&
+      hostMod.zzaiImageProfile('zhenzhen-image-nb-2-lite')?.resolutions.join(',') === '1K' &&
+      hostMod.zzaiImageProfile('zhenzhen-image-nb-2')?.resolutions.join(',') === '0.5K,1K,2K,4K' &&
+      hostMod.zzaiImageProfile('zhenzhen-image-nb-2.1-lowprice')?.cost?.['1K'] === 0.06 &&
+      hostMod.zzaiImageProfile('zhenzhen-image-nb-2.1-lowprice')?.cost?.['4K'] === 0.1 &&
+      hostMod.zzaiImageProfile('zhenzhen-image-nb-pro-lowprice')?.cost?.['2K'] === 0.12 &&
+      !hostMod.zzaiImageProfile('zhenzhen-image-nb-2.1-lowprice')?.priceNote &&
+      Boolean(hostMod.zzaiImageProfile('zhenzhen-image-nb-2.1')?.priceNote),
+    JSON.stringify(ids.map((id) => [id, hostMod.zzaiImageProfile(id)])).slice(0, 600),
+  );
+  check(
+    'Nano Banana：档位映射（0.5K→0.5k、4K→4k、1080p→2k、自动/乱写→1k）',
+    hostMod.zzaiNanoBananaResolution({ resolution: '0.5K' }) === '0.5k' &&
+      hostMod.zzaiNanoBananaResolution({ resolution: '1K' }) === '1k' &&
+      hostMod.zzaiNanoBananaResolution({ resolution: '2K' }) === '2k' &&
+      hostMod.zzaiNanoBananaResolution({ resolution: '4K' }) === '4k' &&
+      hostMod.zzaiNanoBananaResolution({ resolution: '1080p' }) === '2k' &&
+      hostMod.zzaiNanoBananaResolution({ resolution: '自动' }) === '1k' &&
+      hostMod.zzaiNanoBananaResolution({}) === '1k',
+    JSON.stringify(
+      ['0.5K', '1K', '2K', '4K', '1080p', '自动', ''].map((value) => [
+        value,
+        hostMod.zzaiNanoBananaResolution({ resolution: value }),
+      ]),
+    ),
+  );
+  const nbChannel = {
+    id: 'zzai-nano-banana',
+    label: 'ZZAI 香蕉',
+    baseUrl: 'https://api.seedance.nz/v1',
+    apiKey: 'sk-nano-banana-test',
+    paths: {},
+    dialect: 'zhenzhen',
+    timeoutMs: 900000,
+    models: [],
+  };
+  const nbPlan = hostMod.buildChannelRequest({
+    channel: nbChannel,
+    model: { id: 'zhenzhen-image-nb-2.1-lowprice', kind: 'image' },
+    kind: 'image',
+    body: {
+      prompt: '把第二张图的角色放进第一张图的场景',
+      resolution: '2K',
+      aspectRatio: '3:4',
+      quality: 'xhigh',
+      output_format: 'webp',
+      generateCount: 4,
+    },
+    images: ['https://cdn.example.com/a.png', 'https://cdn.example.com/b.png'],
+  });
+  check(
+    'Nano Banana：请求体 = model/prompt/images + 顶层 size/n + metadata.resolution（不发 quality/output_format）',
+    nbPlan.url === 'https://api.seedance.nz/v1/image/generations' &&
+      nbPlan.dialect === 'zhenzhen' &&
+      nbPlan.payload.n === 1 &&
+      nbPlan.payload.size === '3:4' &&
+      nbPlan.payload.metadata?.resolution === '2k' &&
+      JSON.stringify(nbPlan.payload.images) ===
+        '["https://cdn.example.com/a.png","https://cdn.example.com/b.png"]' &&
+      !('quality' in nbPlan.payload) &&
+      !('output_format' in nbPlan.payload) &&
+      !('resolution' in nbPlan.payload),
+    JSON.stringify(nbPlan.payload).slice(0, 300),
+  );
+  const nbClamp = hostMod.buildChannelRequest({
+    channel: nbChannel,
+    model: { id: 'zhenzhen-image-nb-2.1', kind: 'image' },
+    kind: 'image',
+    body: { prompt: '多图融合' },
+    images: Array.from({ length: 20 }, (_, index) => `https://cdn.example.com/${index}.png`),
+  });
+  check(
+    'Nano Banana：参考图超过 14 张时只取前 14 张（端点上限，多发的会被 400/忽略）',
+    nbClamp.payload.images?.length === 14 &&
+      nbClamp.payload.size === '1:1' &&
+      nbClamp.payload.metadata?.resolution === '1k',
+    JSON.stringify({ images: nbClamp.payload.images?.length, size: nbClamp.payload.size }),
   );
 }
 
