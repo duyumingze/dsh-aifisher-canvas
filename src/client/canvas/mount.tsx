@@ -26,6 +26,12 @@ import { installCanvasDiagnostics, installImageLoadTelemetry, reportCanvasError,
 import { installSaveTelemetry } from './saveTelemetry';
 import { canvasGridReport, mountCanvasGrid } from './canvasGrid';
 import { canvasGestureReport, installCanvasGesture } from './gesture';
+import {
+  perfEnabled,
+  perfSettingReport,
+  setPerfEnabled,
+  subscribePerf,
+} from './perfSettings';
 import { canvasThumbsReport, installCanvasThumbs } from './thumbs';
 import { mountBootSplash, bootSplashReport } from './bootSplash';
 import { generationDotsReport, installCanvasGenerationDots } from './genDots';
@@ -131,6 +137,8 @@ export function canvasAppBuildInfo(): Record<string, unknown> {
     // v1.107：手势降载（卡不卡先看这里：active 有值就说明正在降载）+ 缩略图管线读数
     gesture: canvasGestureReport(),
     thumbs: canvasThumbsReport(),
+    // v1.122：性能优化开关（默认关；开着手势期间才降载）
+    perf: perfSettingReport(),
     // v1.81：界面缩放读数 + 生成中噪波点阵（排查「胶囊没反应 / 点阵不出现」用）
     uiScale: canvasUiScaleReport(),
     generationDots: generationDotsReport(),
@@ -228,6 +236,17 @@ export { canvasGestureReport } from './gesture';
 
 /** 排查用：缩略图管线状态（v1.107：命中/生成/回退各多少张）。 */
 export { canvasThumbsReport } from './thumbs';
+
+/** v1.122：性能优化开关（默认关）。设置页与回归都走这几个出口。 */
+export {
+  PERF_STORAGE_KEY,
+  perfEnabled,
+  perfSettingReport,
+  resetPerfEnabled,
+  setPerfEnabled,
+  subscribePerf,
+  togglePerfEnabled,
+} from './perfSettings';
 
 /**
  * v1.81：界面缩放与生成中噪波点阵的纯逻辑出口（回归直接在构建产物上验，
@@ -726,9 +745,19 @@ export function mountCanvas(container: HTMLElement): CanvasHandle {
   // MutationObserver 等它出现（dashboard 视图下没有底盘，切进画布时才挂上）。
   const releaseGrid = mountCanvasGrid({ container });
 
-  // 手势降载（v1.107 P0）：平移/缩放/拖拽期间把全屏玻璃模糊、卡片大阴影、连线高斯模糊、
-  // 点阵提亮层整体关掉，停手 180ms 恢复。见 gesture.ts 文件头。
-  const releaseGesture = installCanvasGesture(container);
+  // 手势降载（v1.107 P0，v1.122 起由设置开关控制）：平移/缩放/拖拽期间把全屏玻璃模糊、
+  // 卡片大阴影、连线高斯模糊、点阵提亮层整体关掉，停手 180ms 恢复。见 gesture.ts 文件头。
+  //
+  // ⚠️ 默认关（用户 2026-12-06「这种性能优化做成一个开关。默认关闭」）：不装监听就
+  // 什么都不改，画布按原样渲染。开关是模块级 store，设置页在另一棵树里改，这里靠订阅
+  // 跟着装/卸 —— 不能只在挂载时读一次，否则设置页开了要刷新页面才生效。
+  let releaseGesture = () => {};
+  const applyGesture = () => {
+    releaseGesture();
+    releaseGesture = perfEnabled() ? installCanvasGesture(container) : () => {};
+  };
+  applyGesture();
+  const unsubscribePerf = subscribePerf(applyGesture);
 
   // 缩略图管线（v1.107 P1）：节点里的原图（常常 4K）换成 host 侧的 1024 缩略图，首次在后台生成。
   // 见 thumbs.ts 文件头。只改 `<img>` 的 src，不碰 vendor 树。
@@ -776,6 +805,7 @@ export function mountCanvas(container: HTMLElement): CanvasHandle {
       } finally {
         releaseBootSplash();
         releaseThumbs();
+        unsubscribePerf();
         releaseGesture();
         releaseGrid();
         setCanvasPortalTarget(null);

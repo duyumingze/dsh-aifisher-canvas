@@ -471,6 +471,23 @@ const setInputValue = (element, value) => {
   const splashInfo = canvasApp.canvasAppBuildInfo?.()?.bootSplash ?? {};
   check('构建信息 bootSplash.enabled=false', splashInfo.enabled === false, JSON.stringify(splashInfo));
 
+  // 性能优化开关（v1.122）：默认 off；打开写 aifisher.perf='1'；恢复默认删键回「关」
+  const perfRow = doc.querySelector('[data-fisherai-settings-perf]');
+  check(
+    '性能优化行在，初始为 off（默认关闭）',
+    perfRow?.getAttribute('data-fisherai-settings-perf') === 'off',
+    String(perfRow?.getAttribute('data-fisherai-settings-perf')),
+  );
+  click(doc.querySelector('[data-fisherai-settings-perf-toggle]'));
+  await settle(200);
+  check(
+    '打开性能优化后落盘 aifisher.perf=1',
+    window.localStorage.getItem('aifisher.perf') === '1',
+    String(window.localStorage.getItem('aifisher.perf')),
+  );
+  const perfInfo = canvasApp.canvasAppBuildInfo?.()?.perf ?? {};
+  check('构建信息 perf.enabled=true', perfInfo.enabled === true, JSON.stringify(perfInfo));
+
   // 旧版设置（v1.85）：入口整块移除，里面还在用的面板改由这一页给宿主
   check('不再有「高级设置 / 打开旧版设置」入口', !doc.querySelector('[data-fisherai-settings-advanced]'));
   check(
@@ -502,6 +519,14 @@ const setInputValue = (element, value) => {
     `${window.localStorage.getItem('aifisher.bootSplash')} / ${doc
       .querySelector('[data-fisherai-settings-boot-splash]')
       ?.getAttribute('data-fisherai-settings-boot-splash')}`,
+  );
+  check(
+    '恢复默认把性能优化删回默认（关）',
+    window.localStorage.getItem('aifisher.perf') === null &&
+      doc.querySelector('[data-fisherai-settings-perf]')?.getAttribute('data-fisherai-settings-perf') === 'off',
+    `${window.localStorage.getItem('aifisher.perf')} / ${doc
+      .querySelector('[data-fisherai-settings-perf]')
+      ?.getAttribute('data-fisherai-settings-perf')}`,
   );
 
   // 页面里能跳回项目库

@@ -82,6 +82,12 @@ import {
   toggleBootSplashEnabled,
 } from '../../client/canvas/bootSplashSettings';
 import {
+  perfEnabled,
+  resetPerfEnabled,
+  subscribePerf,
+  togglePerfEnabled,
+} from '../../client/canvas/perfSettings';
+import {
   canvasEffects,
   resetCanvasEffects,
   setCanvasEffect,
@@ -206,6 +212,8 @@ export function CanvasSettingsPage(react: Runtime, props: CanvasSettingsPageProp
     bootSplashEnabled,
     bootSplashEnabled,
   );
+  // 性能优化开关（v1.122）：默认关；开着手势期间才降载（见 client/canvas/perfSettings.ts）。
+  const perf = react.useSyncExternalStore(subscribePerf, perfEnabled, perfEnabled);
 
   const [comfy, setComfy] = react.useState<ComfyStatus | null>(null);
   const [dataDir, setDataDir] = react.useState<DataDirInfo | null>(null);
@@ -394,11 +402,27 @@ export function CanvasSettingsPage(react: Runtime, props: CanvasSettingsPageProp
     );
   }, [say]);
 
+  /**
+   * 性能优化开关（v1.122）。
+   *
+   * 只管观感取舍，不动数据：开着的时候平移/缩放/拖节点的那几帧会临时关掉
+   * 模糊、阴影、点阵动画（停手 180ms 恢复）；关着就按原样渲染。
+   */
+  const onPerf = react.useCallback(() => {
+    const next = togglePerfEnabled();
+    say(
+      next
+        ? '性能优化已开启：平移、缩放、拖节点时会临时关掉模糊与阴影，松手立刻恢复'
+        : '性能优化已关闭：画布按原样渲染（动画、模糊、阴影都在）',
+    );
+  }, [say]);
+
   const onReset = react.useCallback(() => {
     resetUiScale();
     resetCanvasEffects();
     resetBootSplashEnabled();
-    say('界面缩放、画布互动与启动动画已恢复默认（背景图与目录不受影响）');
+    resetPerfEnabled();
+    say('界面缩放、画布互动、启动动画与性能优化已恢复默认（背景图与目录不受影响）');
   }, [say]);
 
   const onClearLastModel = react.useCallback(() => {
@@ -870,6 +894,48 @@ export function CanvasSettingsPage(react: Runtime, props: CanvasSettingsPageProp
       ),
     );
 
+  /**
+   * 性能优化（v1.122）：用户 2026-12-06「这种性能优化做成一个开关。默认关闭」。
+   *
+   * 管的是 v1.107 的手势降载（gesture.ts）：平移/缩放/拖节点的那几帧里临时关掉全屏模糊、
+   * 卡片阴影、连线高斯模糊、小地图模糊投影和点阵动画，停手 180ms 恢复。
+   * 默认关 = 画布按原样渲染；只有用户自己觉得卡才打开。
+   */
+  const perfRow = visible('性能优化', '手势 降载 卡 模糊 阴影 动画 省帧') &&
+    h(
+      'div',
+      {
+        className: 'afs-row',
+        key: 'perf',
+        'data-fisherai-settings-perf': perf ? 'on' : 'off',
+      },
+      h(
+        'div',
+        { className: 'afs-row-main' },
+        h('div', { className: 'afs-row-t' }, '性能优化'),
+        h(
+          'div',
+          { className: 'afs-row-h' },
+          '平移、缩放、拖节点时临时关掉模糊、阴影与点阵动画，松手立刻恢复；默认关闭，画布按原样渲染',
+        ),
+      ),
+      h(
+        'div',
+        { className: 'afs-row-ctl' },
+        h('span', { className: 'afg-f11 afg-dim' }, perf ? '开启' : '已关闭'),
+        h('button', {
+          type: 'button',
+          role: 'switch',
+          'aria-checked': perf,
+          'aria-label': '性能优化',
+          title: perf ? '关闭性能优化' : '打开性能优化',
+          'data-fisherai-settings-perf-toggle': perf ? 'on' : 'off',
+          className: perf ? 'afg-switch afg-on' : 'afg-switch',
+          onClick: onPerf,
+        }),
+      ),
+    );
+
   const backgroundRow = visible('画布背景图', '替换点阵底色 JPG PNG WebP') &&
     h(
       'div',
@@ -930,7 +996,7 @@ export function CanvasSettingsPage(react: Runtime, props: CanvasSettingsPageProp
       h('h2', {}, '外观与主题'),
       h('span', { className: 'afg-hint' }, '与调色合成器共用一套皮肤'),
     ),
-    h('div', { className: 'afs-rows' }, themeRow, scaleRow, gridRow, bootSplashRow, backgroundRow),
+    h('div', { className: 'afs-rows' }, themeRow, scaleRow, gridRow, bootSplashRow, perfRow, backgroundRow),
     themePreview,
   );
 

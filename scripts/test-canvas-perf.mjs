@@ -191,6 +191,26 @@ let mediaUrl = '';
   const gestureAttr = () => container.getAttribute('data-canvas-gesture');
   check('初始没有降载（静止画布照常有模糊/阴影）', gestureAttr() === null, String(gestureAttr()));
 
+  const wheelOnCanvas = () =>
+    canvasBackground.dispatchEvent(
+      new window.WheelEvent('wheel', { bubbles: true, cancelable: true, clientX: 400, clientY: 300, deltaY: -120 }),
+    );
+
+  // v1.122：性能优化默认关 —— 开关关着时画布按原样渲染，滚轮不该让容器进降载模式。
+  check(
+    '性能优化默认关闭（构建信息里 enabled=false）',
+    canvasApp.perfEnabled() === false && canvasApp.perfSettingReport?.().enabled === false,
+    JSON.stringify(canvasApp.perfSettingReport?.() ?? null),
+  );
+  wheelOnCanvas();
+  check('默认关时滚轮不降载', gestureAttr() === null, String(gestureAttr()));
+  await settle(220);
+
+  // 打开开关（设置页走同一个 setPerfEnabled）：订阅立刻把监听装上，不用刷新页面。
+  canvasApp.setPerfEnabled(true);
+  await settle(120);
+  check('打开开关后落盘 aifisher.perf=1', window.localStorage.getItem('aifisher.perf') === '1', String(window.localStorage.getItem('aifisher.perf')));
+
   // 滚轮落在画布上 → zoom 降载
   canvasBackground.dispatchEvent(
     new window.WheelEvent('wheel', { bubbles: true, cancelable: true, clientX: 400, clientY: 300, deltaY: -120 }),
@@ -232,6 +252,19 @@ let mediaUrl = '';
     })(),
     JSON.stringify(canvasApp.canvasGestureReport()),
   );
+
+  // v1.122：关掉开关要立刻卸掉监听（不能等刷新），画布回到原样渲染
+  canvasApp.setPerfEnabled(false);
+  await settle(200);
+  wheelOnCanvas();
+  check('关掉性能优化后滚轮不再降载', gestureAttr() === null, String(gestureAttr()));
+  check(
+    '关掉后 canvasGestureReport 的切换次数归零（监听已卸）',
+    Number(canvasApp.canvasGestureReport()?.marks ?? -1) === 0,
+    JSON.stringify(canvasApp.canvasGestureReport() ?? null),
+  );
+  canvasApp.setPerfEnabled(true);
+  await settle(80);
 
   // ---------------------------------------------------------------- 2b) 手势期不 setState（v1.108）
   /**
