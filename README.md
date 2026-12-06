@@ -6,10 +6,10 @@
 一块专业级 AI 创作无限画布 —— 你说一句话，DSH 原生 Agent 在画布上替你搭好整条流水线；<br>
 而按下「生成」的那一下（费用授权），永远由你自己按。</p>
 
-**Version**: v1.121.0 | **Node**: ≥22.19 | **React**: 19 | **TypeScript**: 5.8 | **License**: AIFISHER Noncommercial
+**Version**: v1.122.0 | **Node**: ≥22.19 | **React**: 19 | **TypeScript**: 5.8 | **License**: AIFISHER Noncommercial
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v1.121.0-5eead4?style=flat-square" alt="version">
+  <img src="https://img.shields.io/badge/version-v1.122.0-5eead4?style=flat-square" alt="version">
   <img src="https://img.shields.io/badge/Node-%E2%89%A522.19-3c873a?style=flat-square" alt="node">
   <img src="https://img.shields.io/badge/React-19-61dafb?style=flat-square" alt="react">
   <img src="https://img.shields.io/badge/TypeScript-5.8-3178c6?style=flat-square" alt="typescript">
@@ -133,6 +133,7 @@
 | ZZAI MiniMax 语音 2.8 | 一键预置（v1.109）：`minimax-speech-2.8-turbo` / `-hd` 语音合成，跑在**音频节点**上 —— 提示词就是台词本身（5–10000 字），音色在「高级设置 → 音色」里选（10 个系统音色，默认 `male-qn-qingse`）；异步 `POST /v1/audio/generations` → 轮询，结果 mp3 落素材库；不传音色/音色写错是「跑完失败」，所以 host 兜底默认音色 |
 
 - 新建节点自动沿用上一次你选过的模型，不用每次重新下拉
+- **性能优化开关**（v1.122，默认关闭）：设置 → 画布外观 →「性能优化」。打开后平移 / 缩放 / 拖节点的那几帧会临时关掉全屏模糊、卡片阴影、连线辉光、点阵亮斑和小地图的模糊投影，停手 180ms 恢复；关着按原样渲染
 - 视频节点的参考图按模式给：**多图参考最多 9 张参考图**（与 MiniMax H3 参考模式同口径），首帧 1 张、首尾帧 2 张
 - 多通道多模型并行管理，任务队列里统一看进度、取消、清空
 - **生成历史不覆盖**：同一个图片 / 视频节点重复生成时，旧结果留在头部的「历史 N」里，点开可预览、下载、设为主图 / 主视频（图片留 20 条、视频留 12 条）
