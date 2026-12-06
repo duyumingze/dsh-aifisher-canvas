@@ -127,6 +127,9 @@ export function installCanvasThumbs(container: HTMLElement): () => void {
       const image = node as HTMLImageElement;
       if (image.dataset.fisheraiThumb === 'on') continue;
       if (image.getAttribute('src') !== url) continue;
+      // 同一张素材既在普通卡片里、又在「图片对比」里时，只换普通卡片那份；
+      // 对比节点必须留原图（见 consider 里的同款判断）。
+      if (image.closest('[data-fisherai-original-media="true"]')) continue;
       image.dataset.fisheraiThumbFull = url;
       image.dataset.fisheraiThumb = 'on';
       image.setAttribute('src', thumbnailUrlOf(url));
@@ -232,6 +235,11 @@ export function installCanvasThumbs(container: HTMLElement): () => void {
     if (source.includes('?w=') || source.includes('&w=')) return;
     if (image.dataset.fisheraiThumb) return;
     if (image.closest('[data-fisherai-image-preview]')) return;
+    // 「图片对比」节点在卡片上挂了 data-fisherai-original-media="true"（上游给需要原图的
+    // 浮层打的标记）。对比节点存在的意义就是看细节：换成 1024 的 webp，两张图会被缩成
+    // 同一个尺寸、细节一起消失，比不出差别，放大后还会软（用户 2026-12-06：「对比节点
+    // 好像会压缩图像。导致对比的时候是模糊的图像」）。这里一律留原图。
+    if (image.closest('[data-fisherai-original-media="true"]')) return;
     stats.scanned += 1;
     const naturalWidth = image.naturalWidth || 0;
     if (!shouldDownscale(naturalWidth)) {

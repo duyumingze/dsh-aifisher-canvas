@@ -373,6 +373,30 @@ let mediaUrl = '';
     await settle(150);
     check('远程直链不动（只处理素材库 URL）', remote.getAttribute('src') === 'https://example.com/remote.png');
 
+    // 「图片对比」节点：卡片上带 data-fisherai-original-media="true" 的图必须留原图。
+    // 缩成 1024 webp 会让两张图一样糊，对比失去意义（用户 2026-12-06 报的）。
+    const compareSurface = doc.createElement('div');
+    compareSurface.setAttribute('data-fisherai-original-media', 'true');
+    layer.appendChild(compareSurface);
+    const compareLeft = doc.createElement('img');
+    compareLeft.setAttribute('src', mediaUrl);
+    compareSurface.appendChild(compareLeft);
+    Object.defineProperty(compareLeft, 'naturalWidth', { value: 2944, configurable: true });
+    compareLeft.dispatchEvent(new window.Event('load'));
+    const compareRight = doc.createElement('img');
+    compareRight.setAttribute('src', mediaUrl);
+    compareSurface.appendChild(compareRight);
+    Object.defineProperty(compareRight, 'naturalWidth', { value: 1916, configurable: true });
+    compareRight.dispatchEvent(new window.Event('load'));
+    await settle(400);
+    check(
+      '对比节点里的图不换缩略图（data-fisherai-original-media）',
+      [compareLeft, compareRight].every(
+        (image) => image.getAttribute('src') === mediaUrl && !image.dataset.fisheraiThumb,
+      ),
+      `${compareLeft.getAttribute('src')} / ${compareRight.getAttribute('src')}`,
+    );
+
     const report = canvasApp.canvasThumbsReport();
     check(
       'canvasThumbsReport 报出层内图片数 / 已换缩略图数',
