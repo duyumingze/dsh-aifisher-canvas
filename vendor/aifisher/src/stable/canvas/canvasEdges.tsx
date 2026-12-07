@@ -413,6 +413,7 @@ export function CanvasEdges(React: Runtime, props: Props, geometry: Geometry) {
             data-fisherai-edge-parent-id={edge.parentId}
             data-fisherai-edge-child-id={edge.childId}
             data-fisherai-edge-port-index={edge.portIndex}
+            data-fisherai-edge-related={related ? 'true' : 'false'}
             onClick={(event) =>
               props.onEdgeClick(event, edge.parentId, edge.childId, edge.portIndex)
             }

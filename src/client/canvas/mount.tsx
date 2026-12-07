@@ -33,6 +33,10 @@ import {
   subscribePerf,
 } from './perfSettings';
 import { canvasThumbsReport, installCanvasThumbs } from './thumbs';
+import {
+  edgeVisibilityReport,
+  installEdgeVisibility,
+} from './edgeVisibility';
 import { mountBootSplash, bootSplashReport } from './bootSplash';
 import { generationDotsReport, installCanvasGenerationDots } from './genDots';
 import {
@@ -139,6 +143,8 @@ export function canvasAppBuildInfo(): Record<string, unknown> {
     thumbs: canvasThumbsReport(),
     // v1.122：性能优化开关（默认关；开着手势期间才降载）
     perf: perfSettingReport(),
+    // v1.123：连线显隐（默认显示；隐藏时节点之间的曲线连线不画，数据不动）
+    edges: edgeVisibilityReport(),
     // v1.81：界面缩放读数 + 生成中噪波点阵（排查「胶囊没反应 / 点阵不出现」用）
     uiScale: canvasUiScaleReport(),
     generationDots: generationDotsReport(),
@@ -247,6 +253,38 @@ export {
   subscribePerf,
   togglePerfEnabled,
 } from './perfSettings';
+
+/**
+ * v1.123：连线显隐（默认全部显示；三种模式：全部显示 / 只看选中 / 全部隐藏）。
+ *
+ * 用户 2026-12-07「做一个隐藏曲线链接的设置」+「只显示选中的节点相关的连线」。
+ * 与性能优化同一条理由 —— 设置页（React 树）改 store、装配层（纯 DOM）打属性、样式负责藏，
+ * 回归在**构建产物**上直接验这三段，不必先摆一屏节点。
+ */
+export {
+  EDGE_GROUP_CLASS,
+  EDGE_RELATED_ATTRIBUTE,
+  EDGE_VISIBILITY_ATTRIBUTE,
+  EDGE_VISIBILITY_LABELS,
+  EDGE_VISIBILITY_LEGACY_KEY,
+  EDGE_VISIBILITY_MODES,
+  EDGE_VISIBILITY_STORAGE_KEY,
+  NODE_SELECTED_ATTRIBUTE,
+  cycleEdgesMode,
+  edgeVisibilityAttributeValue,
+  edgeVisibilityReport,
+  edgeVisibilityStyleText,
+  edgesHidden,
+  edgesMode,
+  installEdgeVisibility,
+  reloadEdgesForTests,
+  resetEdgesMode,
+  setEdgesHidden,
+  setEdgesMode,
+  subscribeEdges,
+  toggleEdgesHidden,
+} from './edgeVisibility';
+export type { EdgeVisibilityMode } from './edgeVisibility';
 
 /**
  * v1.81：界面缩放与生成中噪波点阵的纯逻辑出口（回归直接在构建产物上验，
@@ -763,6 +801,11 @@ export function mountCanvas(container: HTMLElement): CanvasHandle {
   // 见 thumbs.ts 文件头。只改 `<img>` 的 src，不碰 vendor 树。
   const releaseThumbs = installCanvasThumbs(container);
 
+  // 连线显隐（v1.123）：设置页与头部按钮改的是模块级 store（edgeVisibility.ts），
+  // 这一层只把 `data-canvas-edges` 打到容器上，样式再按它藏整组 `.fisherai-canvas-edge`。
+  // 订阅而不是只读一次：改了开关要立刻生效，不能等刷新画布。
+  const releaseEdgeVisibility = installEdgeVisibility(container);
+
   // 启动动画（v1.91）：打开「无限画布」时先盖一层全屏动画，播完溶解露出项目库。
   // 挂在 root.render 之后 = container 的最后一个孩子，z-index 压住画布；
   // 只加 DOM、不碰 vendor 树，失败一律放行（见 bootSplash.ts 文件头）。
@@ -805,6 +848,7 @@ export function mountCanvas(container: HTMLElement): CanvasHandle {
       } finally {
         releaseBootSplash();
         releaseThumbs();
+        releaseEdgeVisibility();
         unsubscribePerf();
         releaseGesture();
         releaseGrid();

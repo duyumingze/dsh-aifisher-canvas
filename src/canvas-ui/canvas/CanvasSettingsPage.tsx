@@ -88,6 +88,16 @@ import {
   togglePerfEnabled,
 } from '../../client/canvas/perfSettings';
 import {
+  EDGE_VISIBILITY_LABELS,
+  EDGE_VISIBILITY_MODES,
+  edgeVisibilityAttributeValue,
+  edgesMode as currentEdgesMode,
+  resetEdgesMode,
+  setEdgesMode,
+  subscribeEdges,
+  type EdgeVisibilityMode,
+} from '../../client/canvas/edgeVisibility';
+import {
   canvasEffects,
   resetCanvasEffects,
   setCanvasEffect,
@@ -214,6 +224,8 @@ export function CanvasSettingsPage(react: Runtime, props: CanvasSettingsPageProp
   );
   // 性能优化开关（v1.122）：默认关；开着手势期间才降载（见 client/canvas/perfSettings.ts）。
   const perf = react.useSyncExternalStore(subscribePerf, perfEnabled, perfEnabled);
+  // 连线显示方式（v1.123）：全部显示 / 只看选中 / 全部隐藏（见 client/canvas/edgeVisibility.ts）。
+  const edgesModeValue = react.useSyncExternalStore(subscribeEdges, currentEdgesMode, currentEdgesMode);
 
   const [comfy, setComfy] = react.useState<ComfyStatus | null>(null);
   const [dataDir, setDataDir] = react.useState<DataDirInfo | null>(null);
@@ -417,12 +429,33 @@ export function CanvasSettingsPage(react: Runtime, props: CanvasSettingsPageProp
     );
   }, [say]);
 
+  /**
+   * 连线显示方式（v1.123）。
+   *
+   * 用户 2026-12-07「做一个隐藏曲线链接的设置」→「只显示选中的节点相关的连线」。
+   * 只管看：连线数据、父子关系、端口位置都不变；看画面时按需换一档。
+   */
+  const onEdgesMode = react.useCallback(
+    (mode: EdgeVisibilityMode) => {
+      setEdgesMode(mode);
+      say(
+        mode === 'none'
+          ? '连线已全部隐藏：节点之间的曲线不再显示（连线数据不变，随时可以换回来）'
+          : mode === 'selected'
+            ? '只看选中：选中节点后只画跟它相关的那几条；没有选中就照常全显示'
+            : '连线已恢复全部显示',
+      );
+    },
+    [say],
+  );
+
   const onReset = react.useCallback(() => {
     resetUiScale();
     resetCanvasEffects();
     resetBootSplashEnabled();
     resetPerfEnabled();
-    say('界面缩放、画布互动、启动动画与性能优化已恢复默认（背景图与目录不受影响）');
+    resetEdgesMode();
+    say('界面缩放、画布互动、启动动画、性能优化与连线显示已恢复默认（背景图与目录不受影响）');
   }, [say]);
 
   const onClearLastModel = react.useCallback(() => {
@@ -936,6 +969,57 @@ export function CanvasSettingsPage(react: Runtime, props: CanvasSettingsPageProp
       ),
     );
 
+  /**
+   * 连线显示方式（v1.123）：用户 2026-12-07「做一个隐藏曲线链接的设置」→
+   * 「只显示选中的节点相关的连线」。
+   *
+   * 藏的是节点之间那条贝塞尔曲线（vendor 的 `.fisherai-canvas-edge`）：
+   * 分镜项目里一个镜头接三四张锚图，上百条曲线横穿画面，看成品时正好压在图上。
+   * 三档：全部显示（默认）/ 只看选中（选中才过滤，没选中照常全显示）/ 全部隐藏。
+   * 只影响「画不画」，父子关系 / 端口位置 / 切刀几何都还在。
+   */
+  const edgesRow = visible('连线显示', '连线 曲线 链接 隐藏 连接 节点关系 只看选中 清爽') &&
+    h(
+      'div',
+      {
+        className: 'afs-row',
+        key: 'edges',
+        'data-fisherai-settings-edges': edgeVisibilityAttributeValue(edgesModeValue),
+      },
+      h(
+        'div',
+        { className: 'afs-row-main' },
+        h('div', { className: 'afs-row-t' }, '连线显示'),
+        h(
+          'div',
+          { className: 'afs-row-h' },
+          '节点之间的曲线连线：全部显示 / 只看选中（选中节点后只画相关那几条）/ 全部隐藏；连线数据不变，正在拉的那条临时连线照常显示',
+        ),
+      ),
+      h(
+        'div',
+        { className: 'afs-row-ctl' },
+        h(
+          'div',
+          { className: 'afs-opts' },
+          ...EDGE_VISIBILITY_MODES.map((mode) =>
+            h(
+              'button',
+              {
+                key: mode,
+                type: 'button',
+                'data-fisherai-settings-edges-mode': mode,
+                'aria-pressed': edgesModeValue === mode,
+                className: edgesModeValue === mode ? 'afs-opt afg-on' : 'afs-opt',
+                onClick: () => onEdgesMode(mode),
+              },
+              EDGE_VISIBILITY_LABELS[mode],
+            ),
+          ),
+        ),
+      ),
+    );
+
   const backgroundRow = visible('画布背景图', '替换点阵底色 JPG PNG WebP') &&
     h(
       'div',
@@ -996,7 +1080,7 @@ export function CanvasSettingsPage(react: Runtime, props: CanvasSettingsPageProp
       h('h2', {}, '外观与主题'),
       h('span', { className: 'afg-hint' }, '与调色合成器共用一套皮肤'),
     ),
-    h('div', { className: 'afs-rows' }, themeRow, scaleRow, gridRow, bootSplashRow, perfRow, backgroundRow),
+    h('div', { className: 'afs-rows' }, themeRow, scaleRow, gridRow, bootSplashRow, perfRow, edgesRow, backgroundRow),
     themePreview,
   );
 

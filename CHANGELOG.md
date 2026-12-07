@@ -6,6 +6,58 @@
 > 对不上的（v1.70–v1.76 调色面板迭代、v1.82–v1.83 整页扩图）按批次合并并保留日期，
 > 不再写「未发布」这种既不是版本也不是日期的标题。
 
+## v1.123.0 — 2026-12-07
+
+### 新：连线显示方式（全部显示 / 只看选中 / 全部隐藏）
+
+用户原话（2026-12-07）：**「做一个隐藏曲线链接的设置」** → 紧接着 **「只显示选中的节点相关的连线」**。
+
+分镜项目里一个镜头要接三四张锚图（场景 / 角色 / 道具），134 个节点拖出 166 条曲线，
+看成品图时那些线正好压在图上；但全藏掉又看不到「这个镜头靠哪几张锚图」。所以做成三档：
+
+| 模式 | 效果 |
+|---|---|
+| **全部显示**（默认） | 与没做这个功能时一样 |
+| **只看选中** | 画布上有选中节点时，只画**跟选中节点相关**的那几条；没有选中 = 照常全显示 |
+| **全部隐藏** | 一条不画，只剩节点卡片 |
+
+两处入口，读同一个模块级 store（`src/client/canvas/edgeVisibility.ts`，localStorage
+`aifisher.edgesMode`）：
+
+- 画布顶栏「项目归档」右边一枚图标按钮 —— 点开是三档菜单（三个模式开关表达不了，也容易点错）；
+- 设置 → 画布外观 →「连线显示」—— 三档分段按钮，与「性能优化」同一排。
+
+实现是**纯观感、不动数据**：装配层只往 `.af-canvas-mount` 打
+`data-canvas-edges="shown|selected|hidden"`，样式负责藏。父子关系、端口行高、切刀几何都照旧
+（连线仍在文档里，只是不画），所以藏起来照样可以拖端口接新线 —— **正在拉的那条临时连线
+vendor 渲染在这组之外，照常显示**，否则接线会完全没有反馈。
+
+「只看选中」没有引入任何 MutationObserver，全靠上游已有的两样东西：
+
+1. 节点选中态上游本来就写 `data-node-selected="true"`（`canvasNodeFrame.tsx`）；
+2. 连线「是否与选中节点相关」上游其实已经算过：`canvasEdges.tsx` 里
+   `related = selected.has(parentId) || selected.has(childId)`，只用来调透明度，没落成 DOM。
+   本次用**锚点补丁 3.8aa** 把它落成 `data-fisherai-edge-related`（带命中次数断言，
+   上游改写法就 build 报错；不整文件覆盖，免得把后续上游改动挡在外面）。
+
+于是过滤是一条 CSS：
+
+```css
+.af-canvas-mount[data-canvas-edges='selected']:has([data-node-selected='true'])
+  .fisherai-canvas-edge[data-fisherai-edge-related='false'] { display: none !important; }
+```
+
+`:has()` 兜住「没选中 = 不加限制」——否则刚切到「只看选中」而画布上什么都没选中时，
+连线会全部消失，看起来像坏了。「恢复默认」删键回到「全部显示」。
+
+回归：`test-canvas-edges`（30 项：三档落盘 / 旧键 `aifisher.hideEdges` 迁移 /
+坏值按全显示 / 头部菜单三档 / 真点选父节点后 related 翻转且无关那条命中 `:has` 规则 /
+取消选中恢复 / 订阅 / dispose 不残留）；`test-canvas-pages` 新增设置行三档、
+点了落盘 `aifisher.edgesMode=selected`、容器属性与头部菜单跟着变、构建信息 `edges.mode`。
+真机另有一条 `verify-live-edges`（28 项，headless Chrome 对正在跑的 DSH）：
+166 条 → 全部隐藏时 painted=0（连线仍在文档里）→ 只看选中时选中 S009 只剩 3 条相关线
+→ 点空白取消选中回到 108 条（同缩放全显示 114，差的几根是 vendor 视口裁剪）。
+
 ## v1.122.0 — 2026-12-06
 
 ### 新：性能优化收进开关，默认关闭

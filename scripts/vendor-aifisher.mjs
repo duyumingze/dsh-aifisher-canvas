@@ -3956,6 +3956,60 @@ const BRANDING_PATCHES = [
   console.log(`[vendor] 品牌文案（${BRAND_NAME}）：${BRANDING_PATCHES.length} 处`);
 }
 
+// ---------------------------------------------------------------- 3.8aa) 连线「与选中节点相关」标记（v1.123）
+
+/**
+ * 用户 2026-12-07 原话：**「只显示选中的节点相关的连线」**。
+ *
+ * 「只看选中」这条样式规则需要知道**每条连线跟当前选中的节点有没有关系**。
+ * 上游其实已经算过这件事：`canvasEdges.tsx` 里 `related = selected.has(parentId) ||
+ * selected.has(childId)`，只是它只用来调透明度（`style.opacity`），没落成 DOM 能读的东西。
+ * 这里把那一位补成一个属性，样式就能纯 CSS 过滤，不引入 MutationObserver：
+ *
+ *   `.af-canvas-mount[data-canvas-edges='selected']:has([data-node-selected='true'])
+ *      .fisherai-canvas-edge[data-fisherai-edge-related='false'] { display: none }`
+ *
+ * 为什么做成锚点补丁而不是整文件覆盖：只加一个属性，覆盖整份 491 行文件等于把上游后续改动
+ * 全挡在外面。锚点带命中次数断言，上游改了这行写法就 build 报错。
+ *
+ * ⚠️ 落点在 `relevant` 局部变量之后（同一个 map 回调里），所以只能挂在 `<g>` 的那些
+ * `data-fisherai-edge-*` 属性后面 —— 挪位置就命中不到，会立刻报错。
+ */
+const EDGE_SELECTION_PATCHES = [
+  {
+    file: 'src/stable/canvas/canvasEdges.tsx',
+    from: '            data-fisherai-edge-port-index={edge.portIndex}\n',
+    to:
+      '            data-fisherai-edge-port-index={edge.portIndex}\n' +
+      "            data-fisherai-edge-related={related ? 'true' : 'false'}\n",
+    why: '连线要带上「与选中节点是否相关」，样式才做得了「只看选中」过滤',
+  },
+];
+
+{
+  const problems = [];
+  for (const patch of EDGE_SELECTION_PATCHES) {
+    const target = path.join(VENDOR, patch.file);
+    if (!fs.existsSync(target)) {
+      problems.push(`${patch.file}（文件不存在）`);
+      continue;
+    }
+    const original = fs.readFileSync(target, 'utf8');
+    const hits = original.split(patch.from).length - 1;
+    if (hits !== (patch.hits ?? 1)) {
+      problems.push(`${patch.file}: ${patch.why} —— 锚点命中 ${hits} 次（预期 ${patch.hits ?? 1} 次）`);
+      continue;
+    }
+    fs.writeFileSync(target, original.split(patch.from).join(patch.to));
+  }
+  if (problems.length > 0) {
+    throw new Error(
+      `[vendor] 连线「与选中相关」标记补丁没对齐（上游可能改了写法，请核对）：\n  - ${problems.join('\n  - ')}`,
+    );
+  }
+  console.log(`[vendor] 连线相关标记（v1.123）：${EDGE_SELECTION_PATCHES.length} 处`);
+}
+
 // ---------------------------------------------------------------- // ---------------------------------------------------------------- 3.9) 整文件覆盖（scripts/patches/aifisher/**）
 
 /**

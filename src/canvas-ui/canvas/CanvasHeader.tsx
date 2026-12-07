@@ -27,7 +27,17 @@
  */
 import * as ReactTypes from 'react';
 import { createElement } from '@/lib/react';
-import { ArchiveIcon, ArrowLeftIcon, FolderOpenIcon, LogOutIcon, SaveIcon } from 'lucide-react';
+import {
+  ArchiveIcon,
+  ArrowLeftIcon,
+  CheckIcon,
+  EyeIcon,
+  EyeOffIcon,
+  FocusIcon,
+  FolderOpenIcon,
+  LogOutIcon,
+  SaveIcon,
+} from 'lucide-react';
 
 import { Badge } from '@/ui/badge';
 import { Button, buttonVariants } from '@/ui/button';
@@ -45,6 +55,14 @@ import { iconNode } from '@/lib/icon';
 import { cn } from '@/lib/utils';
 import { requestCanvasProjectArchive } from './CanvasProjectArchiveStore';
 import { openCanvasPage } from './CanvasPagesStore';
+import {
+  EDGE_VISIBILITY_LABELS,
+  EDGE_VISIBILITY_MODES,
+  edgeVisibilityAttributeValue,
+  edgesMode,
+  setEdgesMode,
+  subscribeEdges,
+} from '../../client/canvas/edgeVisibility';
 
 /** 注入进来的 React 运行时（vendor 的 bind 会把 React 作为第一个参数传进来）。 */
 type Runtime = Pick<
@@ -120,6 +138,17 @@ export function CanvasHeader(react: Runtime, props: Props, icons: HeaderIcons) {
   const [menuOpen, setMenuOpen] = react.useState(false);
   const [saving, setSaving] = react.useState(false);
   const [error, setError] = react.useState('');
+  /**
+   * 连线显示方式（v1.123）的头部入口。
+   *
+   * 与设置页读同一个模块级 store（client/canvas/edgeVisibility.ts）——
+   * 用户 2026-12-07「做一个隐藏曲线链接的设置」「只显示选中的节点相关的连线」：
+   * 分镜一百多条曲线压在图上时，看画面要么全藏、要么只看选中那一组。
+   * 两处任一点，另一边立刻跟着变（订阅同步）。
+   */
+  const [edgesModeValue, setEdgesModeUi] = react.useState(() => edgesMode());
+  const [edgesMenuOpen, setEdgesMenuOpen] = react.useState(false);
+  react.useEffect(() => subscribeEdges(() => setEdgesModeUi(edgesMode())), []);
   const live = react.useRef(props);
   live.current = props;
   const savingNow = react.useRef(false);
@@ -294,6 +323,71 @@ export function CanvasHeader(react: Runtime, props: Props, icons: HeaderIcons) {
         className: 'size-8 shrink-0 text-muted-foreground hover:text-foreground',
       },
       h(ArchiveIcon, { className: 'size-4' }),
+    ),
+    /**
+     * 「连线显示方式」菜单（v1.123）。
+     *
+     * 用户 2026-12-07 原话：「做一个隐藏曲线链接的设置」→「只显示选中的节点相关的连线」。
+     * 三个模式各有用处（全部显示 / 只看选中 / 全部隐藏），所以是一个**菜单**而不是开关：
+     * 开关表达不了「选中才看得到相关连线」这一档，来回点也容易点错。图标按当前模式翻。
+     */
+    h(
+      DropdownMenu,
+      { key: 'edges-mode', open: edgesMenuOpen, onOpenChange: setEdgesMenuOpen },
+      h(
+        DropdownMenuTrigger,
+        {
+          'aria-label': `连线显示：${EDGE_VISIBILITY_LABELS[edgesModeValue]}`,
+          'aria-pressed': edgesModeValue !== 'all',
+          'data-fisherai-edges-toggle': edgeVisibilityAttributeValue(edgesModeValue),
+          title: `连线显示：${EDGE_VISIBILITY_LABELS[edgesModeValue]}（点开切换）`,
+          className: cn(
+            buttonVariants({
+              variant: edgesModeValue === 'all' ? 'ghost' : 'secondary',
+              size: 'icon-sm',
+            }),
+            'size-8 shrink-0 text-muted-foreground hover:text-foreground',
+          ),
+        },
+        edgesModeValue === 'selected'
+          ? h(FocusIcon, { className: 'size-4' })
+          : edgesModeValue === 'none'
+            ? h(EyeOffIcon, { className: 'size-4' })
+            : h(EyeIcon, { className: 'size-4' }),
+      ),
+      h(
+        DropdownMenuContent,
+        { align: 'start', className: 'w-60' },
+        ...EDGE_VISIBILITY_MODES.map((mode) =>
+          h(
+            DropdownMenuItem,
+            {
+              key: mode,
+              'data-fisherai-edges-mode': mode,
+              'aria-checked': edgesModeValue === mode,
+              onSelect: () => {
+                setEdgesMode(mode);
+                setEdgesMenuOpen(false);
+              },
+            },
+            mode === 'selected'
+              ? h(FocusIcon, { 'data-icon': 'inline-start' })
+              : mode === 'none'
+                ? h(EyeOffIcon, { 'data-icon': 'inline-start' })
+                : h(EyeIcon, { 'data-icon': 'inline-start' }),
+            h('span', { className: 'flex-1' }, EDGE_VISIBILITY_LABELS[mode]),
+            edgesModeValue === mode ? h(CheckIcon, { className: 'size-3.5' }) : null,
+          ),
+        ),
+        h(
+          'div',
+          {
+            className:
+              'border-t border-[var(--af-border)] px-2 py-1.5 text-[11px] leading-relaxed text-muted-foreground',
+          },
+          '只看选中：画布上有选中节点时，只画跟它相关的那几条；没有选中就照常全显示',
+        ),
+      ),
     ),
     h(
       DropdownMenu,

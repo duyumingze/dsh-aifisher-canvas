@@ -488,6 +488,43 @@ const setInputValue = (element, value) => {
   const perfInfo = canvasApp.canvasAppBuildInfo?.()?.perf ?? {};
   check('构建信息 perf.enabled=true', perfInfo.enabled === true, JSON.stringify(perfInfo));
 
+  // 连线显示方式（v1.123，用户 2026-12-07「做一个隐藏曲线链接的设置」
+  // +「只显示选中的节点相关的连线」）：三档分段；默认「全部显示」；
+  // 点了要落盘 aifisher.edgesMode，而且容器属性 / 头部菜单要跟着变 —— 三处读同一个 store。
+  const edgesRow = doc.querySelector('[data-fisherai-settings-edges]');
+  check(
+    '连线显示行在，初始为 shown（全部显示）',
+    edgesRow?.getAttribute('data-fisherai-settings-edges') === 'shown',
+    String(edgesRow?.getAttribute('data-fisherai-settings-edges')),
+  );
+  const modeButtons = ['all', 'selected', 'none'].map((mode) =>
+    doc.querySelector(`[data-fisherai-settings-edges-mode="${mode}"]`),
+  );
+  check(
+    '三档按钮都在（全部显示 / 只看选中 / 全部隐藏）',
+    modeButtons.every(Boolean),
+    modeButtons.map((button) => Boolean(button)).join(','),
+  );
+  click(doc.querySelector('[data-fisherai-settings-edges-mode="selected"]'));
+  await settle(200);
+  check(
+    '点「只看选中」落盘 aifisher.edgesMode=selected',
+    window.localStorage.getItem('aifisher.edgesMode') === 'selected',
+    String(window.localStorage.getItem('aifisher.edgesMode')),
+  );
+  check(
+    '容器属性跟着变 selected（设置页与装配层同一个 store）',
+    container.getAttribute('data-canvas-edges') === 'selected',
+    String(container.getAttribute('data-canvas-edges')),
+  );
+  const edgesInfo = canvasApp.canvasAppBuildInfo?.()?.edges ?? {};
+  check('构建信息 edges.mode=selected', edgesInfo.mode === 'selected', JSON.stringify(edgesInfo));
+  check(
+    '头部连线菜单跟着变 selected（两处入口同步）',
+    doc.querySelector('[data-fisherai-edges-toggle]')?.getAttribute('data-fisherai-edges-toggle') === 'selected',
+    String(doc.querySelector('[data-fisherai-edges-toggle]')?.getAttribute('data-fisherai-edges-toggle')),
+  );
+
   // 旧版设置（v1.85）：入口整块移除，里面还在用的面板改由这一页给宿主
   check('不再有「高级设置 / 打开旧版设置」入口', !doc.querySelector('[data-fisherai-settings-advanced]'));
   check(
@@ -527,6 +564,17 @@ const setInputValue = (element, value) => {
     `${window.localStorage.getItem('aifisher.perf')} / ${doc
       .querySelector('[data-fisherai-settings-perf]')
       ?.getAttribute('data-fisherai-settings-perf')}`,
+  );
+  check(
+    '恢复默认把连线显示删回默认（全部显示）',
+    window.localStorage.getItem('aifisher.edgesMode') === null &&
+      window.localStorage.getItem('aifisher.hideEdges') === null &&
+      doc.querySelector('[data-fisherai-settings-edges]')?.getAttribute('data-fisherai-settings-edges') ===
+        'shown' &&
+      container.getAttribute('data-canvas-edges') === 'shown',
+    `${window.localStorage.getItem('aifisher.edgesMode')} / ${doc
+      .querySelector('[data-fisherai-settings-edges]')
+      ?.getAttribute('data-fisherai-settings-edges')} / ${container.getAttribute('data-canvas-edges')}`,
   );
 
   // 页面里能跳回项目库

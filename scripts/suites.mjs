@@ -55,6 +55,7 @@ export const SUITES = [
   { file: 'scripts/test-canvas-ui-services.mjs' },
   { file: 'scripts/test-canvas-grid.mjs' },
   { file: 'scripts/test-canvas-perf.mjs', note: 'v1.107 手势降载 + 缩略图管线（?w= / POST /media/thumb）' },
+  { file: 'scripts/test-canvas-edges.mjs', note: 'v1.123 连线显隐（默认显示 / 两处入口同一 store / 隐藏时整组不渲染）' },
   { file: 'scripts/test-canvas-node-search.mjs' },
   { file: 'scripts/test-canvas-stack.mjs' },
   { file: 'scripts/test-canvas-video-history.mjs' },

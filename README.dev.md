@@ -85,6 +85,7 @@ vendor/aifisher/            上游源码（构建时由 scripts/vendor-aifisher.
 | 尺寸对话框 nova 版（等比倍数 / 指定宽高 / 快捷倍率，保存仍走同一套落盘） | ➕ 新增（v1.38） | `src/canvas-ui/canvas/CanvasImageResize.tsx` + `stage.tsx` 的 `Resize` 槽位 |
 | **新建节点默认用上一次的模型**（在节点上换过模型、或真发过一次生成，下一个新节点就不必再调下拉；按 图片/视频/音频/文本 分桶，模型已不在目录里就回落目录第一个） | ➕ 新增（v1.40） | `src/canvas-ui/canvas/CanvasLastModel.ts`, `src/client/canvas/bootstrap.ts`（桥）, `scripts/vendor-aifisher.mjs`（3.8q） |
 | 点阵底纹 + 鼠标互动（可在设置里关掉） | ➕ 新增（v1.8；**v1.27 修互动、加开关**；**v1.33 修「网格比节点快」**；**v1.48 Blender 式三层嵌套**） | `src/client/canvas/canvasGrid.ts`, `CanvasEffectsStore/Panel.ts` |
+| **连线显示方式**（全部显示 / 只看选中 / 全部隐藏；顶栏三档菜单 + 设置页分段；`只看选中` 用 vendor 补丁 3.8aa 打的 `data-fisherai-edge-related` + 节点原有 `data-node-selected` 走纯 CSS `:has()`，不引入观察者） | ➕ 新增（v1.123） | `src/client/canvas/edgeVisibility.ts`, `CanvasHeader.tsx`, `CanvasSettingsPage.tsx`, `scripts/vendor-aifisher.mjs`（3.8aa） |
 | 画布 UI shadcn 化（头部/工具条/缩放控件/小地图/搜索/对话框） | ➕ 新增（v1.6 起；**v1.36 修好头部被画布盖住 + 重排顶部**） | `src/canvas-ui/**` |
 | 多选折叠成一叠（叠图） | ➕ 新增（v1.21） | `scripts/vendor-aifisher.mjs`（3.8j） |
 | **叠图「切换」**（不展开也能翻看这一叠里的每一张，`切换 2/3`） | ➕ 新增（v1.37） | `src/canvas-ui/canvas/CanvasStack.ts`, `scripts/vendor-aifisher.mjs`（3.8o） |
