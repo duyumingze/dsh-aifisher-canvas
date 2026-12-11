@@ -6,10 +6,10 @@
 一块专业级 AI 创作无限画布 —— 你说一句话，DSH 原生 Agent 在画布上替你搭好整条流水线；<br>
 而按下「生成」的那一下（费用授权），永远由你自己按。</p>
 
-**Version**: v1.125.0 | **Node**: ≥22.19 | **React**: 19 | **TypeScript**: 5.8 | **License**: AIFISHER Noncommercial
+**Version**: v1.127.0 | **Node**: ≥22.19 | **React**: 19 | **TypeScript**: 5.8 | **License**: AIFISHER Noncommercial
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v1.125.0-5eead4?style=flat-square" alt="version">
+  <img src="https://img.shields.io/badge/version-v1.127.0-5eead4?style=flat-square" alt="version">
   <img src="https://img.shields.io/badge/Node-%E2%89%A522.19-3c873a?style=flat-square" alt="node">
   <img src="https://img.shields.io/badge/React-19-61dafb?style=flat-square" alt="react">
   <img src="https://img.shields.io/badge/TypeScript-5.8-3178c6?style=flat-square" alt="typescript">
@@ -156,7 +156,7 @@
 - **Blender 式切刀**：按住 `Ctrl` + 鼠标右键拖拽，划过的连线当场变红、松手即断开（`Esc` 取消，只断划过的那条）
 - **划选合并 / 转接口**：按住 `Shift` + 鼠标右键拖拽，划过的连线当场变绿；同一个上游分出去的几条线会并成一条主干，并在划过处插入一个 **34×34 的「转接」小圆点**（圆里直接显示上游缩略图；一路进、多路出，只整理走向、不改参考图，下游照旧拿到上游那张图）。不同上游各得一个转接点。`Esc` 取消
 - 多选图片自动折叠成叠图，不展开也能在卡片上翻页查看
-- 两步式智能扩图：整页工作台先按目标比例画出「扩图画面」（原图落位、待补区斜纹标注），再生成你自己的扩图节点，提示词参考图自动填好，生成由你自己触发；**生成档位有护栏（v1.126）**——换模型 / 调档位都不会把出图压到「扩图画面」像素以下（原来换模型会静默掉回 1K，1080 的 16:9 扩成 21:9 时画面中间那块会被压成 720）
+- 两步式智能扩图：整页工作台先按目标比例画出「扩图画面」（原图落位、待补区斜纹标注），再生成你自己的扩图节点，提示词参考图自动填好，生成由你自己触发；**缩放滑块（v1.127）**——原图原地不动、只把画面按 `100/缩放` 长出去（锚点就是上面那格九宫格：居中四周一起长、贴左下就只往右上长），原图永远是原像素、档位跟着画面自动升；**生成档位有护栏（v1.126）**——换模型 / 调档位都不会把出图压到「扩图画面」像素以下（原来换模型会静默掉回 1K，1080 的 16:9 扩成 21:9 时画面中间那块会被压成 720）
 - 内置图片裁剪、宫格切分、标注蒙版、尺寸调整工具，不用跳出去用其他软件
 - **文本节点直接吃 Markdown**：把 `.md` / `.txt` 从系统里拖到画布上，指针处就落一个排好版的文本节点（标题 / 嵌套清单 / 表格 / 代码块 / 加粗），节点里的「导入文本」也按 Markdown 解析；正文给模型读的是**去掉记号的干净纯文本**，屏幕上看到的是排版（见 [docs/markdown-text-nodes.md](docs/markdown-text-nodes.md)）
 - **文本节点全屏预览**：选中文本节点 → 头部「全屏预览」把整篇摊开只读（标题/清单/表格原样），可调字号、复制全文，`Esc` 关闭；一个拖拽手势只落**一个**节点（同一事件重复触发 / 文件重复 / 手势重复三种情况都挡掉）

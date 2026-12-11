@@ -776,6 +776,15 @@ const selectToolbarImageNode = async () => {
     String(panel?.querySelector('[data-fisherai-outpaint-anchor="center"]')?.getAttribute('aria-label')));
   check('扩图面板里有「延展内容」输入框（可空）',
     Boolean(panel?.querySelector('[data-fisherai-outpaint-content]')));
+  // v1.127：缩放滑块（锚点就是上面那格九宫格；100% = 原图像素 1:1）
+  check('扩图面板里有缩放滑块（25–100，锚点跟着「原图位置」那一格）',
+    panel?.querySelector('[data-fisherai-outpaint-zoom]')?.getAttribute('type') === 'range' &&
+      panel?.querySelector('[data-fisherai-outpaint-zoom]')?.getAttribute('min') === '25' &&
+      panel?.querySelector('[data-fisherai-outpaint-zoom]')?.getAttribute('max') === '100' &&
+      panel?.querySelector('[data-fisherai-outpaint-zoom-value]')?.getAttribute(
+        'data-fisherai-outpaint-zoom-value',
+      ) === '100',
+    String(panel?.querySelector('[data-fisherai-outpaint-zoom-value]')?.textContent ?? '(none)'));
   check('扩图面板里有扩图画面预览（预览 + 里面的原图）',
     Boolean(panel?.querySelector('[data-fisherai-outpaint-preview="true"]')) &&
       Boolean(panel?.querySelector('[data-fisherai-outpaint-preview-image="true"]')));

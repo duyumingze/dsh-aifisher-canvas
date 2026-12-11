@@ -466,6 +466,9 @@ export {
   OUTPAINT_ANCHORS,
   OUTPAINT_COMPOSITE_TITLE,
   OUTPAINT_MAX_SIDE,
+  OUTPAINT_ZOOM_DEFAULT,
+  OUTPAINT_ZOOM_MAX,
+  OUTPAINT_ZOOM_MIN,
   outpaintGeometry,
   outpaintModelName,
   outpaintOutputSize,
@@ -478,6 +481,7 @@ export {
   outpaintSourceSize,
   outpaintTierValue,
   outpaintTitle,
+  outpaintZoomValue,
   resolveOutpaintModel,
   supportsImageToImage,
 } from '../../canvas-ui/canvas/CanvasOutpaint';

@@ -209,6 +209,8 @@ const framesByTitle = (title) =>
     OUTPAINT_ANCHORS,
     OUTPAINT_COMPOSITE_TITLE,
     OUTPAINT_MAX_SIDE,
+    OUTPAINT_ZOOM_MAX,
+    OUTPAINT_ZOOM_MIN,
     anchorSpec,
     buildOutpaintPlan,
     outpaintGeometry,
@@ -221,6 +223,7 @@ const framesByTitle = (title) =>
     outpaintSourceSize,
     outpaintTierValue,
     outpaintTitle,
+    outpaintZoomValue,
     resolveOutpaintModel,
     // v1.126：扩图档位护栏（换模型/调档不许把出图压到画面以下）
     guardCanvasPixels,
@@ -303,6 +306,68 @@ const framesByTitle = (title) =>
       huge.imageWidth <= huge.width &&
       huge.imageHeight <= huge.height,
     `${huge.width}x${huge.height} scale=${huge.scale}`);
+
+  // ---- v1.127 缩放滑块 ----------------------------------------------------
+  // 用户原话（2026-12-12）：「在扩图这个界面添加缩放滑块的功能。缩放的锚点就用它上方原图的
+  // 位置来。比如说我要沿着中心点缩放就选中间，选择下边就沿着画面左下方的中心为锚点这样来」。
+  // 口径：zoom = 原图占画面的比例（100 = 1:1）；只放大画面，原图永远按原像素画进去。
+  check('缩放默认 100%（不传 zoom 与传 100 是同一张画面）',
+    wide.zoom === 100 &&
+      JSON.stringify(outpaintGeometry({ width: 320, height: 240, ratio: '16:9', anchor: 'center', zoom: 100 })) ===
+        JSON.stringify(wide),
+    `${wide.zoom} / ${JSON.stringify({ w: wide.width, h: wide.height, iw: wide.imageWidth })}`);
+  check('缩放范围是 25–100（面板滑块用同一组常量）',
+    OUTPAINT_ZOOM_MIN === 25 && OUTPAINT_ZOOM_MAX === 100, `${OUTPAINT_ZOOM_MIN}-${OUTPAINT_ZOOM_MAX}`);
+
+  const zoomed = outpaintGeometry({ width: 320, height: 240, ratio: '16:9', anchor: 'center', zoom: 50 });
+  check('居中缩放 50%：画面 854×480（427×240 的两倍）、原图仍是 320×240（不重采样）',
+    zoomed.width === 854 && zoomed.height === 480 &&
+      zoomed.imageWidth === 320 && zoomed.imageHeight === 240,
+    `${zoomed.width}x${zoomed.height} / ${zoomed.imageWidth}x${zoomed.imageHeight}`);
+  check('居中缩放是「四周一起长」：左 267 / 右 267 / 上 120 / 下 120',
+    zoomed.offsetX === 267 && zoomed.offsetY === 120 &&
+      zoomed.pad.left === 267 && zoomed.pad.right === 267 &&
+      zoomed.pad.top === 120 && zoomed.pad.bottom === 120,
+    JSON.stringify(zoomed.pad));
+  const zoomedBl = outpaintGeometry({ width: 320, height: 240, ratio: '16:9', anchor: 'bottom-left', zoom: 50 });
+  check('锚点就是上面那一格：左下缩放 → 原图贴在左下角不动，空白全在右侧（534）与上方（240）',
+    zoomedBl.offsetX === 0 && zoomedBl.offsetY === 240 &&
+      zoomedBl.pad.left === 0 && zoomedBl.pad.bottom === 0 &&
+      zoomedBl.pad.right === 534 && zoomedBl.pad.top === 240,
+    JSON.stringify({ offsetX: zoomedBl.offsetX, offsetY: zoomedBl.offsetY, pad: zoomedBl.pad }));
+  const zoomedR = outpaintGeometry({ width: 320, height: 240, ratio: '16:9', anchor: 'right', zoom: 50 });
+  check('贴右缩放 → 原图贴右不动、空白全在左边（534）',
+    zoomedR.offsetX === 534 && zoomedR.pad.right === 0 && zoomedR.pad.left === 534,
+    JSON.stringify({ offsetX: zoomedR.offsetX, pad: zoomedR.pad }));
+  check('缩放脏值收敛：空 / 0 / 负数 → 100，<25 → 25，>100 → 100，字符串也认',
+    outpaintZoomValue(undefined) === 100 && outpaintZoomValue('') === 100 &&
+      outpaintZoomValue(0) === 100 && outpaintZoomValue(-5) === 100 &&
+      outpaintZoomValue(5) === 25 && outpaintZoomValue(480) === 100 &&
+      outpaintZoomValue('50') === 50 && outpaintZoomValue(50.4) === 50,
+    `${outpaintZoomValue(undefined)}/${outpaintZoomValue(0)}/${outpaintZoomValue(5)}/${outpaintZoomValue('50')}`);
+  const sdWide = outpaintGeometry({ width: 1920, height: 1080, ratio: '16:9', anchor: 'center', zoom: 100 });
+  const sdZoom = outpaintGeometry({ width: 1920, height: 1080, ratio: '16:9', anchor: 'center', zoom: 50 });
+  const zoomTiers = { '1K': 1572864, '2K': 6291456, '4K': 25165824 };
+  check('画面变大后生成档位跟着升（1920×1080：100% → 2K，50% → 4K；不然原图那块又被压小）',
+    outpaintResolutionFor(sdWide, { resolutions: ['1K', '2K', '4K'], resolutionPixels: zoomTiers }) === '2K' &&
+      outpaintResolutionFor(sdZoom, { resolutions: ['1K', '2K', '4K'], resolutionPixels: zoomTiers }) === '4K',
+    `${outpaintResolutionFor(sdWide, { resolutions: ['1K', '2K', '4K'], resolutionPixels: zoomTiers })} / ` +
+      `${outpaintResolutionFor(sdZoom, { resolutions: ['1K', '2K', '4K'], resolutionPixels: zoomTiers })}`);
+  check('缩放后提示词跟着说「向四周」+ 目标比例（不是旧的那两句）',
+    outpaintPrompt(zoomed, '16:9', '').includes('向四周') &&
+      outpaintPrompt(zoomed, '16:9', '').includes('16:9'),
+    outpaintPrompt(zoomed, '16:9', '').slice(24, 60));
+  check('标题带上缩放百分比（100% 时不写，保持旧标题）',
+    outpaintTitle('16:9') === '扩图 · 16:9' && outpaintTitle('16:9', 50) === '扩图 · 16:9 · 50%',
+    `${outpaintTitle('16:9')} / ${outpaintTitle('16:9', 50)}`);
+
+  const zoomPlan = buildOutpaintPlan(SOURCE_NODE, { anchor: 'center', ratio: '16:9', zoom: 50 });
+  check('计划里带着缩放（geometry.zoom=50、标题写 50%、画面 32×18 = 16×9 的两倍）',
+    zoomPlan.zoom === 50 && zoomPlan.geometry.zoom === 50 &&
+      zoomPlan.draftPatch.title === '扩图 · 16:9 · 50%' &&
+      zoomPlan.geometry.width === 32 && zoomPlan.geometry.height === 18,
+    `${zoomPlan.zoom} / ${String(zoomPlan.draftPatch.title)} / ` +
+      `${zoomPlan.geometry.width}x${zoomPlan.geometry.height}`);
 
   const size = outpaintSourceSize(SOURCE_NODE);
   check('面板读得到原图像素（resultAspectRatio=320/240 → exact）',
@@ -607,6 +672,71 @@ let compositeId = '';
   check('「生成扩图画面」按钮可用',
     Boolean(create) && create.disabled === false && create.getAttribute('aria-label') === '生成扩图画面',
     `disabled=${create?.disabled} label=${create?.getAttribute('aria-label')}`);
+
+  // ---- v1.127 缩放滑块（真拖一次，看预览 / 读数 / 锚点是不是同一套）----
+  {
+    const range = panel?.querySelector('[data-fisherai-outpaint-zoom]');
+    check('参数栏有缩放滑块（range 25–100，默认 100%）',
+      range?.getAttribute('type') === 'range' &&
+        range?.getAttribute('min') === '25' &&
+        range?.getAttribute('max') === '100' &&
+        String(range?.value) === '100',
+      `${range?.getAttribute('type')}/${range?.getAttribute('min')}-${range?.getAttribute('max')}/${range?.value}`);
+    check('缩放读数默认写 100%（data-fisherai-outpaint-zoom-value）',
+      panel?.querySelector('[data-fisherai-outpaint-zoom-value]')?.getAttribute(
+        'data-fisherai-outpaint-zoom-value',
+      ) === '100',
+      String(
+        panel?.querySelector('[data-fisherai-outpaint-zoom-value]')?.getAttribute(
+          'data-fisherai-outpaint-zoom-value',
+        ),
+      ));
+    if (range) {
+      // React 19 的受控 input 只认原型上的 value setter（直接 range.value=… 不会触发 onChange）
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
+      if (setter) setter.call(range, '50');
+      range.dispatchEvent(new window.Event('input', { bubbles: true }));
+      range.dispatchEvent(new window.Event('change', { bubbles: true }));
+    }
+    await settle(200);
+    check('拖到 50% → 预览画面变成 854×480（原图 320×240 的两倍画面，原图不缩）',
+      panel?.querySelector('[data-fisherai-outpaint-preview="true"]')?.getAttribute(
+        'data-fisherai-outpaint-preview-size',
+      ) === '854x480',
+      String(
+        panel?.querySelector('[data-fisherai-outpaint-preview="true"]')?.getAttribute(
+          'data-fisherai-outpaint-preview-size',
+        ),
+      ));
+    check('拖到 50% → 读数跟着写 50%',
+      panel?.querySelector('[data-fisherai-outpaint-zoom-value]')?.getAttribute(
+        'data-fisherai-outpaint-zoom-value',
+      ) === '50',
+      String(
+        panel?.querySelector('[data-fisherai-outpaint-zoom-value]')?.getAttribute(
+          'data-fisherai-outpaint-zoom-value',
+        ),
+      ));
+    {
+      const image = panel?.querySelector('[data-fisherai-outpaint-preview-image="true"]');
+      const widthPercent = Number.parseFloat(String(image?.style.width ?? 'NaN'));
+      check('预览里原图缩到画面的一半宽（≈ 320/854 = 37.5%）',
+        Math.abs(widthPercent - 37.47) < 0.6, `width=${widthPercent}%`);
+    }
+    panel?.querySelector('[data-fisherai-outpaint-zoom-reset]')?.dispatchEvent(
+      new window.MouseEvent('click', { bubbles: true, cancelable: true }),
+    );
+    await settle(200);
+    check('点「1:1」回到 100%（预览回到 427×240）',
+      panel?.querySelector('[data-fisherai-outpaint-preview="true"]')?.getAttribute(
+        'data-fisherai-outpaint-preview-size',
+      ) === '427x240',
+      String(
+        panel?.querySelector('[data-fisherai-outpaint-preview="true"]')?.getAttribute(
+          'data-fisherai-outpaint-preview-size',
+        ),
+      ));
+  }
 
   // 选「贴右 + 16:9」+ 填延展内容，这样断言能证明选择真的落到了画面/节点上
   panel?.querySelector('[data-fisherai-outpaint-anchor="right"]')?.dispatchEvent(

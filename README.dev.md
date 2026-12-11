@@ -81,7 +81,7 @@ vendor/aifisher/            上游源码（构建时由 scripts/vendor-aifisher.
 | 画布右侧 DSH 原生会话栏（聊天框控制画布） | ➕ 新增（v1.9 / v1.14） | `src/host/canvas/{agentChatRouter,canvasChatHub,agentChatStore}.ts`, `src/client/CanvasChatDock.tsx` |
 | 任务队列面板（运行中循环发光 / 取消 / 清空） | ➕ 新增（v1.24） | `CanvasTaskQueue.tsx` + `taskQueueRouter.ts` + `generationJournal.ts` |
 | 图片编辑族（工作台 / 裁剪 / 宫格裁剪 / 标注·蒙版） | ➕ nova 版重做（v1.26；宫格裁剪 v1.46） | `CanvasImageStudio.tsx`, `ImageCropStage.tsx`, `ImageGridCropStage.tsx`, `ImageAnnotationStage.tsx` |
-| **扩图**（工具条点一下 → **先出一张「扩图画面」真图片，再接一个空的图像生成节点**：提示词已填、参考图已连、模型跟你自己的通道；生成由你点） | ➕ 新增（v1.38 起；**v1.39 改成两步两节点**；**替换掉「AI 高清放大 · SeedVR2」**） | `src/canvas-ui/canvas/CanvasOutpaint.ts`, `src/client/canvas/bootstrap.ts`（画像素）, `scripts/patches/aifisher/.../canvasMediaToolbar.tsx`, `scripts/vendor-aifisher.mjs`（3.8p） |
+| **扩图**（工具条点一下 → **先出一张「扩图画面」真图片，再接一个空的图像生成节点**：提示词已填、参考图已连、模型跟你自己的通道；生成由你点） | ➕ 新增（v1.38 起；**v1.39 改成两步两节点**；**v1.127 加缩放滑块**：`zoom` 只乘画布尺寸、原图永远原像素，锚点沿用九宫格那一格；**替换掉「AI 高清放大 · SeedVR2」**） | `src/canvas-ui/canvas/CanvasOutpaint.ts`, `src/client/canvas/bootstrap.ts`（画像素）, `scripts/patches/aifisher/.../canvasMediaToolbar.tsx`, `scripts/vendor-aifisher.mjs`（3.8p） |
 | 尺寸对话框 nova 版（等比倍数 / 指定宽高 / 快捷倍率，保存仍走同一套落盘） | ➕ 新增（v1.38） | `src/canvas-ui/canvas/CanvasImageResize.tsx` + `stage.tsx` 的 `Resize` 槽位 |
 | **新建节点默认用上一次的模型**（在节点上换过模型、或真发过一次生成，下一个新节点就不必再调下拉；按 图片/视频/音频/文本 分桶，模型已不在目录里就回落目录第一个） | ➕ 新增（v1.40） | `src/canvas-ui/canvas/CanvasLastModel.ts`, `src/client/canvas/bootstrap.ts`（桥）, `scripts/vendor-aifisher.mjs`（3.8q） |
 | 点阵底纹 + 鼠标互动（可在设置里关掉） | ➕ 新增（v1.8；**v1.27 修互动、加开关**；**v1.33 修「网格比节点快」**；**v1.48 Blender 式三层嵌套**） | `src/client/canvas/canvasGrid.ts`, `CanvasEffectsStore/Panel.ts` |

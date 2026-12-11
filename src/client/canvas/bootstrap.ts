@@ -594,6 +594,7 @@ async function composeOutpaintImage(
   sourceUrl: unknown,
   ratio: string,
   anchor: string | undefined,
+  zoom: number | string | undefined,
 ): Promise<{ dataUrl: string; geometry: OutpaintGeometry }> {
   const url = typeof sourceUrl === 'string' ? sourceUrl : '';
   if (!url) throw new Error('这张图片还没有结果，先等它生成完成。');
@@ -611,6 +612,7 @@ async function composeOutpaintImage(
     height: naturalHeight,
     ratio,
     anchor,
+    zoom,
   });
   const canvas = document.createElement('canvas');
   canvas.width = geometry.width;
@@ -664,6 +666,7 @@ function installCanvasOutpaintSupport(): { dispose: () => void } {
         height: size.height,
         ratio: resolveOutpaintRatio(options),
         anchor: options?.anchor,
+        zoom: options?.zoom,
       });
       return { ...geometry, exact: size.exact };
     },
@@ -674,7 +677,13 @@ function installCanvasOutpaintSupport(): { dispose: () => void } {
         throw new Error('没有可用的图像模型：请先在「设置 → 闭源服务」里配一条通道并勾选图像模型。');
       }
       const ratio = resolveOutpaintRatio(options);
-      const composed = await composeOutpaintImage(source.resultUrl, ratio, options?.anchor);
+      // v1.127：缩放只放大「画面」，原图仍按原像素画进去（画面变大后档位会自动升）。
+      const composed = await composeOutpaintImage(
+        source.resultUrl,
+        ratio,
+        options?.anchor,
+        options?.zoom,
+      );
       const plan = buildOutpaintPlan(source, { ...(options ?? {}), ratio }, composed.geometry);
       return { dataUrl: composed.dataUrl, geometry: composed.geometry, plan };
     },

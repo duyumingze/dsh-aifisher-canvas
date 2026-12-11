@@ -25,7 +25,9 @@
  *
  * 根 `role="dialog"` + `aria-label="扩图"` + `data-fisherai-outpaint-panel="true"` +
  * `data-fisherai-outpaint-model`；九宫格 `data-fisherai-outpaint-anchor="<value>"`（9 个、
- * 带 aria-pressed / aria-label「原图位置 X」）；比例 `data-fisherai-outpaint-ratio="16:9"`；
+ * 带 aria-pressed / aria-label「原图位置 X」）；缩放滑块 `data-fisherai-outpaint-zoom` +
+ * 读数 `data-fisherai-outpaint-zoom-value`（25–100，锚点就是上面那一格）；比例
+ * `data-fisherai-outpaint-ratio="16:9"`；
  * 提示词 `data-fisherai-outpaint-content`；预览 `data-fisherai-outpaint-preview` +
  * `data-fisherai-outpaint-preview-size` + 里面的 `data-fisherai-outpaint-preview-image`；
  * 主按钮 `data-fisherai-outpaint-create` + aria-label「生成扩图画面」；关闭「关闭扩图」；
@@ -52,10 +54,14 @@ import {
   anchorSpec,
   OUTPAINT_ANCHORS,
   OUTPAINT_MAX_SIDE,
+  OUTPAINT_ZOOM_DEFAULT,
+  OUTPAINT_ZOOM_MAX,
+  OUTPAINT_ZOOM_MIN,
   outpaintGeometry,
   outpaintOutputSize,
   outpaintResolutionFor,
   outpaintSourceSize,
+  outpaintZoomValue,
   type OutpaintGeometry,
   type OutpaintSource,
 } from './CanvasOutpaint';
@@ -89,7 +95,7 @@ interface OutpaintBridge {
   } | null;
   preview?(
     source: OutpaintSource,
-    options?: { ratio?: string; anchor?: string },
+    options?: { ratio?: string; anchor?: string; zoom?: number },
   ): (OutpaintGeometry & { exact: boolean }) | null;
 }
 
@@ -97,7 +103,7 @@ interface OutpaintBridge {
 interface OutpaintCreateBridge {
   create(
     sourceId: string,
-    options?: { ratio?: string; anchor?: string; content?: string },
+    options?: { ratio?: string; anchor?: string; zoom?: number; content?: string },
   ): Promise<{
     ok: boolean;
     id?: string;
@@ -154,6 +160,8 @@ export function CanvasOutpaintStudio(react: Runtime, props: CanvasOutpaintStudio
 
   const [ratio, setRatio] = react.useState('');
   const [anchor, setAnchor] = react.useState('center');
+  /** v1.127 缩放：100 = 原图像素 1:1；越小画面越大、原图占比越小（锚点 = 上面那一格）。 */
+  const [zoom, setZoom] = react.useState(OUTPAINT_ZOOM_DEFAULT);
   const [content, setContent] = react.useState('');
   const [busy, setBusy] = react.useState(false);
   const [error, setError] = react.useState('');
@@ -173,6 +181,7 @@ export function CanvasOutpaintStudio(react: Runtime, props: CanvasOutpaintStudio
     const info = outpaintWindow().__FISHERAI_OUTPAINT__?.model?.() ?? null;
     setRatio(info?.defaultRatio ?? info?.ratios?.[0] ?? '');
     setAnchor('center');
+    setZoom(OUTPAINT_ZOOM_DEFAULT);
     setContent('');
     setError('');
     setBusy(false);
@@ -221,13 +230,14 @@ export function CanvasOutpaintStudio(react: Runtime, props: CanvasOutpaintStudio
           height: sourceSize.height,
           ratio: activeRatio,
           anchor,
+          zoom,
         }),
         exact: true,
       };
     }
     const preview = outpaintWindow().__FISHERAI_OUTPAINT__?.preview;
     if (typeof preview === 'function') {
-      const value = preview(node as OutpaintSource, { ratio: activeRatio, anchor });
+      const value = preview(node as OutpaintSource, { ratio: activeRatio, anchor, zoom });
       if (value) return value;
     }
     const meta = outpaintSourceSize(node as OutpaintSource);
@@ -237,10 +247,11 @@ export function CanvasOutpaintStudio(react: Runtime, props: CanvasOutpaintStudio
         height: meta.height,
         ratio: activeRatio,
         anchor,
+        zoom,
       }),
       exact: meta.exact,
     };
-  }, [node, sourceSize, activeRatio, anchor]);
+  }, [node, sourceSize, activeRatio, anchor, zoom]);
 
   /**
    * 生成节点会用的像素档位：与 `buildOutpaintPlan` 同一份口径（`outpaintResolutionFor`），
@@ -291,7 +302,7 @@ export function CanvasOutpaintStudio(react: Runtime, props: CanvasOutpaintStudio
     setBusy(true);
     setError('');
     try {
-      const result = await bridge.create(node.id, { anchor, ratio: activeRatio, content });
+      const result = await bridge.create(node.id, { anchor, ratio: activeRatio, zoom, content });
       if (!result || !result.ok) {
         setError((result && result.error) || '生成扩图画面失败。');
         return;
@@ -303,7 +314,7 @@ export function CanvasOutpaintStudio(react: Runtime, props: CanvasOutpaintStudio
     } finally {
       setBusy(false);
     }
-  }, [node?.id, busy, anchor, activeRatio, content]);
+  }, [node?.id, busy, anchor, activeRatio, zoom, content]);
   createRef.current = () => {
     void create();
   };
@@ -343,6 +354,9 @@ export function CanvasOutpaintStudio(react: Runtime, props: CanvasOutpaintStudio
       ] as Array<[string, number]>).filter(([, value]) => value > 0)
     : [];
   const sidesText = pads.length ? pads.map(([side, value]) => `${side} ${value} px`).join('、') : '';
+  /** 缩放的「画面放大了几倍」（100% = 1×）。 */
+  const zoomGrow = Math.round((OUTPAINT_ZOOM_MAX / Math.max(1, zoom)) * 10) / 10;
+  const zoomed = zoom < OUTPAINT_ZOOM_MAX;
 
   const fieldsetTitle = (title: string, right?: string) =>
     h(
@@ -379,7 +393,7 @@ export function CanvasOutpaintStudio(react: Runtime, props: CanvasOutpaintStudio
   );
 
   const stageHint = geometry
-    ? `原图${spec.label} · ${geometry.exact && sidesText ? `${sidesText} · ` : ''}目标 ${activeRatio || '—'}`
+    ? `原图${spec.label}${zoomed ? ` · 缩放 ${zoom}%` : ''} · ${geometry.exact && sidesText ? `${sidesText} · ` : ''}目标 ${activeRatio || '—'}`
     : '正在读取原图尺寸…';
 
   const frame = geometry
@@ -473,7 +487,7 @@ export function CanvasOutpaintStudio(react: Runtime, props: CanvasOutpaintStudio
           h('span', { className: 'afo-corner afo-corner-tr' }),
           h('span', { className: 'afo-corner afo-corner-bl' }),
           h('span', { className: 'afo-corner afo-corner-br' }),
-          h('span', { className: 'afo-src-chip' }, `原图 ${sourceLabel} · 不动`),
+          h('span', { className: 'afo-src-chip' }, `原图 ${sourceLabel} · ${zoomed ? `占画面 ${zoom}%` : '不动'}`),
         ),
       )
     : null;
@@ -586,6 +600,69 @@ export function CanvasOutpaintStudio(react: Runtime, props: CanvasOutpaintStudio
                 ? `目标画面 ${geometry.width} × ${geometry.height}，原图不变、其余区域待补。`
                 : '贴边放置时只朝对面延展；居中则四周一起扩。',
             ),
+          ),
+        ),
+      ),
+      h(
+        'div',
+        { className: 'afw-sect', 'data-fisherai-outpaint-zoom-sect': 'true' },
+        fieldsetTitle('缩放', `锚点 · ${spec.label}`),
+        h(
+          'div',
+          { className: 'afo-zoom' },
+          h(
+            'div',
+            { className: 'afo-zoom-head' },
+            h(
+              'span',
+              { className: 'afo-zoom-val', 'data-fisherai-outpaint-zoom-value': String(zoom) },
+              `${zoom}%`,
+            ),
+            h(
+              'span',
+              { className: 'afo-zoom-grow' },
+              zoomed ? `画面 ${zoomGrow}× · 原图占 ${zoom}%` : '原图像素 1:1',
+            ),
+            h(
+              'button',
+              {
+                type: 'button',
+                className: 'afo-zoom-reset',
+                'data-fisherai-outpaint-zoom-reset': 'true',
+                disabled: !zoomed,
+                title: '回到原图像素 1:1',
+                onClick: () => setZoom(OUTPAINT_ZOOM_DEFAULT),
+              },
+              '1:1',
+            ),
+          ),
+          h('input', {
+            type: 'range',
+            min: OUTPAINT_ZOOM_MIN,
+            max: OUTPAINT_ZOOM_MAX,
+            step: 1,
+            value: zoom,
+            className: 'afo-zoom-range',
+            'data-fisherai-outpaint-zoom': 'true',
+            'aria-label': '缩放',
+            'aria-valuetext': `${zoom}%`,
+            onChange: (event: ReactTypes.ChangeEvent<HTMLInputElement>) =>
+              setZoom(outpaintZoomValue(event.target.value)),
+          }),
+          h(
+            'div',
+            { className: 'afo-zoom-scale' },
+            h('span', {}, `${OUTPAINT_ZOOM_MIN}%`),
+            h('span', {}, '100%'),
+          ),
+          h(
+            'div',
+            { className: 'afw-note' },
+            geometry && geometry.scale < 1 && zoomed
+              ? `画面已顶到 ${OUTPAINT_MAX_SIDE}px 上限，原图会被等比缩到 ${geometry.imageWidth} × ${geometry.imageHeight}；再往左拖只会更小。`
+              : zoomed
+                ? '往左拖 = 画面放大、四周留出更多可延展区域；原图仍是原像素，锚点跟随上面那一格（贴哪一侧就只朝对面长）。'
+                : '原图像素 1:1；往左拖动滑块把画面放大，四周留出更多可延展区域。',
           ),
         ),
       ),

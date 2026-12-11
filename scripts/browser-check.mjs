@@ -5005,6 +5005,19 @@ const HOST_PAGE = `<!doctype html>
         previewSize: preview ? preview.getAttribute('data-fisherai-outpaint-preview-size') : null,
         previewLeft: previewImage ? previewImage.style.left : null,
         previewWidth: previewImage ? previewImage.style.width : null,
+        // v1.127：缩放滑块（面板只取证那场要看它停在 50%）
+        zoom: (() => {
+          const range = panel.querySelector('[data-fisherai-outpaint-zoom]');
+          const readout = panel.querySelector('[data-fisherai-outpaint-zoom-value]');
+          if (!range) return null;
+          return {
+            type: range.getAttribute('type'),
+            min: range.getAttribute('min'),
+            max: range.getAttribute('max'),
+            value: String(range.value),
+            readout: readout ? readout.getAttribute('data-fisherai-outpaint-zoom-value') : null,
+          };
+        })(),
         createDisabled: create ? !!create.disabled : null,
         createLabel: create ? create.getAttribute('aria-label') || '' : '',
         status: status ? String(status.textContent || '') : '',
@@ -5057,9 +5070,33 @@ const HOST_PAGE = `<!doctype html>
         trigger.click();
         await until(() => document.querySelector('[data-fisherai-outpaint-panel="true"]'), 8000);
         await wait(350);
+        /**
+         * 面板开场有 160ms 的 scale(1.012 → 1) 动画（.afo-root / afo-page-in）。
+         * getBoundingClientRect 会把动画中的 transform 算进去 —— 量早了就是「左边 -3px、宽 +6px」，
+         * 看上去像面板越出画布，其实是动画最后一帧。这里先等动画收尾再量。
+         */
+        await (async () => {
+          const element = document.querySelector('[data-fisherai-outpaint-panel="true"]');
+          if (!element || typeof element.getAnimations !== 'function') return;
+          const running = element.getAnimations();
+          if (!running.length) return;
+          await Promise.race([
+            Promise.all(running.map((animation) => animation.finished.catch(() => {}))),
+            new Promise((resolve) => setTimeout(resolve, 600)),
+          ]);
+        })();
         outpaintSteps.panel = readOutpaintPanel();
+        /**
+         * v1.127 缩放滑块（用户 2026-12-12：「在扩图这个界面添加缩放滑块的功能。缩放的锚点就用它
+         * 上方原图的位置来」）：?xoutpaint=zoom 这一场在面板上把滑块拖到 50%，量「预览画面真的
+         * 变成两倍、原图仍是原像素」，再照常创建 —— 落盘 PNG 也该是 854×480、四周透明。
+         */
+        const zoomMode = outpaintMode === 'zoom' || outpaintMode === 'zoom-panel';
         // 选「贴右 + 16:9」、填一句延展内容：这样能证明三样选择都落到了画面/节点上。
-        const anchor = document.querySelector('[data-fisherai-outpaint-anchor="right"]');
+        // （缩放那场保持「居中」，这样四条边都有留白，透明区一眼量得出来。）
+        const anchor = document.querySelector(
+          '[data-fisherai-outpaint-anchor="' + (zoomMode ? 'center' : 'right') + '"]',
+        );
         if (anchor) anchor.click();
         const ratio = document.querySelector('[data-fisherai-outpaint-ratio="16:9"]');
         if (ratio) ratio.click();
@@ -5074,6 +5111,39 @@ const HOST_PAGE = `<!doctype html>
           content.dispatchEvent(new Event('change', { bubbles: true }));
         }
         await wait(250);
+        if (zoomMode) {
+          const range = document.querySelector('[data-fisherai-outpaint-zoom]');
+          if (range) {
+            const setter = Object.getOwnPropertyDescriptor(
+              HTMLInputElement.prototype,
+              'value',
+            )?.set;
+            if (setter) setter.call(range, '50');
+            range.dispatchEvent(new Event('input', { bubbles: true }));
+            range.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+          await wait(350);
+          const preview = document.querySelector('[data-fisherai-outpaint-preview="true"]');
+          const previewImage = document.querySelector('[data-fisherai-outpaint-preview-image="true"]');
+          const readout = document.querySelector('[data-fisherai-outpaint-zoom-value]');
+          outpaintSteps.zoom = {
+            min: range ? range.getAttribute('min') : null,
+            max: range ? range.getAttribute('max') : null,
+            type: range ? range.getAttribute('type') : null,
+            value: range ? String(range.value) : null,
+            readout: readout ? readout.getAttribute('data-fisherai-outpaint-zoom-value') : null,
+            previewSize: preview ? preview.getAttribute('data-fisherai-outpaint-preview-size') : null,
+            previewLeft: previewImage ? previewImage.style.left : null,
+            previewWidth: previewImage ? previewImage.style.width : null,
+            resetDisabled: (() => {
+              const reset = document.querySelector('[data-fisherai-outpaint-zoom-reset]');
+              return reset ? !!reset.disabled : null;
+            })(),
+            text: String(
+              document.querySelector('[data-fisherai-outpaint-zoom-sect]')?.textContent || '',
+            ).replace(/\\s+/g, ' ').slice(0, 160),
+          };
+        }
         outpaintSteps.active = {
           anchor: document
             .querySelector('[data-fisherai-outpaint-anchor="right"]')
@@ -5090,7 +5160,7 @@ const HOST_PAGE = `<!doctype html>
             : null,
         };
         // ?xoutpaint=panel 只取证面板本身（不创建节点，截图停在面板上）
-        if (outpaintMode === 'panel') {
+        if (outpaintMode === 'panel' || outpaintMode === 'zoom-panel') {
           await wait(900);
           outpaintSteps.reopening = readOutpaintPanel();
           outpaintSteps.done = true;
@@ -5098,12 +5168,19 @@ const HOST_PAGE = `<!doctype html>
         }
         const before = document.querySelectorAll('[data-node-id]').length;
         outpaintSteps.before = before;
+        // 同一项目里可能已经跑过别的扩图场景：只认「这一次新落下的」那张，别量到上一场的旧节点。
+        const beforeIds = new Set(
+          [...document.querySelectorAll('[data-node-id]')].map((node) =>
+            node.getAttribute('data-node-id'),
+          ),
+        );
         const create = document.querySelector('[data-fisherai-outpaint-create="true"]');
         if (create) create.click();
         // 等**两张**节点都落下：①扩图画面（它是真图片，等它解码出 naturalWidth）②生成节点
         const compositeImage = await until(() => {
           const frames = [...document.querySelectorAll('[data-node-id]')];
           for (const node of frames) {
+            if (beforeIds.has(node.getAttribute('data-node-id'))) continue;
             const title = String(node.querySelector('[data-af-node-title]')?.textContent || '');
             if (!title.startsWith('扩图画面')) continue;
             const image = node.querySelector('[data-fisherai-image-preview] img');
@@ -5114,12 +5191,20 @@ const HOST_PAGE = `<!doctype html>
         await wait(700);
         const frames = [...document.querySelectorAll('[data-node-id]')];
         const compositeFrame =
-          frames.find((node) =>
-            String(node.querySelector('[data-af-node-title]')?.textContent || '').startsWith('扩图画面'),
+          frames.find(
+            (node) =>
+              !beforeIds.has(node.getAttribute('data-node-id')) &&
+              String(node.querySelector('[data-af-node-title]')?.textContent || '').startsWith(
+                '扩图画面',
+              ),
           ) ?? null;
         const generationFrame =
-          frames.find((node) =>
-            String(node.querySelector('[data-af-node-title]')?.textContent || '').startsWith('扩图 · '),
+          frames.find(
+            (node) =>
+              !beforeIds.has(node.getAttribute('data-node-id')) &&
+              String(node.querySelector('[data-af-node-title]')?.textContent || '').startsWith(
+                '扩图 · ',
+              ),
           ) ?? null;
         const composer = generationFrame
           ? generationFrame.querySelector('[data-fisherai-generation-composer="image"]')
@@ -8127,6 +8212,16 @@ const SCENES = [
   // 扩图面板（v1.38）：只开面板不创建 —— 交付图「入口长什么样」
   ['outpaint-panel', `${ORIGIN}/?resume=${outpaintProjectId}&xoutpaint=panel`, `?resume=${outpaintProjectId}&xoutpaint=panel`,
     (probe) => probe.outpaint?.done === true, 24000],
+  /**
+   * 扩图缩放（v1.127）：用户「在扩图这个界面添加缩放滑块的功能。缩放的锚点就用它上方原图的位置来」。
+   * 场景 = 面板里把滑块拖到 50%（居中）→ 预览画面 854×480、原图仍是 320×240 → 创建 →
+   * 落盘 PNG 也是 854×480，四周是真的透明（不是灰块）。
+   */
+  ['outpaint-zoom', `${ORIGIN}/?resume=${outpaintProjectId}&xoutpaint=zoom`, `?resume=${outpaintProjectId}&xoutpaint=zoom`,
+    (probe) => probe.outpaint?.done === true, 28000],
+  // 扩图缩放的交付图（v1.127）：只开面板、把滑块停在 50%，截图就是「缩放长什么样」
+  ['outpaint-zoom-panel', `${ORIGIN}/?resume=${outpaintProjectId}&xoutpaint=zoom-panel`, `?resume=${outpaintProjectId}&xoutpaint=zoom-panel`,
+    (probe) => probe.outpaint?.done === true, 26000],
   // 尺寸（v1.38）：nova 版对话框真开、2x → 640×480、保存后画布上那张新图真是 640×480
   ['resize', `${ORIGIN}/?resume=${resizeProjectId}&xresize=1`, `?resume=${resizeProjectId}&xresize=1`,
     (probe) => probe.resize?.done === true, 26000],
@@ -9140,7 +9235,109 @@ for (const [label, url, probeKey, probeReady, budgetMs, scale] of onlyScenes.len
   }
 
   /**
-   * 尺寸对话框（?xresize=1，v1.38）。用户原话「尺寸节点的ui还没有更新」。
+   * 扩图缩放（?xoutpaint=zoom，v1.127）。
+   *
+   * 用户原话（2026-12-12）：「在扩图这个界面添加缩放滑块的功能。缩放的锚点就用它上方原图的
+   * 位置来。比如说我要沿着中心点缩放就选中间，选择下边就沿着画面左下方的中心为锚点这样来」。
+   *
+   * 真机上要量的是 jsdom 量不出来的那几件事：
+   *   ① 滑块真的在面板上、范围 25–100、默认 100；
+   *   ② 拖到 50% 后**预览画面**真的变成 854×480（427×240 的两倍），原图那块还是 320×240；
+   *   ③ 创建出来的「扩图画面」落盘 PNG 也是 854×480，四周那圈留白是**透明**的
+   *      （透明 = 还没画的内容；灰块会被端点当成天空）。
+   */
+  if (label === 'outpaint-zoom') {
+    const steps = probe.outpaint ?? {};
+    const report = (name, good, extra = '') => {
+      if (!good) browserFailures += 1;
+      console.log(`[browser] ${good ? 'PASS' : 'FAIL'}  ${label}: ${name}${extra ? `  [${extra}]` : ''}`);
+    };
+    const zoom = steps.zoom ?? {};
+    const after = steps.after ?? {};
+    report('缩放场景走完整条链路（开面板 → 拖到 50% → 创建两张节点）',
+      steps.done === true && !steps.error, JSON.stringify(steps).slice(0, 240));
+    report('面板上有缩放滑块（range 25–100，拖到 50）',
+      zoom.type === 'range' && zoom.min === '25' && zoom.max === '100' &&
+        String(zoom.value) === '50' && String(zoom.readout) === '50',
+      `${zoom.type}/${zoom.min}-${zoom.max} value=${zoom.value} readout=${zoom.readout}`);
+    report('拖到 50% → 预览画面真的变成 854×480（原图仍是 320×240、不被重采样）',
+      zoom.previewSize === '854x480',
+      `${zoom.previewSize} left=${zoom.previewLeft} width=${zoom.previewWidth}`);
+    report('预览里原图缩到画面的一半宽（≈ 37.5%）且居中（left ≈ 31.3%）',
+      Math.abs(Number.parseFloat(String(zoom.previewWidth ?? '')) - 37.47) < 0.6 &&
+        Math.abs(Number.parseFloat(String(zoom.previewLeft ?? '')) - 31.26) < 0.6,
+      `left=${zoom.previewLeft} width=${zoom.previewWidth}`);
+    report('缩放那一栏写清了「画面 2× · 原图占 50%」',
+      String(zoom.text || '').includes('画面 2×') && String(zoom.text || '').includes('原图占 50%'),
+      String(zoom.text || '').slice(0, 80));
+    report('「1:1」复位按钮可用（缩小后才不是禁用的）', zoom.resetDisabled === false,
+      String(zoom.resetDisabled));
+    report('创建后「扩图画面」的自然尺寸 = 854×480（描边之外那圈留白真的画进画布了）',
+      after.compositeNatural?.width === 854 && after.compositeNatural?.height === 480,
+      JSON.stringify(after.compositeNatural ?? null));
+    report('生成节点标题带缩放（扩图 · 16:9 · 50%）',
+      String(after.generationTitle || '').startsWith('扩图 · 16:9 · 50%'), String(after.generationTitle));
+
+    let shot = null;
+    try {
+      // 用「这次新建的那张扩图画面」的 URL 反查文件 —— 同一项目里前面几场也落过 annotation-*.png，
+      // 按目录顺序取最后一个会取到上一场 427×240 那张。
+      const fileName = String(after.compositeImageSrc || '')
+        .split('/')
+        .pop()
+        .split('?')[0];
+      const mediaDir = join(fakeHome, 'storages', 'dsh-aifisher-canvas', 'media', outpaintProjectId, 'images');
+      if (fileName) shot = decodePngRgb(join(mediaDir, fileName));
+      else {
+        const files = readdirSync(mediaDir).filter((name) => /^annotation-.*\.png$/i.test(name));
+        if (files.length >= 1) shot = decodePngRgb(join(mediaDir, files[files.length - 1]));
+      }
+    } catch (error) {
+      shot = null;
+    }
+    report('扩图画面真的落成了文件（annotation-*.png）', Boolean(shot), '');
+    if (shot) {
+      report('落盘 PNG 尺寸 = 854×480（缩放后的画面，不是旧的 427×240）',
+        shot.width === 854 && shot.height === 480, `${shot.width}x${shot.height}`);
+      const topBand = rgbStats(shot, { left: 300, top: 6, width: 240, height: 60 });
+      const leftBand = rgbStats(shot, { left: 6, top: 200, width: 120, height: 80 });
+      const center = rgbStats(shot, { left: 340, top: 180, width: 180, height: 120 });
+      report('上方留白是透明的（RGB 全 0，不是灰块）',
+        topBand.mean[0] + topBand.mean[1] + topBand.mean[2] === 0, JSON.stringify(topBand.mean));
+      report('左侧留白是透明的（RGB 全 0）',
+        leftBand.mean[0] + leftBand.mean[1] + leftBand.mean[2] === 0, JSON.stringify(leftBand.mean));
+      report('原图内容画在正中间（有色彩，不是一张空画布）',
+        center.mean[0] + center.mean[1] + center.mean[2] > 30, JSON.stringify(center.mean));
+    }
+  }
+
+  /**
+   * 扩图缩放的交付图（?xoutpaint=zoom-panel，v1.127）：只开面板、滑块停在 50%。
+   */
+  if (label === 'outpaint-zoom-panel') {
+    const steps = probe.outpaint ?? {};
+    const report = (name, good, extra = '') => {
+      if (!good) browserFailures += 1;
+      console.log(`[browser] ${good ? 'PASS' : 'FAIL'}  ${label}: ${name}${extra ? `  [${extra}]` : ''}`);
+    };
+    const panel = steps.reopening ?? {};
+    report('缩放交付图场景跑完了（只开面板、没有创建节点）',
+      steps.done === true && !steps.error && steps.after === null,
+      JSON.stringify(steps).slice(0, 200));
+    report('面板上缩放滑块停在 50%（25–100，读数一致）',
+      panel.zoom?.type === 'range' && panel.zoom?.min === '25' &&
+        panel.zoom?.max === '100' && panel.zoom?.value === '50' &&
+        panel.zoom?.readout === '50',
+      JSON.stringify(panel.zoom ?? null));
+    report('预览已按 50% 铺好（854×480，原图 320×240 居中）',
+      panel.previewSize === '854x480', String(panel.previewSize));
+    report('整页工作台铺满画布（交付图取证）',
+      panel.fillsMount === true,
+      `panel=${JSON.stringify(panel.rect)} mount=${JSON.stringify(panel.mount)}`);
+  }
+
+  /**
+   * 尺寸对话框（?xresize=1，v1.38）。用户原话「尺寸节点的 ui 还没有更新」。
    *
    * 三件事必须真：新的紧凑对话框铺在画布里不越界；2x 换算对（320×240 → 640×480）；
    * 保存出来的那张图**真的是** 640×480（像素语义没被换壳改坏）。

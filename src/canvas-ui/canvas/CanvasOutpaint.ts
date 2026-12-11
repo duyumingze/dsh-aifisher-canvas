@@ -98,8 +98,36 @@ export function anchorSpec(value: unknown): OutpaintAnchorSpec {
 export interface OutpaintOptions {
   ratio?: string;
   anchor?: OutpaintAnchor | string;
+  /** 缩放（`100` = 原图像素 1:1；越小画面越大、原图占比越小），见 `outpaintZoomValue`。 */
+  zoom?: number | string;
   /** 用户手写的「延展内容」（可空）：原样拼进提示词，不发请求、不改算法。 */
   content?: string;
+}
+
+/**
+ * 缩放的范围与默认值（用户 2026-12-12 原话：「在扩图这个界面添加缩放滑块的功能。
+ * 缩放的锚点就用它上方原图的位置来。比如说我要沿着中心点缩放就选中间，选择下边就沿着
+ * 画面左下方的中心为锚点这样来」）。
+ *
+ * 语义：`zoom` = **原图在扩图画面里占的比例**。
+ *   - `100` = 原图像素 1:1（＝旧行为：画面只按目标比例朝对面长）；
+ *   - `50` = 画面按 2 倍长出去、原图缩到画面的 50%，四周留出更多可延展区域。
+ * 贴哪一侧由**同一个九宫格**决定（锚点 = 缩放的不动点），不新增第二套位置概念。
+ *
+ * 为什么是「画面变大」而不是「画面不动、原图缩小」：扩图画面是生成节点的参考图，
+ * 原图那块一旦被重采样缩小，端点回来就会是那张糊图（v1.115/v1.126 用户报的「压缩」）。
+ * 所以这里只放大画布、原图仍是原像素；画面变大后 `outpaintResolutionFor` 会自动升档。
+ */
+export const OUTPAINT_ZOOM_MIN = 25;
+export const OUTPAINT_ZOOM_MAX = 100;
+export const OUTPAINT_ZOOM_DEFAULT = 100;
+
+/** 把面板/桥传进来的缩放收敛到 25–100（空 / 脏 / ≤0 退回 100；超界的夹到边界）。 */
+export function outpaintZoomValue(value: unknown): number {
+  if (value === null || value === undefined || value === '') return OUTPAINT_ZOOM_DEFAULT;
+  const number = Math.round(Number(value));
+  if (!Number.isFinite(number) || number <= 0) return OUTPAINT_ZOOM_DEFAULT;
+  return Math.min(OUTPAINT_ZOOM_MAX, Math.max(OUTPAINT_ZOOM_MIN, number));
 }
 
 /** 一张图最多扩到多大（再大就先整体缩，避免画布/上传被撑爆）。 */
@@ -327,14 +355,19 @@ export interface OutpaintGeometry {
   ratio: string;
   /** 原图被缩小的倍数（≤1，1 = 原像素）。 */
   scale: number;
+  /** 这次的缩放（100 = 原图像素 1:1；越小画面越大、原图占的比例越小）。 */
+  zoom: number;
 }
 
 /**
  * 算出「扩图画面」的画布尺寸与原图落点。
  *
- * 只朝一个方向长：目标比例比原图宽 → 高度不变、把宽度补到 `原高 × 比例`；
+ * 先只朝一个方向长：目标比例比原图宽 → 高度不变、把宽度补到 `原高 × 比例`；
  * 反之宽度不变、把高度补到 `原宽 ÷ 比例`。这样**原图一个像素都不用重采样放大**，
  * 也永远不会出现「为了凑比例先把原图裁掉一块」——用户要的是延展、不是重构图。
+ *
+ * 再按 `zoom`（默认 100 = 不动）把**整张画面**等比放大 `100 / zoom` 倍：原图仍是原像素、
+ * 只是占画面的比例变小，九宫格那一格就是缩放的不动点（贴左就向右长、居中就四周一起长）。
  * 超过 OUTPAINT_MAX_SIDE 才整体等比缩小（缩的是画布，不是裁原图）。
  */
 export function outpaintGeometry(input: {
@@ -342,16 +375,24 @@ export function outpaintGeometry(input: {
   height: number;
   ratio?: string;
   anchor?: string;
+  zoom?: number | string;
 }): OutpaintGeometry {
   const sourceWidth = Math.max(1, Math.round(finite(input.width, 1)));
   const sourceHeight = Math.max(1, Math.round(finite(input.height, 1)));
   const aspect = sourceWidth / sourceHeight;
   const target = outpaintRatioValue(input.ratio) || aspect;
   const spec = anchorSpec(input.anchor);
+  const zoom = outpaintZoomValue(input.zoom);
   let width = sourceWidth;
   let height = sourceHeight;
   if (target > aspect + 1e-6) width = Math.round(sourceHeight * target);
   else if (target < aspect - 1e-6) height = Math.round(sourceWidth / target);
+  // v1.127 缩放：画面按 100/zoom 等比长出去（原图仍原像素；九宫格那一格是不动点）。
+  if (zoom < OUTPAINT_ZOOM_MAX) {
+    const grow = OUTPAINT_ZOOM_MAX / zoom;
+    width = Math.max(sourceWidth, Math.round(width * grow));
+    height = Math.max(sourceHeight, Math.round(height * grow));
+  }
   let scale = 1;
   const longest = Math.max(width, height);
   if (longest > OUTPAINT_MAX_SIDE) {
@@ -384,6 +425,7 @@ export function outpaintGeometry(input: {
     },
     ratio: String(input.ratio ?? ''),
     scale,
+    zoom,
   };
 }
 
@@ -453,9 +495,11 @@ export function outpaintPrompt(geometry: OutpaintGeometry, ratio: string, conten
     .join('\n');
 }
 
-/** 生成节点标题（卡上一眼能认出这是哪一版扩图）。 */
-export function outpaintTitle(ratio: string): string {
-  return `扩图 · ${String(ratio || '').trim()}`;
+/** 生成节点标题（卡上一眼能认出这是哪一版扩图；缩放过就把百分比写上去）。 */
+export function outpaintTitle(ratio: string, zoom: unknown = OUTPAINT_ZOOM_DEFAULT): string {
+  const base = `扩图 · ${String(ratio || '').trim()}`;
+  const value = outpaintZoomValue(zoom);
+  return value < OUTPAINT_ZOOM_MAX ? `${base} · ${value}%` : base;
 }
 
 /** 扩图源图的校验（面板/装配层复用同一份中文文案）。 */
@@ -474,6 +518,8 @@ export function assertOutpaintSource(source: OutpaintSource | null | undefined):
 export interface OutpaintPlan {
   ratio: string;
   anchor: OutpaintAnchorSpec;
+  /** 这次的缩放（100 = 原图像素 1:1），与 `geometry.zoom` 同一份读数。 */
+  zoom: number;
   model: string;
   /** 生成节点该用的像素档位（`outpaintResolutionFor` 按扩图画面大小算出来的）。 */
   resolution: string;
@@ -500,6 +546,7 @@ export function buildOutpaintPlan(
     height: 9,
     ratio: options.ratio,
     anchor: options.anchor,
+    zoom: options.zoom,
   }),
 ): OutpaintPlan {
   assertOutpaintSource(source);
@@ -524,6 +571,7 @@ export function buildOutpaintPlan(
   return {
     ratio,
     anchor,
+    zoom: geometry.zoom,
     model: modelName,
     resolution,
     geometry,
@@ -543,7 +591,7 @@ export function buildOutpaintPlan(
       resolution,
       aspectRatio: ratio,
       generateCount: 1,
-      title: outpaintTitle(ratio),
+      title: outpaintTitle(ratio, geometry.zoom),
       prompt,
       // 关键：草稿是「还没生成」的状态。用户自己点节点上的生成才会真的发请求。
       status: 'idle',
@@ -569,6 +617,7 @@ export function outpaintReport(): Record<string, unknown> {
     ratios: outpaintRatios(model),
     resolutions: outpaintResolutions(model),
     anchors: OUTPAINT_ANCHORS.map((item) => item.value),
+    zoom: { min: OUTPAINT_ZOOM_MIN, max: OUTPAINT_ZOOM_MAX, default: OUTPAINT_ZOOM_DEFAULT },
     preferredRatios: [...OUTPAINT_PREFERRED_RATIOS],
     maxSide: OUTPAINT_MAX_SIDE,
     bridge: Boolean(
