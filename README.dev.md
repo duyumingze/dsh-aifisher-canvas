@@ -85,7 +85,9 @@ vendor/aifisher/            上游源码（构建时由 scripts/vendor-aifisher.
 | 尺寸对话框 nova 版（等比倍数 / 指定宽高 / 快捷倍率，保存仍走同一套落盘） | ➕ 新增（v1.38） | `src/canvas-ui/canvas/CanvasImageResize.tsx` + `stage.tsx` 的 `Resize` 槽位 |
 | **新建节点默认用上一次的模型**（在节点上换过模型、或真发过一次生成，下一个新节点就不必再调下拉；按 图片/视频/音频/文本 分桶，模型已不在目录里就回落目录第一个） | ➕ 新增（v1.40） | `src/canvas-ui/canvas/CanvasLastModel.ts`, `src/client/canvas/bootstrap.ts`（桥）, `scripts/vendor-aifisher.mjs`（3.8q） |
 | 点阵底纹 + 鼠标互动（可在设置里关掉） | ➕ 新增（v1.8；**v1.27 修互动、加开关**；**v1.33 修「网格比节点快」**；**v1.48 Blender 式三层嵌套**） | `src/client/canvas/canvasGrid.ts`, `CanvasEffectsStore/Panel.ts` |
-| **连线显示方式**（全部显示 / 只看选中 / 全部隐藏；顶栏三档菜单 + 设置页分段；`只看选中` 用 vendor 补丁 3.8aa 打的 `data-fisherai-edge-related` + 节点原有 `data-node-selected` 走纯 CSS `:has()`，不引入观察者） | ➕ 新增（v1.123） | `src/client/canvas/edgeVisibility.ts`, `CanvasHeader.tsx`, `CanvasSettingsPage.tsx`, `scripts/vendor-aifisher.mjs`（3.8aa） |
+| **`@` 引用素材：数字键直接引用 + 下拉换皮**（`@` 弹出的每行左侧一枚 1–9 徽章，按数字就把那一行插进提示词 —— 不用上下键/鼠标/回车，数字也不会被写进正文；徽章是**当前列表的行号**（过滤后从 1 重数），素材编号仍在名字里。同一次把外观换成画布皮肤：浮层由 tippy 挂在 `document.body` 下，而皮肤令牌只落在 `.af-canvas-mount` 上，body 下拿到的还是 vendor 写在 `:root` 的旧色板（`--af-surface-raised` = #1a1a1a）→ 覆盖文件自带 `--afm-*` 深/浅两套（主题从挂载点上读），冷灰蓝玻璃底 + 青色选中 + 头部「已连接素材 N 个」+ 底部快捷键提示。真机 `scripts/verify-live-mention-menu.mjs`） | ➕ 新增（v1.125） | `scripts/patches/aifisher/src/stable/prompt/canvasMentionList.tsx`（整文件覆盖） |
+| **节点组连线**（组框右侧端口拖出 + 选中节点按 `#` + 提示词里打 `#组名`，回车后自动删掉 `#查询词`；默认只接组内末端节点、Shift 拖 = 整组；端口是客户端挂在 `#canvas-viewport-content` 的 z:50 层（组框 JSX 里会被选中节点的 Composer 盖住，实测点不到），vendor 补丁 3.8ab 提供 `__FISHERAI_CANVAS_GROUP_LINK__` 桥（snapshot/link/openAddNext），连接走连接 hook 新增的 `connectMany`，与批量输出端口共用 `resolveOperation`；空画布松手弹 vendor 的 `handleAddNext` 菜单） | ➕ 新增（v1.124） | `src/client/canvas/groupLink.ts`, `scripts/vendor-aifisher.mjs`（3.8ab）, `scripts/patches/aifisher/src/stable/canvas/canvasConnectionHooks.ts` |
+| **连线显示方式**（全部显示 / 只看选中 / 全部隐藏；顶栏三档菜单 + 设置页分段；`只看选中` 用 vendor 补丁 3.8aa 打的 `data-fisherai-edge-related` 走纯 CSS 过滤，没选中时每条线都是 `related=false` → 一条不画；不引入观察者、不用 `:has`） | ➕ 新增（v1.123） | `src/client/canvas/edgeVisibility.ts`, `CanvasHeader.tsx`, `CanvasSettingsPage.tsx`, `scripts/vendor-aifisher.mjs`（3.8aa） |
 | 画布 UI shadcn 化（头部/工具条/缩放控件/小地图/搜索/对话框） | ➕ 新增（v1.6 起；**v1.36 修好头部被画布盖住 + 重排顶部**） | `src/canvas-ui/**` |
 | 多选折叠成一叠（叠图） | ➕ 新增（v1.21） | `scripts/vendor-aifisher.mjs`（3.8j） |
 | **叠图「切换」**（不展开也能翻看这一叠里的每一张，`切换 2/3`） | ➕ 新增（v1.37） | `src/canvas-ui/canvas/CanvasStack.ts`, `scripts/vendor-aifisher.mjs`（3.8o） |
@@ -1491,6 +1493,7 @@ $env:BROWSER_ONLY = "canvas,settings,effects"    # 只跑指定场景
 $env:BROWSER_CHECK_PORT = "4311"                 # 连跑要换端口（TIME_WAIT → EADDRINUSE）
 & $node scripts/browser-check.mjs                # 截图在 .dsh-tmp/shots/，交付图另存 docs/shots/
 & $node scripts/verify-live-workflow-library.mjs # 真机验收「工作流节点」面板 + 配图（需 DSH 在跑）
+& $node scripts/verify-live-mention-menu.mjs      # 真机验收提示词里 @ 的数字键引用 + 下拉外观（需 DSH 在跑）
 & $node scripts/verify-video-frames.mjs          # **v1.66 真机取帧**：真 Chromium + 构建产物里的 captureVideoFrames
 ```
 

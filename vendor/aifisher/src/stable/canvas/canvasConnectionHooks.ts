@@ -485,6 +485,34 @@ export function useCanvasConnections(hooks: Hooks, runtime: ConnectionRuntime) {
     ...state,
     selectedConnection,
     setSelectedConnection,
+    /**
+     * dsh-aifisher-canvas v1.124：把一串父节点接到同一个子节点上（组端口 / `#组名` 快速链接用）。
+     *
+     * 为什么不直接调 `adapter.connect`：连接模式（Image 的 image-to-image、视频的 first-frame、
+     * ComfyUI 的槽位）由 `resolveOperation` 判定；少了这一步，「图接进图片节点」会留在
+     * text-to-image，图只是画了一条线、生成时根本没用上。批量输出连线（多选 → 拖端口）
+     * 走的就是同一个 resolveOperation，这里只是换个入口。
+     *
+     * 返回改完之后的 nodes（没有变化时是原引用）与真正接上的操作数 —— 调用方据此决定
+     * toast 说「接上 N 个」还是「接不上」。
+     */
+    connectMany(nodes: Node[], childId: string, parentIds: readonly string[], sourcePortIndex = 0) {
+      let next = nodes;
+      const operations: ConnectCanvasNodesOptions[] = [];
+      const seen = new Set<string>();
+      for (const parentId of parentIds) {
+        if (typeof parentId !== 'string' || parentId === childId || seen.has(parentId)) continue;
+        seen.add(parentId);
+        const { operation } = resolveOperation(next, { parentId, childId, sourcePortIndex });
+        if (!operation) continue;
+        const updated = adapter.connect(next, operation);
+        if (updated !== next) {
+          next = updated;
+          operations.push(operation);
+        }
+      }
+      return { nodes: next, operations };
+    },
     handleConnectorPointerDown(event: Pointer, nodeId: string, handle: Side, portIndex?: number) {
       event.stopPropagation();
       event.preventDefault();

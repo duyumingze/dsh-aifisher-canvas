@@ -1,6 +1,6 @@
 {
   "name": "dsh-aifisher-canvas",
-  "version": "1.123.0",
+  "version": "1.125.0",
   "description": "把专业 AI 创作无限画布做成 DSH 插件：DSH 原生 Agent 通过 canvas_control 直接接管画布（建节点、连线、填参、整理素材），支持本地 ComfyUI 与多云端生成。",
   "keywords": [
     "dsh",
@@ -124,6 +124,10 @@
     "verify:model-hints": "node scripts/verify-live-model-hints.mjs",
     "test:ui": "node scripts/test-canvas-ui-services.mjs",
     "test:grid": "node scripts/test-canvas-grid.mjs",
+    "test:edges": "node scripts/test-canvas-edges.mjs",
+    "test:group-link": "node scripts/test-canvas-group-link.mjs",
+    "verify:live-edges": "node scripts/verify-live-edges.mjs",
+    "verify:group-link": "node scripts/verify-live-group-link.mjs",
     "test:perf": "node scripts/test-canvas-perf.mjs",
     "test:node-search": "node scripts/test-canvas-node-search.mjs",
     "test:stack": "node scripts/test-canvas-stack.mjs",

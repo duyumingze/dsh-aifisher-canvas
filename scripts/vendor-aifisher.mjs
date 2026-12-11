@@ -6257,6 +6257,155 @@ const MODEL_HINT_PATCHES = [
   console.log(`[vendor] 模型说明：${MODEL_HINT_PATCHES.length} 处（__FISHERAI_MODEL_HINT__ → 二级版本行）`);
 }
 
+// ---------------------------------------------------------------- 3.8ab) 组连线桥（v1.124）
+
+/**
+ * 用户原话（2026-12-11）：**「打完组后的节点组可以在右侧有一个端口可以拉出接到节点上。
+ * 还可以通过特定的符号+组名字快速链接节点组」**。
+ *
+ * 两件事，vendor 侧只需要一件半：
+ *   ① **组框右侧的端口**由客户端自己画（`src/client/canvas/groupLink.ts` 往
+ *      `#canvas-viewport-content` 里挂一层 `pointer-events` 托管的端口按钮，位置跟着组框
+ *      的 inline left/top/width/height 走，z-index 压过节点卡）。**没有**放进组框 JSX 里 ——
+ *      实测那样会被「选中节点的 Composer」（节点卡内部的 z:100，外层卡 z:30）盖住，
+ *      指针根本点不到端口。挂在 content 这一层（z:50）就在所有节点卡与 Composer 之上。
+ *   ② **真的落线 / 新节点菜单**只有这一层做得到（它握着 setNodes、连接模式判定与
+ *      vendor 自己的「新建节点」菜单）：
+ *      `__FISHERAI_CANVAS_GROUP_LINK__.snapshot()` 报组 / 节点 / 选中，`.link(targetNodeId,
+ *      parentIds)` 把一串父节点接到目标；`.openAddNext(parentIds, x, y)` 在空画布上松手时
+ *      调 `handleAddNext` 弹同一个菜单（选类型后按 sourceNodeIds 批量连过来）。
+ *      连接走 `useCanvasConnections().connectMany`
+ *      （本次给连接 hook 新增的出口），与「多选拖批量输出端口」共用 `resolveOperation`：
+ *      Image 会切 image-to-image、视频会认首帧、ComfyUI 会挑槽位。少了这一步，图只是连了
+ *      一条线、生成时用不上。
+ */
+const GROUP_LINK_APPLICATION_PATCHES = [
+  {
+    file: 'src/stable/canvas/canvasApplication.tsx',
+    from: '      updateConnectionDrag,\n      completeConnectionDrag,\n',
+    to: '      updateConnectionDrag,\n      completeConnectionDrag,\n      connectMany,\n',
+    why: '组连线桥要用连接 hook 的 connectMany（与拖线同一套模式判定）',
+  },
+  {
+    file: 'src/stable/canvas/canvasApplication.tsx',
+    from: '  }, [getNodes, setNodes, setSelectedConnection]);\n',
+    to:
+      '  }, [getNodes, setNodes, setSelectedConnection]);\n' +
+      `  // ---------------------------------------------------------------- dsh-aifisher-canvas v1.124
+  // 组连线桥（用户 2026-12-11：「节点组右侧的端口可以拉出接到节点上」+「符号+组名快速链接」）。
+  // 手势 / 预览 / 浮层都在 src/client/canvas/groupLink.ts（纯 DOM）；这一层只做两件
+  // 客户端够不着的事：报当前项目的组与节点结构、把一串父节点真的接到目标节点上。
+  React.useEffect(() => {
+    const holder = window as unknown as {
+      __FISHERAI_CANVAS_GROUP_LINK__?: {
+        snapshot(): {
+          groups: { id: string; label: string; nodeIds: string[] }[];
+          nodes: {
+            id: string;
+            groupId: string;
+            parentIds: string[];
+            title: string;
+            type: string;
+            imageMode: string;
+            videoMode: string;
+          }[];
+          selected: string[];
+        };
+        link(
+          targetNodeId: string,
+          parentIds: readonly string[],
+        ): { connected: number; refused: number };
+        /**
+         * 空画布上松手：弹 vendor 自己的「新建节点」菜单（和从节点端口拖出去同一套 UX）。
+         * 选类型之后 vendor 会按 sourceNodeIds 把这一串父节点都连到新节点上。
+         */
+        openAddNext(parentIds: readonly string[], x: number, y: number): boolean;
+      };
+    };
+    const bridge = {
+      snapshot() {
+        return {
+          groups: (groups || []).map((group) => ({
+            id: String(group.id),
+            label: String(group.label ?? ''),
+            nodeIds: Array.isArray(group.nodeIds) ? group.nodeIds.map((id) => String(id)) : [],
+          })),
+          nodes: getNodes().map((node) => ({
+            id: String(node.id),
+            groupId: String(node.groupId ?? ''),
+            parentIds: Array.isArray(node.parentIds) ? node.parentIds.map((id) => String(id)) : [],
+            title: String(node.title ?? ''),
+            type: String(node.type ?? ''),
+            imageMode: String(node.imageMode ?? ''),
+            videoMode: String(node.videoMode ?? ''),
+          })),
+          selected: selectedNodeIds.map((id) => String(id)),
+        };
+      },
+      link(targetNodeId: string, parentIds: readonly string[]) {
+        const target = getNodes().find((node) => node.id === targetNodeId);
+        const parents = Array.isArray(parentIds)
+          ? parentIds.filter((id) => typeof id === 'string' && id !== targetNodeId)
+          : [];
+        if (!target || parents.length === 0) return { connected: 0, refused: parents.length };
+        const result = connectMany(getNodes(), targetNodeId, parents);
+        if (!result.operations.length) return { connected: 0, refused: parents.length };
+        flushSync(() => {
+          setNodes(result.nodes);
+        });
+        return {
+          connected: result.operations.length,
+          refused: parents.length - result.operations.length,
+        };
+      },
+      openAddNext(parentIds: readonly string[], x: number, y: number) {
+        const ids = Array.isArray(parentIds)
+          ? parentIds.filter((id) => typeof id === 'string')
+          : [];
+        if (!ids.length) return false;
+        // 起点用第一个父节点、side=right：菜单里的每个类型都会把 sourceNodeIds 全部连过来。
+        handleAddNext(ids[0], 'right', x, y, ids, 0);
+        return true;
+      },
+    };
+    holder.__FISHERAI_CANVAS_GROUP_LINK__ = bridge;
+    return () => {
+      if (holder.__FISHERAI_CANVAS_GROUP_LINK__ === bridge)
+        holder.__FISHERAI_CANVAS_GROUP_LINK__ = undefined;
+    };
+  }, [connectMany, getNodes, groups, handleAddNext, setNodes, selectedNodeIds]);
+`,
+    why: '组连线桥（snapshot + link）要挂在画布应用里才有 setNodes 与连接模式判定',
+  },
+];
+
+
+{
+  const problems = [];
+  for (const patch of GROUP_LINK_APPLICATION_PATCHES) {
+    const target = path.join(VENDOR, patch.file);
+    if (!fs.existsSync(target)) {
+      problems.push(`${patch.file}（文件不存在）`);
+      continue;
+    }
+    const original = fs.readFileSync(target, 'utf8');
+    const hits = original.split(patch.from).length - 1;
+    if (hits !== 1) {
+      problems.push(`${patch.file}: ${patch.why} —— 锚点命中 ${hits} 次（预期 1 次）`);
+      continue;
+    }
+    fs.writeFileSync(target, original.split(patch.from).join(patch.to));
+  }
+  if (problems.length > 0) {
+    throw new Error(
+      `[vendor] 节点组连线补丁没对齐（上游可能改了写法，请核对）：\n  - ${problems.join('\n  - ')}`,
+    );
+  }
+  console.log(
+    `[vendor] 节点组连线：${GROUP_LINK_APPLICATION_PATCHES.length} 处（组连线桥 → __FISHERAI_CANVAS_GROUP_LINK__）`,
+  );
+}
+
 // ---------------------------------------------------------------- 
 console.log(
   [

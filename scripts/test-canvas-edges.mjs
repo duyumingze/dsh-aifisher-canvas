@@ -8,12 +8,12 @@
  *      打开写盘、「恢复默认」删键；旧的两态键（`aifisher.hideEdges='1'`）要迁到 `none`；
  *      坏值一律按全显示（不能让存档把画布藏了）。
  *   B. **样式**：注入的样式表里必须有「全藏」与「只看选中」两条规则，而且隐藏时那条真连线
- *      命中规则（选择器写错会立刻红）；「只看选中」靠 `:has([data-node-selected='true'])`
- *      兜住「没选中 = 不加限制」。
+ *      命中规则（选择器写错会立刻红）；「只看选中」不再带 `:has()` 兜底 —— 没选中时每条线
+ *      都是 `related=false`，所以没选中 = 一条也不画（2026-12-11 用户报的那个 bug）。
  *   C. **两处入口 + 装配**：头部三档菜单与设置页分段按钮读同一个 store；装配层把属性打在
  *      `.af-canvas-mount` 上；dispose 之后属性不许残留。
  *   D. **真过滤**：点选父节点后，连到它的那条 `data-fisherai-edge-related='true'`，
- *      另一对无关的连线是 `false`；取消选中后 `:has` 不成立、不再有连线被判隐藏。
+ *      另一对无关的连线是 `false`；取消选中后每条线都回到 `false`、整批被判隐藏。
  *
  * 为什么要在**构建产物 + 真挂载**上验：这个功能只在 vendor 画布渲染出真实 `<g>` 之后才有意义，
  * 纯逻辑单测会把「样式选择器写错 / 属性没打到容器上 / related 没打上来」这类问题全漏掉。
@@ -113,7 +113,7 @@ const selectNode = async (id) => {
 };
 const HIDE_ALL_RULE = ".af-canvas-mount[data-canvas-edges='hidden'] .fisherai-canvas-edge";
 const FOCUS_RULE =
-  ".af-canvas-mount[data-canvas-edges='selected']:has([data-node-selected='true']) .fisherai-canvas-edge[data-fisherai-edge-related='false']";
+  ".af-canvas-mount[data-canvas-edges='selected'] .fisherai-canvas-edge[data-fisherai-edge-related='false']";
 
 const matchesSafe = (element, selector) => {
   try {
@@ -145,9 +145,10 @@ const matchesSafe = (element, selector) => {
       styleText.includes('display: none !important'),
   );
   check(
-    '样式表里有「只看选中」规则（含 :has 与 related=false）',
-    styleText.includes("[data-canvas-edges='selected']:has([data-node-selected='true'])") &&
-      styleText.includes("[data-fisherai-edge-related='false']"),
+    '样式表里有「只看选中」规则（related=false，不带 :has 兜底）',
+    styleText.includes("[data-canvas-edges='selected']") &&
+      styleText.includes("[data-fisherai-edge-related='false']") &&
+      !styleText.includes(":has([data-node-selected='true'])"),
   );
   check(
     '头部有连线菜单（当前 = 全部显示）',
@@ -190,9 +191,13 @@ const matchesSafe = (element, selector) => {
   check('落盘 aifisher.edgesMode=selected', window.localStorage.getItem(storageKey) === 'selected', String(window.localStorage.getItem(storageKey)));
 
   check(
-    '没有选中节点时：两条线都不被判隐藏（列表为空 = 不过滤）',
-    matchesSafe(edgeOf('edges-parent', 'edges-child'), FOCUS_RULE) === false &&
-      matchesSafe(edgeOf('edges-other-parent', 'edges-other-child'), FOCUS_RULE) === false,
+    '没有选中节点时：两条线都被判隐藏（一条也不画，这就是 2026-12-11 修的那个 bug）',
+    matchesSafe(edgeOf('edges-parent', 'edges-child'), FOCUS_RULE) === true &&
+      matchesSafe(edgeOf('edges-other-parent', 'edges-other-child'), FOCUS_RULE) === true,
+    `${matchesSafe(edgeOf('edges-parent', 'edges-child'), FOCUS_RULE)} / ${matchesSafe(
+      edgeOf('edges-other-parent', 'edges-other-child'),
+      FOCUS_RULE,
+    )}`,
   );
 
   const selected = await selectNode('edges-parent');
@@ -234,9 +239,13 @@ const matchesSafe = (element, selector) => {
   pointer('pointerup', window, { button: 0, buttons: 0, clientX: 1000, clientY: 60 });
   await settle(250);
   check(
-    '取消选中后不再有连线被判隐藏（:has 不成立）',
-    matchesSafe(edgeOf('edges-other-parent', 'edges-other-child'), FOCUS_RULE) === false,
-    String(matchesSafe(edgeOf('edges-other-parent', 'edges-other-child'), FOCUS_RULE)),
+    '取消选中后连线重新全部被判隐藏（related 都回到 false，不再全屏铺线）',
+    matchesSafe(edgeOf('edges-other-parent', 'edges-other-child'), FOCUS_RULE) === true &&
+      relatedOf('edges-other-parent', 'edges-other-child') === 'false',
+    `${matchesSafe(edgeOf('edges-other-parent', 'edges-other-child'), FOCUS_RULE)} / ${relatedOf(
+      'edges-other-parent',
+      'edges-other-child',
+    )}`,
   );
 }
 

@@ -287,6 +287,32 @@ export {
 export type { EdgeVisibilityMode } from './edgeVisibility';
 
 /**
+ * v1.124：节点组连线（组框右侧端口拖出 / 选中节点按 `#` 输入组名）。
+ *
+ * 用户 2026-12-11「打完组后的节点组可以在右侧有一个端口可以拉出接到节点上。
+ * 还可以通过特定的符号+组名字快速链接节点组」。
+ * 手势/浮层在 groupLink.ts，落线桥在 vendor 补丁 3.8ab（`__FISHERAI_CANVAS_GROUP_LINK__`）；
+ * 回归在**构建产物 + 真挂载**上验：组框端口在不在、末端节点算得对不对、`#` 浮层回车后
+ * 目标节点的 parentIds 真的多了那几条。
+ */
+export {
+  GROUP_LINK_POPOVER_ATTRIBUTE,
+  GROUP_LINK_TOAST_ATTRIBUTE,
+  GROUP_LINK_TRIGGER,
+  GROUP_OUTPUT_ATTRIBUTE,
+  applyGroupLink,
+  groupLinkParents,
+  groupLinkReport,
+  groupLinkToast,
+  groupTerminalIds,
+  installCanvasGroupLink,
+  matchGroups,
+  outcomeMessage,
+  readGroupLinkSnapshot,
+} from './groupLink';
+export type { GroupLinkOutcome, GroupLinkSnapshot } from './groupLink';
+
+/**
  * v1.81：界面缩放与生成中噪波点阵的纯逻辑出口（回归直接在构建产物上验，
  * 不必先摆一屏节点）。生成点阵的挂载本身也可以单独跑：它只依赖 DOM。
  */

@@ -385,7 +385,7 @@ export function CanvasHeader(react: Runtime, props: Props, icons: HeaderIcons) {
             className:
               'border-t border-[var(--af-border)] px-2 py-1.5 text-[11px] leading-relaxed text-muted-foreground',
           },
-          '只看选中：画布上有选中节点时，只画跟它相关的那几条；没有选中就照常全显示',
+          '只看选中：只画跟选中节点相关的那几条；没有选中就一条也不画（要看全部用「全部显示」）',
         ),
       ),
     ),

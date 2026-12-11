@@ -199,6 +199,7 @@ export function CanvasApplication(React: Runtime, dependencies: Dependencies) {
       handleConnectorPointerDown,
       updateConnectionDrag,
       completeConnectionDrag,
+      connectMany,
       cancelConnectionDrag,
       handleEdgeClick,
       deleteSelectedConnection,
@@ -1352,6 +1353,89 @@ export function CanvasApplication(React: Runtime, dependencies: Dependencies) {
       if (holder.__FISHERAI_CANVAS_KNIFE__ === bridge) holder.__FISHERAI_CANVAS_KNIFE__ = undefined;
     };
   }, [getNodes, setNodes, setSelectedConnection]);
+  // ---------------------------------------------------------------- dsh-aifisher-canvas v1.124
+  // 组连线桥（用户 2026-12-11：「节点组右侧的端口可以拉出接到节点上」+「符号+组名快速链接」）。
+  // 手势 / 预览 / 浮层都在 src/client/canvas/groupLink.ts（纯 DOM）；这一层只做两件
+  // 客户端够不着的事：报当前项目的组与节点结构、把一串父节点真的接到目标节点上。
+  React.useEffect(() => {
+    const holder = window as unknown as {
+      __FISHERAI_CANVAS_GROUP_LINK__?: {
+        snapshot(): {
+          groups: { id: string; label: string; nodeIds: string[] }[];
+          nodes: {
+            id: string;
+            groupId: string;
+            parentIds: string[];
+            title: string;
+            type: string;
+            imageMode: string;
+            videoMode: string;
+          }[];
+          selected: string[];
+        };
+        link(
+          targetNodeId: string,
+          parentIds: readonly string[],
+        ): { connected: number; refused: number };
+        /**
+         * 空画布上松手：弹 vendor 自己的「新建节点」菜单（和从节点端口拖出去同一套 UX）。
+         * 选类型之后 vendor 会按 sourceNodeIds 把这一串父节点都连到新节点上。
+         */
+        openAddNext(parentIds: readonly string[], x: number, y: number): boolean;
+      };
+    };
+    const bridge = {
+      snapshot() {
+        return {
+          groups: (groups || []).map((group) => ({
+            id: String(group.id),
+            label: String(group.label ?? ''),
+            nodeIds: Array.isArray(group.nodeIds) ? group.nodeIds.map((id) => String(id)) : [],
+          })),
+          nodes: getNodes().map((node) => ({
+            id: String(node.id),
+            groupId: String(node.groupId ?? ''),
+            parentIds: Array.isArray(node.parentIds) ? node.parentIds.map((id) => String(id)) : [],
+            title: String(node.title ?? ''),
+            type: String(node.type ?? ''),
+            imageMode: String(node.imageMode ?? ''),
+            videoMode: String(node.videoMode ?? ''),
+          })),
+          selected: selectedNodeIds.map((id) => String(id)),
+        };
+      },
+      link(targetNodeId: string, parentIds: readonly string[]) {
+        const target = getNodes().find((node) => node.id === targetNodeId);
+        const parents = Array.isArray(parentIds)
+          ? parentIds.filter((id) => typeof id === 'string' && id !== targetNodeId)
+          : [];
+        if (!target || parents.length === 0) return { connected: 0, refused: parents.length };
+        const result = connectMany(getNodes(), targetNodeId, parents);
+        if (!result.operations.length) return { connected: 0, refused: parents.length };
+        flushSync(() => {
+          setNodes(result.nodes);
+        });
+        return {
+          connected: result.operations.length,
+          refused: parents.length - result.operations.length,
+        };
+      },
+      openAddNext(parentIds: readonly string[], x: number, y: number) {
+        const ids = Array.isArray(parentIds)
+          ? parentIds.filter((id) => typeof id === 'string')
+          : [];
+        if (!ids.length) return false;
+        // 起点用第一个父节点、side=right：菜单里的每个类型都会把 sourceNodeIds 全部连过来。
+        handleAddNext(ids[0], 'right', x, y, ids, 0);
+        return true;
+      },
+    };
+    holder.__FISHERAI_CANVAS_GROUP_LINK__ = bridge;
+    return () => {
+      if (holder.__FISHERAI_CANVAS_GROUP_LINK__ === bridge)
+        holder.__FISHERAI_CANVAS_GROUP_LINK__ = undefined;
+    };
+  }, [connectMany, getNodes, groups, handleAddNext, setNodes, selectedNodeIds]);
   // ---------------------------------------------------------------- dsh-aifisher-canvas v1.71
   // 转接（Shift + 右键划选）：把划过的「同源」连线收进一个 Junction 节点。
   // 手势/命中在 src/client/canvas/knife.ts；这里只做结构改写 —— 只有这一层够得着 nodes。

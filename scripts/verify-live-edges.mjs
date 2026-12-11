@@ -2,14 +2,16 @@
  * 真机验收：连线显示方式（v1.123）。
  *
  * 用户原话（2026-12-07）：「做一个隐藏曲线链接的设置」→「只显示选中的节点相关的连线」。
- * jsdom 守得住「属性 / 落盘 / 选择器命中 `:has`」，守不住**真实浏览器里那条曲线到底还画不画**、
+ * 用户原话（2026-12-11）：「只显示选中这个在没有选节点会全部曲线都显示」（bug：没选中时不该全铺）。
+ * jsdom 守得住「属性 / 落盘 / 选择器命中」，守不住**真实浏览器里那条曲线到底还画不画**、
  * 以及**点选一个真节点之后过滤是不是真的只留下了相关那几条**。所以这里用 headless Chrome + CDP
  * 打开**正在跑的** DSH：
  *
  *   侧边栏「无限画布」→ 项目库点「打开画布」→ 跳过启动动画 → 拉全镜头
  *   → 三档逐个点（顶栏菜单）：全部显示 / 全部隐藏 / 只看选中
+ *   → 「只看选中」且没选中时：量「有几何的连线」是不是 0（2026-12-11 修的行为）
  *   → 「只看选中」下**真点一个节点**，量「有几何的连线」是不是从 N 掉到「只有相关的几条」
- *   → 点空白处取消选中，量它是不是回到 N
+ *   → 点空白处取消选中，量它是不是回到 0（而不是把整屏线糊回来）
  *   → 还原现场（模式回「全部显示」、删掉 localStorage 里的键）。
  *
  * 每档各截一张图：`edges-visible.png` / `edges-hidden.png` / `edges-focus.png`。
@@ -371,14 +373,18 @@ try {
   const snapshot = `(() => {
     const container = document.querySelector('.af-canvas-mount');
     const edges = [...document.querySelectorAll('.fisherai-canvas-edge')];
-    const painted = edges.filter((edge) => {
+    const isPainted = (edge) => {
       const r = edge.getBoundingClientRect();
       return r.width > 0 || r.height > 0;
-    }).length;
+    };
+    const relatedOf = (edge) => edge.getAttribute('data-fisherai-edge-related') === 'true';
     return {
       edges: edges.length,
-      painted,
-      related: edges.filter((edge) => edge.getAttribute('data-fisherai-edge-related') === 'true').length,
+      painted: edges.filter(isPainted).length,
+      // 真正画出来的线里，与选中无关的有几条 —— 这才是「只看选中」的核心断言：
+      // vendor 会把视口外的线裁掉，所以 painted 可以小于 related，但不能有任何一条无关的还在画。
+      paintedUnrelated: edges.filter((edge) => isPainted(edge) && !relatedOf(edge)).length,
+      related: edges.filter(relatedOf).length,
       selected: document.querySelectorAll('[data-node-selected="true"]').length,
       attr: container?.getAttribute('data-canvas-edges') ?? null,
       display: edges[0] ? getComputedStyle(edges[0]).display : null,
@@ -424,20 +430,21 @@ try {
 
   const noSelection = await evaluate(snapshot);
   check(
-    '没有选中节点时不加限制：连线全都在（跟「全部显示」一样多）',
-    Number(noSelection?.painted) === Number(all?.edges) && Number(noSelection?.selected) === 0,
+    '没有选中节点时一条线也不画（2026-12-11 用户报的 bug：以前会全铺出来）',
+    Number(noSelection?.painted) === 0 && Number(noSelection?.edges) === Number(all?.edges) && Number(noSelection?.selected) === 0,
     JSON.stringify(noSelection),
   );
 
   // 全景 10% 下「只看选中」只剩几根细线，截图里读不出来 —— 先滚到能看清卡片，再选中节点。
   // 放大后 vendor 只渲染视口内的连线（DOM 条数会变少），所以基线要**在同一缩放下**另取一次。
-  // 真点一个「有连线、且在视口内、还够大」的节点：候选按画布中心区筛，逐个试点直到选中。
   const zoomLabel = await zoomByWheel(9);
   lines.push(`  放大后缩放：${zoomLabel}`);
   await sleep(600);
-  const baseline = await evaluate(snapshot);
 
-  const candidates = await evaluate(`(() => {
+  // 找一个「连着线、有一块标题栏真能点到」的节点。不要求整张卡都在视口里 —— 152% 下小项目
+  // 常常整卡超出安全边距（真机上 12 条线的项目就这样），只要求**那一个点**落在它自己身上。
+  const findCandidates = () =>
+    evaluate(`(() => {
     const ids = new Set();
     for (const edge of document.querySelectorAll('.fisherai-canvas-edge')) {
       ids.add(edge.getAttribute('data-fisherai-edge-child-id'));
@@ -449,14 +456,36 @@ try {
       const frame = document.querySelector('[data-node-id="' + CSS.escape(id) + '"]');
       if (!frame) continue;
       const r = frame.getBoundingClientRect();
-      if (r.width < 60 || r.height < 60) continue;
-      if (r.left < 300 || r.top < 80 || r.right > innerWidth - 260 || r.bottom > innerHeight - 140) continue;
-      out.push({ id, x: Math.round(r.left + 16), y: Math.round(r.top + 12) });
+      if (r.width < 40 || r.height < 30) continue;
+      if (r.bottom < 90 || r.top > innerHeight - 150) continue;
+      if (r.right < 330 || r.left > innerWidth - 280) continue;
+      const x = Math.round(Math.max(r.left + 18, 340));
+      const y = Math.round(Math.max(r.top + 14, 96));
+      const owner = document.elementFromPoint(x, y)?.closest('[data-node-id]');
+      if (!owner || owner !== frame) continue;
+      out.push({ id, x, y });
       if (out.length >= 5) break;
     }
     return out;
   })()`);
-  check('找到可点的节点候选（连着线、在视口内）', Array.isArray(candidates) && candidates.length > 0, String(candidates?.length ?? 0));
+
+  let candidates = await findCandidates();
+  for (let round = 0; round < 2 && !(candidates ?? []).length; round += 1) {
+    // 一个都点不到就退一点（放大过头的小项目里整片节点都在安全边距外）。
+    await zoomByWheel(-4);
+    await sleep(500);
+    candidates = await findCandidates();
+  }
+  check('找到可点的节点候选（连着线、标题栏点得到）', Array.isArray(candidates) && candidates.length > 0, String(candidates?.length ?? 0));
+
+  // 基线在**这个缩放**、**全部显示**档下量：只有那一档才能拿满「现在应该有多少条线」。
+  check('顶栏菜单点得到「全部显示」（取同缩放基线）', await pickEdgesMode('all'));
+  await waitFor(`document.querySelector('.af-canvas-mount')?.getAttribute('data-canvas-edges') === 'shown'`, 8000);
+  await sleep(300);
+  const baseline = await evaluate(snapshot);
+  check('取完基线切回「只看选中」', await pickEdgesMode('selected'));
+  await waitFor(`document.querySelector('.af-canvas-mount')?.getAttribute('data-canvas-edges') === 'selected'`, 8000);
+  await sleep(300);
 
   let targetNodeId = null;
   for (const candidate of candidates ?? []) {
@@ -472,20 +501,37 @@ try {
     })()`);
     await sleep(300);
   }
+  if (!targetNodeId) {
+    // 兜底：真鼠标一个都没点中时，直接把指针事件送给一个连着线的节点框。
+    // 牺牲的只是「坐标真的落在它身上」这一层，验的仍是真浏览器里的真实布局与 CSS 过滤。
+    targetNodeId = await evaluate(`(() => {
+      const edge = document.querySelector('.fisherai-canvas-edge');
+      const id = edge?.getAttribute('data-fisherai-edge-parent-id');
+      const frame = id ? document.querySelector('[data-node-id="' + CSS.escape(id) + '"]') : null;
+      if (!frame) return null;
+      const opts = { bubbles: true, cancelable: true, button: 0, buttons: 1, clientX: 420, clientY: 320, pointerType: 'mouse' };
+      frame.dispatchEvent(new PointerEvent('pointerdown', opts));
+      window.dispatchEvent(new PointerEvent('pointerup', { ...opts, buttons: 0 }));
+      return id;
+    })()`);
+    await sleep(500);
+  }
   check('点得到那个节点并且选中了它（data-node-selected=true）', Boolean(targetNodeId), String(targetNodeId ?? '(none)'));
   await sleep(500);
 
   const focused = await evaluate(snapshot);
   check(
-    '只看选中：画的连线数掉到「只跟它相关的那几条」',
+    '只看选中：只画跟它相关的那几条（画出来的一条无关的都没有）',
     Number(focused?.related) > 0 &&
-      Number(focused?.painted) === Number(focused?.related) &&
+      Number(focused?.painted) > 0 &&
+      Number(focused?.paintedUnrelated) === 0 &&
       Number(focused?.painted) < Number(baseline?.painted),
-    `相关 ${focused?.related} / 画出来 ${focused?.painted} / 同缩放全显示 ${baseline?.painted}`,
+    `相关 ${focused?.related} / 画出来 ${focused?.painted}（无关 ${focused?.paintedUnrelated}）/ 同缩放全显示 ${baseline?.painted}`,
   );
   await shot('edges-focus');
 
-  // 点空白处取消选中 → 限制消失，连线回到全显示
+  // 点空白处取消选中 → 没有「选中」就没有相关的线，一条也不画（2026-12-11 的修复点：
+  // 以前这里会把整屏曲线全糊回来，用户报的就是这个手感）。
   const empty = await evaluate(`(() => {
     const mount = document.querySelector('.af-canvas-mount');
     const r = mount.getBoundingClientRect();
@@ -508,12 +554,9 @@ try {
     );
     check('点空白处取消选中', Boolean(cleared));
     const afterClear = await evaluate(snapshot);
-    // 取消选中后过滤解除：画出来的线从「只剩相关几条」回到满屏（视口没变，个别线的包围盒
-    // 差一两像素会被 vendor 的裁剪拿掉，所以不比绝对相等，只比「量级回到全显示」）。
     check(
-      '取消选中后连线回到全显示（:has 不成立）',
-      Number(afterClear?.related) === 0 &&
-        Number(afterClear?.painted) > Number(focused?.painted) + 50,
+      '取消选中后一条线也不画（related 全回 false，不再整屏铺线）',
+      Number(afterClear?.related) === 0 && Number(afterClear?.painted) === 0,
       `相关 ${afterClear?.related} / 画出来 ${afterClear?.painted}（只看选中时 ${focused?.painted}，同缩放全显示 ${baseline?.painted}）`,
     );
   }

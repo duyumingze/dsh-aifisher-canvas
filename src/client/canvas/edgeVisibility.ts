@@ -10,7 +10,7 @@
  *   | 模式 | 效果 |
  *   |---|---|
  *   | `all`（默认） | 全部显示，与没做这个功能时一样 |
- *   | `selected` | 画布上有选中节点时，只画**跟选中节点相关**的那几条；没有选中 = 照常全显示 |
+ *   | `selected` | 只画**跟选中节点相关**的那几条；没有选中 = 一条也不画 |
  *   | `none` | 全部不画，只剩节点卡片 |
  *
  * 做法：装配层只往 `.af-canvas-mount` 打 `data-canvas-edges="shown|selected|hidden"`，
@@ -174,8 +174,9 @@ export function cycleEdgesMode(): EdgeVisibilityMode {
 }
 
 /**
- * 是不是「全都藏起来」（两种藏法都算：`none` 是真全藏；`selected` 在画布没选中任何节点时
- * 也不会藏，所以不算）。这个布尔只是给「藏没藏」这种二选一的老口径用（回归 / 兼容）。
+ * 是不是「被设成全藏」（只回答 `none` 这一档；`selected` 没选中时虽然也是一条不画，但那是
+ * 过滤的结果、不是模式本身，别拿这个布尔去判断）。这个接口只是给「藏没藏」这种二选一的
+ * 老口径用（回归 / 兼容）。
  */
 export function edgesHidden(): boolean {
   return edgesMode() === 'none';
@@ -232,9 +233,14 @@ export function subscribeEdges(listener: Listener): () => void {
  *   `visibility` 仍然占布局 / 仍要参与命中测试（拖端口时会误选中藏起来的连线）；
  *   `display` 直接把它从渲染树里摘掉，既看不见也点不到，还省掉这批 SVG 的绘制开销。
  *
- * 「只看选中」那条为什么要 `:has([data-node-selected='true'])`：
- *   没有选中节点时，用户还没表达「我要看谁」，这时把连线全藏掉会像坏了；所以只在
- *   **真有选中**时才加过滤，没选中 = 照常全显示。`related` 由 vendor 补丁 3.8aa 打上来。
+ * 「只看选中」为什么不再带 `:has([data-node-selected='true'])`（2026-12-11 修）：
+ *   最初写成「只在真有选中时才过滤，没选中 = 照常全显示」，理由是「用户还没表达要看谁」。
+ *   实际手感是**坏的**：选中一个节点看完依赖，随手点一下空白处取消选中，166 条曲线立刻
+ *   全糊回画面上 —— 用户报的就是这个（「只显示选中这个在没有选节点会全部曲线都显示」）。
+ *   「只看选中」的字面语义本来就是「没选中 = 没有相关的线 = 一条都不画」，
+ *   而 vendor 补丁 3.8aa 在没选中时给每条线打的正是 `related='false'`，
+ *   所以去掉 `:has` 这一层兜底即可：没选中时整批连线被同一条规则藏掉。
+ *   要「照常全显示」是另一档（`all`），三档各管一件事，别互相兜底。
  *
  * 选择器都是具体类 / 属性，不用 `*`：属性一翻转不该触发整页重匹配。
  */
@@ -244,8 +250,8 @@ export function edgeVisibilityStyleText(): string {
 .af-canvas-mount[${EDGE_VISIBILITY_ATTRIBUTE}='hidden'] .${EDGE_GROUP_CLASS} {
   display: none !important;
 }
-/* 只看选中：画布上真有选中节点时，才只画和相关的那几条（没选中 = 不加限制） */
-.af-canvas-mount[${EDGE_VISIBILITY_ATTRIBUTE}='selected']:has([${NODE_SELECTED_ATTRIBUTE}='true'])
+/* 只看选中：只留跟选中节点相关的那几条；没选中 → 每条线都是 related=false → 一条不画 */
+.af-canvas-mount[${EDGE_VISIBILITY_ATTRIBUTE}='selected']
   .${EDGE_GROUP_CLASS}[${EDGE_RELATED_ATTRIBUTE}='false'] {
   display: none !important;
 }

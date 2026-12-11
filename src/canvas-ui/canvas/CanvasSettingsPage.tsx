@@ -442,7 +442,7 @@ export function CanvasSettingsPage(react: Runtime, props: CanvasSettingsPageProp
         mode === 'none'
           ? '连线已全部隐藏：节点之间的曲线不再显示（连线数据不变，随时可以换回来）'
           : mode === 'selected'
-            ? '只看选中：选中节点后只画跟它相关的那几条；没有选中就照常全显示'
+            ? '只看选中：只画跟选中节点相关的那几条；没有选中就一条也不画'
             : '连线已恢复全部显示',
       );
     },
@@ -975,7 +975,7 @@ export function CanvasSettingsPage(react: Runtime, props: CanvasSettingsPageProp
    *
    * 藏的是节点之间那条贝塞尔曲线（vendor 的 `.fisherai-canvas-edge`）：
    * 分镜项目里一个镜头接三四张锚图，上百条曲线横穿画面，看成品时正好压在图上。
-   * 三档：全部显示（默认）/ 只看选中（选中才过滤，没选中照常全显示）/ 全部隐藏。
+   * 三档：全部显示（默认）/ 只看选中（只画跟选中节点相关的，没选中就一条不画）/ 全部隐藏。
    * 只影响「画不画」，父子关系 / 端口位置 / 切刀几何都还在。
    */
   const edgesRow = visible('连线显示', '连线 曲线 链接 隐藏 连接 节点关系 只看选中 清爽') &&
@@ -993,7 +993,7 @@ export function CanvasSettingsPage(react: Runtime, props: CanvasSettingsPageProp
         h(
           'div',
           { className: 'afs-row-h' },
-          '节点之间的曲线连线：全部显示 / 只看选中（选中节点后只画相关那几条）/ 全部隐藏；连线数据不变，正在拉的那条临时连线照常显示',
+          '节点之间的曲线连线：全部显示 / 只看选中（只画跟选中节点相关的，没选中就一条不画）/ 全部隐藏；连线数据不变，正在拉的那条临时连线照常显示',
         ),
       ),
       h(

@@ -77,7 +77,8 @@ export function installCanvasStyles(): () => void {
     // 皮肤（方案 C 玻璃面板）放在最后：它覆盖 --af-* 令牌与 chrome/节点样式，必须在最上层。
     // 手势降载（v1.107）放最后：它靠 `[data-canvas-gesture]` 提权覆盖皮肤里的
     // backdrop-filter / box-shadow，顺序在皮肤之后更直观（虽然它带了 !important）。
-    // 连线显隐（v1.123）跟在它后面：只按 `[data-canvas-edges='hidden']` 藏 `.fisherai-canvas-edge`，
+    // 连线显隐（v1.123）跟在它后面：按 `[data-canvas-edges]` 藏 `.fisherai-canvas-edge`
+    // （hidden 全藏；selected 只留 related=true 的，没选中时一条也没有），
     // 与手势降载不重叠（一个是画不画、一个是画的时候省效果）。
     style.textContent = `${TAILWIND_CSS}\n${AIFISHER_CSS}\n${PANEL_ADAPTATION_CSS}\n${canvasGridStyleText()}\n${canvasTextPreviewStyleText()}\n${CANVAS_SKIN_CSS}\n${WORKBENCH_SKIN_CSS}\n${PAGE_SKIN_CSS}\n${canvasGestureStyleText()}\n${edgeVisibilityStyleText()}`;
     document.head.appendChild(style);
