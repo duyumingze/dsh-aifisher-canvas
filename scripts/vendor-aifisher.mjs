@@ -354,6 +354,78 @@ const ANCHORED_SHELL_PATCHES = [
   console.log(`[vendor] 画布外壳 fixed→absolute：${ANCHORED_SHELL_PATCHES.length} 处`);
 }
 
+// ---------------------------------------------------------------- 3.7a-b) 扩图档位护栏（v1.126）
+//
+// 用户原话（2026-12-12）：「图像编辑的扩图功能会将图片压缩，修复一下」→
+// 「就比如说我正常1080，16：9的图，我扩成21:9后，中间原来那一部分的图会被压缩成720甚至更低」。
+//
+// 实测病根（同一天查落盘文件）：扩图画面本身逐像素无损，但「扩图 · 比例」草稿的档位会被
+// 换模型 / 手动调档 / 生成恢复写回到 1K，端点就按 1K 出图 —— 画面中间那块原图被等比压小。
+//
+// 所以在这里挂一句「问护栏」：真正算哪一档的是 src/canvas-ui/canvas/outpaintGuard.ts
+// （与 CanvasOutpaint.outpaintResolutionFor 同一套面积口径），vendor 只负责在
+// 每次节点被 patch 之后问一次、并接受它给出的更高档位。护栏只往上抬，从不往下压。
+const OUTPAINT_TIER_GUARD_PATCH = [
+  {
+    file: 'src/stable/nodes/canvasNodeOperations.ts',
+    from: [
+      '  const updated = { ...original, ...patch };',
+    ].join('\n'),
+    to: [
+      '  const updated = { ...original, ...patch };',
+      '  // dsh-aifisher-canvas v1.126：扩图档位护栏（算档位在 src/canvas-ui/canvas/outpaintGuard.ts）',
+      '  const outpaintTierGuard = (',
+      '    globalThis as unknown as {',
+      '      __FISHERAI_OUTPAINT_TIER_GUARD__?: (',
+      '        node: unknown,',
+      '        nodes: unknown[],',
+      '        models: unknown[],',
+      '      ) => string | null;',
+      '    }',
+      '  ).__FISHERAI_OUTPAINT_TIER_GUARD__;',
+      "  if (typeof outpaintTierGuard === 'function') {",
+      '    try {',
+      '      const raised = outpaintTierGuard(',
+      '        updated,',
+      '        nodes,',
+      '        (runtime as unknown as { imageModels?: unknown[] }).imageModels ?? [],',
+      '      );',
+      "      if (typeof raised === 'string' && raised) {",
+      '        (updated as unknown as { resolution?: string }).resolution = raised;',
+      '      }',
+      '    } catch {',
+      '      // 护栏自己坏了不能拦住正常编辑',
+      '    }',
+      '  }',
+    ].join('\n'),
+    why: '扩图草稿的档位被换模型/调档/恢复写回成 1K，出图比扩图画面还小（原图那块被压成 720）',
+  },
+];
+
+{
+  const missing = [];
+  for (const patch of OUTPAINT_TIER_GUARD_PATCH) {
+    const target = path.join(VENDOR, patch.file);
+    if (!fs.existsSync(target)) {
+      missing.push(`${patch.file}（文件不存在）`);
+      continue;
+    }
+    const original = fs.readFileSync(target, 'utf8');
+    const hits = original.split(patch.from).length - 1;
+    if (hits !== 1) {
+      missing.push(`${patch.file}: "${patch.from}" 命中 ${hits} 次（预期 1 次）`);
+      continue;
+    }
+    fs.writeFileSync(target, original.split(patch.from).join(patch.to));
+  }
+  if (missing.length > 0) {
+    throw new Error(
+      `[vendor] 扩图档位护栏补丁没对齐（上游可能改了写法，请核对）：\n  - ${missing.join('\n  - ')}`,
+    );
+  }
+  console.log(`[vendor] 扩图档位护栏：${OUTPAINT_TIER_GUARD_PATCH.length} 处`);
+}
+
 // ---------------------------------------------------------------- 3.7b) 扩图面板 → 工作台式大浮层
 //
 // 用户拍板 A：按页面稿把扩图做成工作台。面板本体在 vendor 的 canvasMediaToolbar.tsx 里，

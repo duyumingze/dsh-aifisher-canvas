@@ -222,6 +222,11 @@ const framesByTitle = (title) =>
     outpaintTierValue,
     outpaintTitle,
     resolveOutpaintModel,
+    // v1.126：扩图档位护栏（换模型/调档不许把出图压到画面以下）
+    guardCanvasPixels,
+    guardOutpaintTier,
+    guardTierValue,
+    isOutpaintDraft,
   } = canvasApp;
   check(
     '产物导出了扩图的纯函数（outpaintGeometry / buildOutpaintPlan / outpaintPrompt …）',
@@ -342,6 +347,83 @@ const framesByTitle = (title) =>
     bigPlan.resolution === '4K' && bigPlan.draftPatch.resolution === '4K' &&
       bigPlan.compositePatch.resolution === '4K',
     `${bigPlan.resolution} / ${bigPlan.draftPatch.resolution} / ${bigPlan.compositePatch.resolution}`);
+
+  // ---- v1.126：扩图档位护栏 ----
+  // 用户原话（2026-12-12）：「图像编辑的扩图功能会将图片压缩，修复一下」→
+  // 「就比如说我正常1080，16：9的图，我扩成21:9后，中间原来那一部分的图会被压缩成720甚至更低」。
+  // 病根：扩图画面无损，但生成节点的档位被换模型/调档写回 1K，端点按 1K 出图 → 原图那块被压小。
+  const hd = outpaintGeometry({ width: 1920, height: 1080, ratio: '21:9', anchor: 'center' });
+  check('报障场景：1920×1080 扩成 21:9 → 画面 2520×1080（原图一个像素都不重采样）',
+    hd.width === 2520 && hd.height === 1080 && hd.imageWidth === 1920 && hd.imageHeight === 1080,
+    `${hd.width}x${hd.height} / ${hd.imageWidth}x${hd.imageHeight}`);
+  check('报障场景的档位：面积表端点 → 2K（1K 会把中间那块压成 1916×821，正好是用户说的「720」）',
+    outpaintResolutionFor(hd, { resolutions: ['1K', '2K', '4K'], resolutionPixels: relayPixels }) === '2K',
+    outpaintResolutionFor(hd, { resolutions: ['1K', '2K', '4K'], resolutionPixels: relayPixels }));
+
+  const guardNodes = [
+    {
+      id: 'g-composite',
+      type: 'Upload Image',
+      title: '扩图画面',
+      resultAspectRatio: '2520/1080',
+    },
+    {
+      id: 'g-draft',
+      type: 'Image',
+      title: '扩图 · 21:9',
+      parentIds: ['g-composite'],
+      imageModel: '按面积给档的通道',
+      resolution: '1K',
+    },
+    {
+      id: 'g-normal',
+      type: 'Image',
+      title: '普通图生图',
+      parentIds: ['g-composite'],
+      imageModel: '按面积给档的通道',
+      resolution: '1K',
+    },
+  ];
+  const guardModels = [
+    { name: '按面积给档的通道', resolutions: ['1K', '2K', '4K'], resolutionPixels: relayPixels },
+    { name: '按长边给档的通道', resolutions: ['1K', '2K', '4K'] },
+  ];
+  check('护栏认得出「扩图画面」的像素（2520×1080 → 2721600）',
+    guardCanvasPixels(guardNodes, guardNodes[1]) === 2520 * 1080,
+    String(guardCanvasPixels(guardNodes, guardNodes[1])));
+  check('护栏：草稿掉到 1K 会被抬回 2K（画面 2520×1080 那一档）',
+    guardOutpaintTier(guardNodes[1], guardNodes, guardModels) === '2K',
+    String(guardOutpaintTier(guardNodes[1], guardNodes, guardModels)));
+  check('护栏：按长边给档的模型要抬到 4K（1K/2K 的长边都不够 2520）',
+    guardOutpaintTier({ ...guardNodes[1], imageModel: '按长边给档的通道' }, guardNodes, guardModels) === '4K',
+    String(guardOutpaintTier({ ...guardNodes[1], imageModel: '按长边给档的通道' }, guardNodes, guardModels)));
+  check('护栏只往上抬：已经是 4K 就不动（不替用户降档）',
+    guardOutpaintTier({ ...guardNodes[1], resolution: '4K' }, guardNodes, guardModels) === null,
+    String(guardOutpaintTier({ ...guardNodes[1], resolution: '4K' }, guardNodes, guardModels)));
+  check('护栏认得出扩图草稿 / 认得出普通图生图（别一竿子把别的节点也升档）',
+    isOutpaintDraft(guardNodes[1]) === true && isOutpaintDraft(guardNodes[2]) === false &&
+      guardOutpaintTier(guardNodes[2], guardNodes, guardModels) === null,
+    `${isOutpaintDraft(guardNodes[1])}/${isOutpaintDraft(guardNodes[2])}`);
+  check('护栏：画面像素判不出来（老数据没有 resultAspectRatio）就不动',
+    guardOutpaintTier(
+      { ...guardNodes[1], parentIds: ['nope'] },
+      guardNodes,
+      guardModels,
+    ) === null,
+    String(guardOutpaintTier({ ...guardNodes[1], parentIds: ['nope'] }, guardNodes, guardModels)));
+  check('护栏：模型没找到 / 模型没有像素档时不动（档位不由我们决定就别乱改）',
+    guardOutpaintTier({ ...guardNodes[1], imageModel: '不存在的模型' }, guardNodes, guardModels) === null &&
+      guardOutpaintTier(guardNodes[1], guardNodes, [{ name: '按面积给档的通道', resolutions: ['自动'] }]) === null,
+    'ok');
+  check('护栏的档位解析与扩图同一套（1.5K → 1.5，认不出的词 → 0）',
+    guardTierValue('1.5K') === 1.5 && guardTierValue('自动') === 0,
+    `${guardTierValue('1.5K')}/${guardTierValue('自动')}`);
+  check('护栏真的挂到了 window 上（vendor 的 updateCanvasNode 问的就是它）',
+    typeof window.__FISHERAI_OUTPAINT_TIER_GUARD__ === 'function',
+    typeof window.__FISHERAI_OUTPAINT_TIER_GUARD__);
+  check('桥的返回与纯函数一致（换模型/调档/恢复写回都走这一条）',
+    window.__FISHERAI_OUTPAINT_TIER_GUARD__(guardNodes[1], guardNodes, guardModels) === '2K',
+    String(window.__FISHERAI_OUTPAINT_TIER_GUARD__(guardNodes[1], guardNodes, guardModels)));
 
   const prompt = outpaintPrompt(wide, '16:9', '');
   check(

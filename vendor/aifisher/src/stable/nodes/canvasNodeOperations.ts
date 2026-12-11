@@ -162,6 +162,34 @@ export function updateCanvasNode(
   const original = nodes.find((node) => node.id === id);
   if (!original) return nodes;
   const updated = { ...original, ...patch };
+  // dsh-aifisher-canvas v1.126：扩图档位护栏。
+  // 「扩图 · 比例」草稿的像素档位不许被换模型 / 手动调档 / 生成恢复写回到「扩图画面」以下，
+  // 否则出图比画面还小，画面里那块原图会被等比压掉（用户 2026-12-12：
+  // 「正常1080 16:9 的图扩成21:9后，中间原来那部分会被压缩成720甚至更低」）。
+  // 纯逻辑在 src/canvas-ui/canvas/outpaintGuard.ts，这里只问一句「该抬到哪一档」。
+  const outpaintTierGuard = (
+    globalThis as unknown as {
+      __FISHERAI_OUTPAINT_TIER_GUARD__?: (
+        node: unknown,
+        nodes: unknown[],
+        models: unknown[],
+      ) => string | null;
+    }
+  ).__FISHERAI_OUTPAINT_TIER_GUARD__;
+  if (typeof outpaintTierGuard === 'function') {
+    try {
+      const raised = outpaintTierGuard(
+        updated,
+        nodes,
+        (runtime as unknown as { imageModels?: unknown[] }).imageModels ?? [],
+      );
+      if (typeof raised === 'string' && raised) {
+        (updated as unknown as { resolution?: string }).resolution = raised;
+      }
+    } catch {
+      // 护栏自己坏了不能拦住正常编辑
+    }
+  }
   // dsh-aifisher-canvas（v1.40）：在节点上换模型就把这个模型记成「下一次新建节点的默认模型」。
   // 按字段名反推 kind 就够了（imageModel / videoModel / audioModel / textModel）。
   const rememberModel = (

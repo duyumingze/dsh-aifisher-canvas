@@ -173,6 +173,7 @@ import {
 } from '../../canvas-ui/canvas/CanvasProjectArchive';
 import { installCanvasKnife } from './knife';
 import { installCanvasGroupLink } from './groupLink';
+import { installOutpaintTierGuard } from '../../canvas-ui/canvas/outpaintGuard';
 
 interface Installer {
   name: string;
@@ -927,6 +928,9 @@ const INSTALLERS: Installer[] = [
   // ---- v1.124：节点组连线（组框右侧端口拖出 + 选中节点按 # 快速链接）----
   //     手势/浮层在 src/client/canvas/groupLink.ts；落线由 vendor 补丁 3.8ab 的桥落地
   { name: 'installCanvasGroupLink', install: installCanvasGroupLink },
+  // ---- v1.126：扩图档位护栏（换模型/改档位/恢复重试都不许把扩图草稿压到「扩图画面」以下）----
+  //     纯函数在 src/canvas-ui/canvas/outpaintGuard.ts；问它的是 vendor 的 updateCanvasNode
+  { name: 'installCanvasOutpaintTierGuard', install: installOutpaintTierGuard },
   // ---- v1.70：调色节点（Color Grade）→ 全屏合成器（Shift+A 加效果、Shift+点击接预览）----
   { name: 'installCanvasCompositor', install: installCanvasCompositorSupport },
   // ---- v1.87：拖入 .md / .txt → 文本节点（Markdown 在本机转富文档，不再走 host 拉纯文本）----

@@ -491,6 +491,22 @@ export type {
 } from '../../canvas-ui/canvas/CanvasOutpaint';
 
 /**
+ * 排查用 / 回归用：扩图档位护栏（v1.126）。
+ * 用户 2026-12-12 报「扩图会把图片压缩（1080 的 16:9 扩成 21:9 后中间那块掉到 720）」，
+ * 根因是生成节点的档位被换模型/调档写回到画面像素以下；这里导出判据本身，
+ * 真点击那条路（vendor 的 updateCanvasNode 问桥）由 test-canvas-outpaint 的 D 段守着。
+ */
+export {
+  guardCanvasPixels,
+  guardOutpaintTier,
+  guardTierPixels,
+  guardTierValue,
+  guardTiers,
+  installOutpaintTierGuard,
+  isOutpaintDraft,
+} from '../../canvas-ui/canvas/outpaintGuard';
+
+/**
  * 排查用 / 回归用：「新节点默认用上一次的模型」的纯逻辑（v1.40）。
  *
  * 与叠图切换、扩图同一条理由 —— 回归在**构建产物**上直接验「按 kind 分桶 / 只认还留在目录里的名字 /
