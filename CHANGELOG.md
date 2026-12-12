@@ -49,11 +49,11 @@ MJ 一个 Imagine 任务**固定返回 4 张候选**，`generateCount` 只决定
 的模型写，其余模型行为不变。
 
 回归：`test-canvas-model-hints` **41** 项（新增滑杆三层结构、vendor 补丁 3.20 锚点、MJ 条目
-`generateCount.default === 4`）；`test-cloud-channels-midjourney` 62 项全绿；全量 **66 套 3900 项**，
-唯一的红是 `test-canvas-markdown` 的 `getClientRects`（本机 jsdom 既有环境问题，单跑 70/70 全绿、
-本次没碰那段）；契约 21/21、smoke 59/59、typecheck 0 error。真机 `verify:slider`（headless Chrome +
-CDP）量真实像素：轨道有底色、值 2 时进度条停在 1/3、点 90% 处变 4 并铺满、节点数据写回 4、
-没存过值的节点显示默认 4；截图 `docs/shots/mj-slider-track.png`。
+`generateCount.default === 4`）；`test-cloud-channels-midjourney` 62 项全绿；最终构建上全量
+**66 套 3902 项 0 红**（`test-canvas-markdown` 的 `getClientRects` 是本机 jsdom 偶发环境问题，
+复跑 70/70 全绿，本次没碰那段）；契约 21/21、smoke 59/59、typecheck 0 error。真机 `verify:slider`
+（headless Chrome + CDP）量真实像素：轨道有底色、值 2 时进度条停在 1/3、点 90% 处变 4 并铺满、
+节点数据写回 4、没存过值的节点显示默认 4；截图 `docs/shots/mj-slider-track.png`。
 
 ## v1.127.0 — 2026-12-12
 
