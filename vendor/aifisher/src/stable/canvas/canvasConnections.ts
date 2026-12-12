@@ -19,6 +19,7 @@ const IMAGE_REFERENCE_NODE_TYPES = new Set([
   'Image Composite',
   'Color Grade',
   'Junction',
+  'Color Match',
   'ComfyUI',
 ]);
 
@@ -150,6 +151,11 @@ export function connectCanvasNodes<TNode extends CanvasConnectionNode>(
       parentIds.length < 10
         ? [...parentIds, options.parentId]
         : [...parentIds.slice(1), options.parentId];
+    parentIds.splice(0, parentIds.length, ...nextParentIds);
+  } else if (child.type === 'Color Match' && !parentIds.includes(options.parentId)) {
+    // 仿色只有两个槽：满了就顶掉第二张（参考），原片永远留在第 1 位。
+    const nextParentIds =
+      parentIds.length < 2 ? [...parentIds, options.parentId] : [parentIds[0], options.parentId];
     parentIds.splice(0, parentIds.length, ...nextParentIds);
   } else if (!parentIds.includes(options.parentId)) {
     parentIds.push(options.parentId);

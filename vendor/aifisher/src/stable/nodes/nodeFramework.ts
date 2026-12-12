@@ -252,6 +252,13 @@ const BASE_DEFINITIONS: readonly NodeDefinition[] = [
     initialStatus: 'success',
   },
   {
+    type: 'color-match',
+    category: 'tool',
+    inputs: [{ id: 'images', media: ['image'], required: true, multiple: true, maximum: 2 }],
+    outputs: [{ id: 'image', media: ['image'], multiple: true }],
+    initialStatus: 'idle',
+  },
+  {
     type: 'comfyui',
     category: 'workflow',
     inputs: [{ id: 'dynamic', media: ['any'], multiple: true }],
@@ -272,6 +279,7 @@ const STABLE_TYPE_ALIASES: Readonly<Record<string, string>> = {
   'Image Composite': 'image-composite',
   'Color Grade': 'color-grade',
   'Junction': 'junction',
+  'Color Match': 'color-match',
   ComfyUI: 'comfyui',
 };
 

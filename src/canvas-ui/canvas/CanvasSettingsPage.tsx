@@ -15,7 +15,7 @@
  * 页面只给宿主 div，挂载/卸载在下面的 effect 里做（见 SETTINGS_HOSTS）。
  *
  * ⚠️ hooks 必须用注入进来的 React（第一个参数）——产物里 React 有两份副本。
- * ⚠️ 结构契约（回归依赖）：`data-fisherai-settings-section="appearance|generation|services|data|other"`、
+ * ⚠️ 结构契约（回归依赖）：`data-fisherai-settings-section="appearance|generation|services|cli|data|other"`、
  * `data-fisherai-settings-nav`、`data-fisherai-settings-scale`、`data-fisherai-settings-theme`、
  * `data-fisherai-settings-grid-glow`、`data-fisherai-settings-background`、
  * `data-fisherai-settings-host="<id>"`、`data-fisherai-settings-profile`、
@@ -34,6 +34,7 @@ import {
   Plus as PlusIcon,
   RefreshCw as RefreshCwIcon,
   Settings as SettingsIcon,
+  Terminal as TerminalIcon,
   Trash2 as Trash2Icon,
   Upload as UploadIcon,
   Wand2 as Wand2Icon,
@@ -60,12 +61,16 @@ import {
   fetchComfyStatus,
   fetchDataDir,
   fetchDownloadSettings,
+  fetchGradeMirrorStatus,
   openDownloadDirectory,
+  probeGradeMirror,
+  saveGradeMirrorConfig,
   uploadBackground,
   type BackgroundInfo,
   type ComfyStatus,
   type DataDirInfo,
   type DownloadSettings,
+  type GradeMirrorStatus,
 } from './CanvasSettings';
 import {
   UI_SCALE_STEPS,
@@ -117,7 +122,7 @@ type Runtime = Pick<
   | 'useRef'
 >;
 
-type SectionId = 'appearance' | 'generation' | 'services' | 'data' | 'other';
+type SectionId = 'appearance' | 'generation' | 'services' | 'cli' | 'data' | 'other';
 
 /**
  * 从旧版设置对话框搬过来的面板（v1.85）。
@@ -189,6 +194,8 @@ const NAV: Array<{ id: SectionId; label: string; icon: unknown; group: string }>
   { id: 'appearance', label: '外观与主题', icon: PaletteIcon, group: '偏好' },
   { id: 'generation', label: '生成', icon: Wand2Icon, group: '工作' },
   { id: 'services', label: '服务与通道', icon: PlugIcon, group: '工作' },
+  // v1.130：CLI 工具单独一个分区 —— 用户 2026-12-12「在左侧目录里建一个分区，以后估计会有好几个CLI」
+  { id: 'cli', label: 'CLI 工具', icon: TerminalIcon, group: '工作' },
   { id: 'data', label: '项目与数据', icon: DatabaseIcon, group: '工作' },
   { id: 'other', label: '高级 / 关于', icon: InfoIcon, group: '其他' },
 ];
@@ -240,6 +247,12 @@ export function CanvasSettingsPage(react: Runtime, props: CanvasSettingsPageProp
   const [profileName, setProfileName] = react.useState('');
   const [avatarUrl, setAvatarUrl] = react.useState('');
   const [concurrency, setConcurrency] = react.useState(readGenerationConcurrency());
+  // 参考仿色（v1.130）：状态来自 host；输入框单独存一份草稿，失焦/回车才写回，
+  // 免得每敲一个字符就 POST 一次、还把光标位置冲掉。
+  const [gradeMirror, setGradeMirror] = react.useState<GradeMirrorStatus | null>(null);
+  const [gradeMirrorPath, setGradeMirrorPath] = react.useState('');
+  const [gradeMirrorNote, setGradeMirrorNote] = react.useState('');
+  const [gradeMirrorProbe, setGradeMirrorProbe] = react.useState('');
   const toastTimer = react.useRef<number | null>(null);
 
   const say = react.useCallback((message: string) => {
@@ -250,16 +263,19 @@ export function CanvasSettingsPage(react: Runtime, props: CanvasSettingsPageProp
   }, []);
 
   const reload = react.useCallback(async () => {
-    const [nextComfy, nextDir, nextDownloads, nextBackground] = await Promise.all([
+    const [nextComfy, nextDir, nextDownloads, nextBackground, nextGradeMirror] = await Promise.all([
       fetchComfyStatus(),
       fetchDataDir(),
       fetchDownloadSettings(),
       fetchBackground(),
+      fetchGradeMirrorStatus(),
     ]);
     setComfy(nextComfy);
     setDataDir(nextDir);
     setDownloads(nextDownloads);
     setBackground(nextBackground);
+    setGradeMirror(nextGradeMirror);
+    setGradeMirrorPath(nextGradeMirror?.configured ?? '');
     setLastModels({ image: lastModelFor('image'), video: lastModelFor('video') });
   }, []);
 
@@ -282,6 +298,84 @@ export function CanvasSettingsPage(react: Runtime, props: CanvasSettingsPageProp
       say(`并发生成数：${value} 路`);
     },
     [say],
+  );
+
+  /* ------------------- 参考仿色（GradeMirror 外挂 CLI，v1.130） ------------------- */
+
+  /**
+   * 写回一份仿色配置并刷新状态。
+   *
+   * 为什么每次都回读整份状态：`found` / `warning` 是**服务端探测**的结论（路径在不在盘上、
+   * 扫到了哪个候选），前端猜不出来。改完不回读，界面就会一次说「已保存」、一次说「没找到」。
+   */
+  const applyGradeMirror = react.useCallback(
+    async (patch: Record<string, unknown>, message: (next: GradeMirrorStatus) => string) => {
+      try {
+        const next = await saveGradeMirrorConfig(patch);
+        setGradeMirror(next);
+        setGradeMirrorPath(next.configured);
+        setGradeMirrorNote('');
+        say(message(next));
+        return next;
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        setGradeMirrorNote(reason);
+        say(reason);
+        return null;
+      }
+    },
+    [say],
+  );
+
+  const onGradeMirrorPath = react.useCallback(() => {
+    void applyGradeMirror({ cliPath: gradeMirrorPath.trim() }, (next) =>
+      next.found ? 'CLI 路径已保存（已找到 exe）' : '路径已保存，但这个路径上没找到 exe',
+    );
+  }, [applyGradeMirror, gradeMirrorPath]);
+
+  const onGradeMirrorDetect = react.useCallback(() => {
+    void applyGradeMirror({ cliPath: '' }, (next) =>
+      next.found ? `自动探测找到了：${next.cliPath}` : '自动探测没扫到，请手动填路径',
+    );
+  }, [applyGradeMirror]);
+
+  const onGradeMirrorProbe = react.useCallback(() => {
+    setGradeMirrorProbe('探测中…');
+    void probeGradeMirror().then((result) => setGradeMirrorProbe(result));
+  }, []);
+
+  /** 模式 / 路线 / 强度 / 超时都是一改就存（数字类在失焦或回车时存）。 */
+  const onGradeMirrorMode = react.useCallback(
+    (mode: 'fast' | 'fine') => {
+      void applyGradeMirror({ mode }, () => (mode === 'fast' ? '模式：快速' : '模式：精细'));
+    },
+    [applyGradeMirror],
+  );
+  const onGradeMirrorBackend = react.useCallback(
+    (backend: 'cpu' | 'gpu') => {
+      void applyGradeMirror(
+        { backend },
+        () => (backend === 'cpu' ? '计算路线：CPU' : '计算路线：GPU（需要兼容的 NVIDIA 显卡）'),
+      );
+    },
+    [applyGradeMirror],
+  );
+  const onGradeMirrorAlpha = react.useCallback(
+    (percent: string) => {
+      const value = Number(percent);
+      if (!Number.isFinite(value)) return;
+      const alpha = Math.min(1, Math.max(0, value / 100));
+      void applyGradeMirror({ alpha }, () => `仿色强度：${Math.round(alpha * 100)}%`);
+    },
+    [applyGradeMirror],
+  );
+  const onGradeMirrorTimeout = react.useCallback(
+    (minutes: string) => {
+      const value = Number(minutes);
+      if (!Number.isFinite(value) || value <= 0) return;
+      void applyGradeMirror({ timeoutMs: Math.round(value) * 60000 }, () => `超时：${Math.round(value)} 分钟`);
+    },
+    [applyGradeMirror],
   );
 
   /**
@@ -1330,7 +1424,7 @@ export function CanvasSettingsPage(react: Runtime, props: CanvasSettingsPageProp
     h(
       'div',
       { className: 'afg-sect-head' },
-      h('span', { className: 'afs-idx afg-mono' }, '04'),
+      h('span', { className: 'afs-idx afg-mono' }, '05'),
       h('h2', {}, '项目与数据'),
       h('span', { className: 'afg-hint' }, '存档与导出都写在本机；目录在下方「目录管理」里改'),
     ),
@@ -1458,8 +1552,248 @@ export function CanvasSettingsPage(react: Runtime, props: CanvasSettingsPageProp
     ),
   );
 
-  /* ------------------------------- 03 服务与通道 ------------------------------- */
+  /**
+   * 参考仿色（v1.130）—— GradeMirror 外挂 CLI 的指路面板。
+   *
+   * 为什么放在「服务与通道」而不是「生成」：它既不是模型也不是通道，是**本机的一个外部程序**，
+   * 和 ComfyUI 的本地服务同一类东西（装在哪、能不能跑、跑多慢）。
+   *
+   * 界面上故意把两件事分开说：
+   *   - `found`：host 是否真的在盘上摸到了 `GradeMirror-CLI.exe`（可以点「测试连接」验证）；
+   *   - `configured`：配置里写的路径（留空 = 自动扫常见位置）。
+   * 只有 configured 而没有 found 时，用户看到的是「你填的路径不存在」，不是「你没装」。
+   */
+  const gradeMirrorBlock = visible(
+    '参考仿色',
+    'GradeMirror 仿色 CLI 外部程序 参考图 匹配 调色 alpha 快速 精细 CPU GPU',
+  ) &&
+    h(
+      'div',
+      {
+        className: 'afs-host-block',
+        key: 'grade-mirror',
+        'data-fisherai-settings-grademirror': gradeMirror
+          ? gradeMirror.found
+            ? 'found'
+            : 'missing'
+          : 'unavailable',
+      },
+      h(
+        'div',
+        { className: 'afs-host-head' },
+        h(
+          'div',
+          { className: 'afs-row-main' },
+          h('div', { className: 'afs-row-t' }, '参考仿色（GradeMirror）'),
+          h(
+            'div',
+            { className: 'afs-row-h' },
+            '外部 CLI：解压 GradeMirror CPU 便携版后在这里指路；画布上建一个「仿色」节点，连两张图（第 1 张原片、第 2 张参考）点「仿色」就用它出图',
+          ),
+        ),
+      ),
+      h(
+        'div',
+        {
+          className: 'afs-row',
+          'data-fisherai-settings-grademirror-state': gradeMirror
+            ? gradeMirror.found
+              ? 'found'
+              : 'missing'
+            : 'unavailable',
+        },
+        h(
+          'div',
+          { className: 'afs-row-main' },
+          h(
+            'div',
+            { className: 'afs-row-t' },
+            gradeMirror
+              ? gradeMirror.found
+                ? 'CLI 已就绪'
+                : '还没找到 CLI'
+              : '本机服务还没加载这块',
+          ),
+          h(
+            'div',
+            { className: 'afs-row-h' },
+            gradeMirror
+              ? gradeMirror.found
+                ? gradeMirror.cliPath
+                : gradeMirror.warning || '先解压便携版，或把 exe 的完整路径填到下面'
+              : '插件 host 半还没重启：重启一次 DSH 再打开这一页',
+          ),
+        ),
+        h(
+          'div',
+          { className: 'afs-row-ctl' },
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'afg-btn afg-sm',
+              'data-fisherai-settings-grademirror-probe': 'true',
+              disabled: !gradeMirror,
+              onClick: onGradeMirrorProbe,
+            },
+            '测试连接',
+          ),
+          gradeMirrorProbe ? h('span', { className: 'afg-f11 afg-dim' }, gradeMirrorProbe) : null,
+        ),
+      ),
+      h(
+        'div',
+        { className: 'afs-row', key: 'grade-mirror-path' },
+        h(
+          'div',
+          { className: 'afs-row-main' },
+          h('div', { className: 'afs-row-t' }, 'CLI 路径'),
+          h(
+            'div',
+            { className: 'afs-row-h' },
+            `留空 = 自动扫常见位置；配置写在 ${gradeMirror?.configPath || '<数据目录>/grademirror.json'}`,
+          ),
+        ),
+        h(
+          'div',
+          { className: 'afs-row-ctl' },
+          h('input', {
+            type: 'text',
+            className: 'afs-input afs-input-wide',
+            value: gradeMirrorPath,
+            placeholder: 'D:\\…\\GradeMirror-CPU\\GradeMirror-CLI.exe',
+            spellCheck: false,
+            'aria-label': 'GradeMirror CLI 路径',
+            'data-fisherai-settings-grademirror-path': 'true',
+            onChange: (event: ReactTypes.ChangeEvent<HTMLInputElement>) =>
+              setGradeMirrorPath(event.target.value),
+            onKeyDown: (event: ReactTypes.KeyboardEvent<HTMLInputElement>) => {
+              if (event.key === 'Enter') onGradeMirrorPath();
+            },
+            onBlur: onGradeMirrorPath,
+          }),
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'afg-btn afg-sm afg-ghost',
+              'data-fisherai-settings-grademirror-detect': 'true',
+              onClick: onGradeMirrorDetect,
+            },
+            '自动探测',
+          ),
+        ),
+      ),
+      h(
+        'div',
+        { className: 'afs-row', key: 'grade-mirror-mode' },
+        h(
+          'div',
+          { className: 'afs-row-main' },
+          h('div', { className: 'afs-row-t' }, '模式与计算路线'),
+          h(
+            'div',
+            { className: 'afs-row-h' },
+            '快速够筛参考；精细会补局部色差但慢得多（24MP 在 CPU 上约 24 分钟）；GPU 需要兼容的 NVIDIA 显卡',
+          ),
+        ),
+        h(
+          'div',
+          { className: 'afs-row-ctl' },
+          h(
+            'div',
+            { className: 'afs-opts' },
+            ...(['fast', 'fine'] as const).map((mode) =>
+              h(
+                'button',
+                {
+                  key: mode,
+                  type: 'button',
+                  'data-fisherai-settings-grademirror-mode': mode,
+                  'aria-pressed': gradeMirror?.mode === mode,
+                  className: gradeMirror?.mode === mode ? 'afs-opt afg-on' : 'afs-opt',
+                  disabled: !gradeMirror,
+                  onClick: () => onGradeMirrorMode(mode),
+                },
+                mode === 'fast' ? '快速' : '精细',
+              ),
+            ),
+          ),
+          h(
+            'div',
+            { className: 'afs-opts' },
+            ...(['cpu', 'gpu'] as const).map((backend) =>
+              h(
+                'button',
+                {
+                  key: backend,
+                  type: 'button',
+                  'data-fisherai-settings-grademirror-backend': backend,
+                  'aria-pressed': gradeMirror?.backend === backend,
+                  className: gradeMirror?.backend === backend ? 'afs-opt afg-on' : 'afs-opt',
+                  disabled: !gradeMirror,
+                  onClick: () => onGradeMirrorBackend(backend),
+                },
+                backend === 'cpu' ? 'CPU' : 'GPU',
+              ),
+            ),
+          ),
+        ),
+      ),
+      h(
+        'div',
+        { className: 'afs-row', key: 'grade-mirror-limit' },
+        h(
+          'div',
+          { className: 'afs-row-main' },
+          h('div', { className: 'afs-row-t' }, '强度与超时'),
+          h(
+            'div',
+            { className: 'afs-row-h' },
+            '强度 = GradeMirror 的 --alpha（100% 全量）；超时到了就中止作业，精细模式大图可以调大',
+          ),
+        ),
+        h(
+          'div',
+          { className: 'afs-row-ctl' },
+          h('span', { className: 'afg-f11 afg-dim' }, '强度'),
+          h('input', {
+            type: 'number',
+            className: 'afs-input afs-num',
+            min: 0,
+            max: 100,
+            step: 5,
+            key: `gm-alpha-${gradeMirror?.alpha ?? 1}`,
+            defaultValue: Math.round((gradeMirror?.alpha ?? 1) * 100),
+            'aria-label': '仿色强度（%）',
+            'data-fisherai-settings-grademirror-alpha': 'true',
+            disabled: !gradeMirror,
+            onBlur: (event: ReactTypes.FocusEvent<HTMLInputElement>) =>
+              onGradeMirrorAlpha(event.target.value),
+          }),
+          h('span', { className: 'afg-f11 afg-dim' }, '%'),
+          h('span', { className: 'afg-f11 afg-dim' }, '超时'),
+          h('input', {
+            type: 'number',
+            className: 'afs-input afs-num',
+            min: 1,
+            max: 240,
+            step: 5,
+            key: `gm-timeout-${gradeMirror?.timeoutMinutes ?? 45}`,
+            defaultValue: gradeMirror?.timeoutMinutes ?? 45,
+            'aria-label': '仿色超时（分钟）',
+            'data-fisherai-settings-grademirror-timeout': 'true',
+            disabled: !gradeMirror,
+            onBlur: (event: ReactTypes.FocusEvent<HTMLInputElement>) =>
+              onGradeMirrorTimeout(event.target.value),
+          }),
+          h('span', { className: 'afg-f11 afg-dim' }, '分钟'),
+        ),
+      ),
+      gradeMirrorNote ? h('div', { className: 'afs-row-h' }, gradeMirrorNote) : null,
+    );
 
+  /* ------------------------------- 03 服务与通道 ------------------------------- */
   const servicesSection = h(
     'section',
     { className: 'afs-sect', 'data-fisherai-settings-section': 'services' },
@@ -1516,6 +1850,30 @@ export function CanvasSettingsPage(react: Runtime, props: CanvasSettingsPageProp
         }),
       ),
     ),
+  );
+
+  /* ------------------------------- 04 CLI 工具 ------------------------------- */
+
+  /**
+   * CLI 工具分区（v1.130）。
+   *
+   * 用户 2026-12-12：「在左侧目录里建一个分区，以后估计会有好几个CLI」——
+   * 所以这里不是「GradeMirror 一页」，而是**一块一块往下排**：每个外部命令行工具一个
+   * `afs-host-block`（标题 + 一句话说明 + 自己的状态/路径/参数行），今天只有一个。
+   * 加新 CLI 的姿势：照着 gradeMirrorBlock 再写一块，塞进下面的 rows 数组即可；
+   * 状态一律走「host 探测 → data-fisherai-settings-<name> 记录状态」，界面不自己猜。
+   */
+  const cliSection = h(
+    'section',
+    { className: 'afs-sect', 'data-fisherai-settings-section': 'cli' },
+    h(
+      'div',
+      { className: 'afg-sect-head' },
+      h('span', { className: 'afs-idx afg-mono' }, '04'),
+      h('h2', {}, 'CLI 工具'),
+      h('span', { className: 'afg-hint' }, '本机外部命令行程序：先在这里指路，再去画布上用'),
+    ),
+    h('div', { className: 'afs-rows' }, gradeMirrorBlock),
   );
 
   /* ------------------------------- 05 高级 / 关于 ------------------------------- */
@@ -1597,7 +1955,7 @@ export function CanvasSettingsPage(react: Runtime, props: CanvasSettingsPageProp
     h(
       'div',
       { className: 'afg-sect-head' },
-      h('span', { className: 'afs-idx afg-mono' }, '05'),
+      h('span', { className: 'afs-idx afg-mono' }, '06'),
       h('h2', {}, '高级与关于'),
       h('span', { className: 'afg-hint' }, '个人资料、项目库入口与检查更新'),
     ),
@@ -1716,6 +2074,7 @@ export function CanvasSettingsPage(react: Runtime, props: CanvasSettingsPageProp
     appearanceSection,
     generationSection,
     servicesSection,
+    cliSection,
     dataSection,
     otherSection,
     h(

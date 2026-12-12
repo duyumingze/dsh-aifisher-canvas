@@ -30,6 +30,9 @@ const ALIASES: Record<string, string> = {
   brightnessContrast: 'lddbd brightness contrast 亮度对比度',
   exposure: 'bg exposure 曝光',
   gamma: 'gamma 伽马',
+  // LUT（v1.132）：用户搜「lut」「套色」「滤镜」都要能出来；「仿色」两个字也指过来
+  // （画布主层的仿色节点是 GradeMirror，这里指的是套 LUT / 拟 LUT 的那一支）。
+  lut3d: 'lut cube 3dlut lut3d 套色 滤镜 仿色 色彩查找',
   mix: 'hh mix blend 混合',
   alphaOver: 'alpha sd alphaover over 上叠 叠加',
   blur: 'mh blur 模糊',

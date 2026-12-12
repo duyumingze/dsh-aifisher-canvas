@@ -104,6 +104,14 @@ const NODE_ENTRIES: ReadonlyArray<Omit<CanvasNodeSearchEntry, 'id'>> = [
     group: '节点',
   },
   {
+    // v1.131：仿色（Color Match）—— 独立节点：第 1 张原片、第 2 张参考，交给本机 GradeMirror CLI
+    type: 'Color Match',
+    label: '仿色',
+    description: '两张图：第 1 张原片、第 2 张参考，把参考的色调搬到原片上',
+    keywords: ['color', 'match', 'grademirror', 'fangse', 'fs', '仿色', '匹配', '参考', '色调', '配色', 'mood'],
+    group: '节点',
+  },
+  {
     // v1.71：转接节点 —— 多数时候由 Shift+右键划选自动插入，这里留一个手动入口
     type: 'Junction',
     label: '转接',

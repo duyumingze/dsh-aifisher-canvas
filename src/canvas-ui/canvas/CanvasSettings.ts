@@ -197,8 +197,91 @@ export async function clearBackground(): Promise<void> {
   if (!response.ok) throw new Error(`清除背景失败（HTTP ${response.status}）`);
 }
 
-/** 复制一段文本（路径行用；剪贴板不可用时退回一个可选中文本的兜底）。 */
-export async function copyText(text: string): Promise<boolean> {
+/* ------------------------- 参考仿色（GradeMirror 外挂 CLI，v1.130） ------------------------- */
+
+/**
+ * 一台机器上「能不能跑仿色」的全部可读状态。
+ *
+ * `found` 与 `configured` 必须分开：前者是**探测结果**（路径真的在盘上才算找到），
+ * 后者是**配置里写了什么**。只有后者有值时，说明用户填的路径不存在 —— 这两种情况
+ * 在界面上要给不同的话，否则用户看到「没找到」会以为是没装。
+ */
+export interface GradeMirrorStatus {
+  found: boolean;
+  cliPath: string;
+  configured: string;
+  configPath: string;
+  warning: string;
+  mode: 'fast' | 'fine';
+  backend: 'cpu' | 'gpu';
+  /** 0–1（界面按百分比显示）。 */
+  alpha: number;
+  timeoutMinutes: number;
+}
+
+/** 配置里的字段可能缺、也可能是脏数据：一律夹到界面能显示的范围。 */
+function readGradeMirrorStatus(data: Record<string, unknown>): GradeMirrorStatus {
+  const config = (data.config ?? {}) as Record<string, unknown>;
+  const alpha = typeof config.alpha === 'number' && Number.isFinite(config.alpha) ? config.alpha : 1;
+  const timeoutMs =
+    typeof config.timeoutMs === 'number' && config.timeoutMs > 0 ? config.timeoutMs : 45 * 60 * 1000;
+  return {
+    found: data.found === true,
+    cliPath: typeof data.cliPath === 'string' ? data.cliPath : '',
+    configured: typeof data.configured === 'string' ? data.configured : '',
+    configPath: typeof data.configPath === 'string' ? data.configPath : '',
+    warning: typeof data.warning === 'string' ? data.warning : '',
+    mode: config.mode === 'fine' ? 'fine' : 'fast',
+    backend: config.backend === 'gpu' ? 'gpu' : 'cpu',
+    alpha: Math.min(1, Math.max(0, alpha)),
+    timeoutMinutes: Math.max(1, Math.round(timeoutMs / 60000)),
+  };
+}
+
+/** 读状态。host 没重启（没有 /grademirror 路由）时返回 null，界面显示「先重启 DSH」。 */
+export async function fetchGradeMirrorStatus(): Promise<GradeMirrorStatus | null> {
+  try {
+    const response = await fetch(`${SETTINGS_API}/grademirror`);
+    if (!response.ok) return null;
+    return readGradeMirrorStatus(await readJson(response));
+  } catch {
+    return null;
+  }
+}
+
+/** 改配置（只传要改的字段），返回改完的最新状态；失败抛出可读原因。 */
+export async function saveGradeMirrorConfig(
+  patch: Record<string, unknown>,
+): Promise<GradeMirrorStatus> {
+  const response = await fetch(`${SETTINGS_API}/grademirror/config`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch),
+  });
+  const data = await readJson(response);
+  if (!response.ok) {
+    throw new Error(typeof data.error === 'string' ? data.error : `保存失败（HTTP ${response.status}）`);
+  }
+  return readGradeMirrorStatus(data);
+}
+
+/** `doctor --json` 探活：返回一句话结论，直接贴到界面上。 */
+export async function probeGradeMirror(): Promise<string> {
+  try {
+    const response = await fetch(`${SETTINGS_API}/grademirror/probe`, { method: 'POST' });
+    const data = await readJson(response);
+    if (response.ok && data.ok === true) {
+      return `能跑：${typeof data.cliPath === 'string' ? data.cliPath : 'GradeMirror-CLI'}`;
+    }
+    const reason = typeof data.error === 'string' && data.error ? data.error : `HTTP ${response.status}`;
+    const output = typeof data.output === 'string' && data.output ? ` · ${data.output}` : '';
+    return `不能跑：${reason}${output}`;
+  } catch (error) {
+    return `不能跑：${error instanceof Error ? error.message : String(error)}`;
+  }
+}
+
+/** 复制一段文本（路径行用；剪贴板不可用时退回一个可选中文本的兜底）。 */export async function copyText(text: string): Promise<boolean> {
   try {
     if (navigator.clipboard?.writeText) {
       await navigator.clipboard.writeText(text);

@@ -96,7 +96,7 @@ prepareGeneration{revision, nodeIds}    # ≤20 节点、ΣgenerateCount ≤100
 
 ### 七、能力替换表（正文承诺 → 画布现实）
 
-| 正文说 | 画布 v1.128.0 现实 | 替代 |
+| 正文说 | 画布 v1.128.0 实测（v1.129 起未变） | 替代 |
 | --- | --- | --- |
 | GPT Image edits / mask 局部重绘 | 节点只有 t2i/i2i/图层拆分，没有 mask 字段 | 编辑类模型 i2i + 文字指令「只改 X，保留 Y」，并接受它会整图重画 |
 | `background=transparent` 透明底 | 字段不可达，configure 会 `INVALID` | 纯色底（与主体反差大）+ 后期抠图，交付时写明 |

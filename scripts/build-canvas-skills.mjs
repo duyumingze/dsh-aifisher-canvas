@@ -17,9 +17,11 @@
  *   node scripts/build-canvas-skills.mjs                 # 输出到 .dsh-tmp/skills（暂存）
  *   node scripts/build-canvas-skills.mjs --out <dir>     # 输出到指定目录（如 ~/.dsh/skills）
  *   node scripts/build-canvas-skills.mjs --only <name>   # 只重建一个（不动其它同目录技能）
+ *   node scripts/build-canvas-skills.mjs --manifest <json>  # 追加「外挂」技能清单（私有技能不入库，见 loadManifest）
  *
  * 源文件路径可用环境变量覆盖：
- *   XIAOMO_STORYBOARD_SRC / XIAOMO_ASSETS_SRC / MOKE_WORLDBUILDING_SRC / IDEA_TO_SCRIPT_SRC / IMAGE_STUDIO_SRC。
+ *   XIAOMO_STORYBOARD_SRC / XIAOMO_ASSETS_SRC / MOKE_WORLDBUILDING_SRC / IDEA_TO_SCRIPT_SRC / IMAGE_STUDIO_SRC；
+ *   CANVAS_SKILLS_MANIFEST = 外挂清单路径（等价于 --manifest）。
  */
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -65,6 +67,51 @@ const SOURCES = [
     suffix: '（画布版：文末追加 canvas-gen/v1 派发单，模型名与参数以画布 models 实查为准、参考图走上游连线；执行动作见 references/canvas-execution.md）',
   },
 ];
+
+/**
+ * 外挂（私有）技能：**源码不在本仓库**，只在本机知识库里。
+ *
+ * 用 `--manifest <清单.json>` 或环境变量 `CANVAS_SKILLS_MANIFEST` 挂进来，清单形如：
+ *   { "skills": [
+ *       { "kind": "plain", "name": "<技能名>", "src": "原件/<目录>", "copyDirs": ["references"] },
+ *       { "src": "原件/<文件>.md", "adapter": "<相对本仓库的适配层>", "copyDirs": ["references"] }
+ *   ] }
+ *
+ * `src` / `adapter` 的相对路径按**清单所在目录**解析（不是 cwd）；绝对路径照用。
+ * 条目字段与内置 SOURCES 完全一致，只是 `kind` 缺省是「原件 + 适配层」那一类。
+ *
+ * 为什么要有这层：有些技能只想自己用、不打算跟着仓库开源。把它们放在知识库里 + 一份清单，
+ * 公开仓库只留这个通用挂载口，不含任何私有内容。
+ */
+function loadManifest(manifestPath) {
+  const absManifest = path.resolve(manifestPath);
+  let raw;
+  try {
+    raw = readFileSync(absManifest, 'utf8');
+  } catch (error) {
+    fail(`读不到外挂清单 ${absManifest}：${error.message}`);
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw.replace(/^\uFEFF/, ''));
+  } catch (error) {
+    fail(`外挂清单不是合法 JSON（${absManifest}）：${error.message}`);
+  }
+  const list = Array.isArray(parsed) ? parsed : parsed.skills;
+  if (!Array.isArray(list) || list.length === 0) fail(`外挂清单里没有 skills[] 条目：${absManifest}`);
+  const baseDir = path.dirname(absManifest);
+  return list.map((item, index) => {
+    if (!item?.src) fail(`外挂清单第 ${index + 1} 条缺少 src：${absManifest}`);
+    const resolve = (p) => (p ? (path.isAbsolute(p) ? p : path.resolve(baseDir, p)) : p);
+    return {
+      ...item,
+      src: resolve(item.src),
+      adapter: item.adapter ? resolve(item.adapter) : null,
+      copyDirs: item.copyDirs ?? [],
+      fromManifest: absManifest,
+    };
+  });
+}
 
 function fail(message) {
   console.error(`✗ ${message}`);
@@ -159,16 +206,71 @@ function buildOne(entry, source, outDir) {
   return { name: source.name, out: path.join(dir, 'SKILL.md'), bytes: Buffer.byteLength(content, 'utf8'), copied };
 }
 
+/**
+ * 系统层技能（kind:'plain'）：源本身就是成品技能目录（自带 frontmatter 与 references/），
+ * 原样整份复制，不重写 frontmatter、不拼接适配层。
+ *
+ * 为什么不走 buildOne：这类技能的适配层是**分阶段**的（references/adapter-N-*.md），
+ * 由 SKILL.md 按需加载；把它拼到正文末尾反而会让它无条件进上下文，等于白做了渐进加载。
+ */
+function buildPlain(entry, outDir) {
+  const srcDir = path.resolve(entry.src);
+  const skillFile = path.join(srcDir, 'SKILL.md');
+  const skillBody = readFileSync(skillFile, 'utf8').replace(/^\uFEFF/, '');
+  const { meta } = splitFrontmatter(skillBody, path.basename(skillFile));
+  const name = entry.name ?? unquote(readField(meta, 'name', path.basename(skillFile)));
+  if (!/^[a-z0-9][a-z0-9-]*$/.test(name)) fail(`${path.basename(skillFile)}：name「${name}」不是 kebab-case`);
+
+  const dir = path.join(outDir, name);
+  mkdirSync(dir, { recursive: true });
+  cpSync(skillFile, path.join(dir, 'SKILL.md'));
+  const copied = [];
+  for (const sub of entry.copyDirs ?? []) {
+    const from = path.join(srcDir, sub);
+    if (!existsSync(from) || !statSync(from).isDirectory()) {
+      fail(`${name}：声明了 copyDirs:['${sub}']，但源目录里没有这个文件夹（${from}）`);
+    }
+    cpSync(from, path.join(dir, sub), { recursive: true });
+    copied.push(
+      ...readdirSync(from, { recursive: true })
+        .map((file) => `${sub}/${file}`.replace(/\\/g, '/'))
+        .filter((file) => statSync(path.join(srcDir, ...file.split('/'))).isFile()),
+    );
+  }
+  return { name, out: path.join(dir, 'SKILL.md'), bytes: Buffer.byteLength(skillBody, 'utf8'), copied };
+}
+
 function parseArgs(argv) {
   const outIndex = argv.indexOf('--out');
   const outDir = outIndex === -1 ? path.join(ROOT, '.dsh-tmp', 'skills') : path.resolve(argv[outIndex + 1] ?? fail('--out 后面要跟目录'));
   const onlyIndex = argv.indexOf('--only');
   const only = onlyIndex === -1 ? '' : (argv[onlyIndex + 1] ?? fail('--only 后面要跟技能名'));
-  return { outDir, only };
+  const manifestIndex = argv.indexOf('--manifest');
+  const manifest = manifestIndex === -1
+    ? (process.env.CANVAS_SKILLS_MANIFEST ?? '')
+    : (argv[manifestIndex + 1] ?? fail('--manifest 后面要跟清单 json 路径'));
+  return { outDir, only, manifest };
 }
 
-const { outDir, only } = parseArgs(process.argv.slice(2));
-const sources = SOURCES.map((entry) => ({ entry, source: readSource(entry) }));
+const { outDir, only, manifest } = parseArgs(process.argv.slice(2));
+
+// 外挂技能清单（私有，不入库）：条目与内置 SOURCES 同构，追加在后面。
+if (manifest) {
+  const extra = loadManifest(manifest);
+  SOURCES.push(...extra);
+  console.log(`＋ 外挂清单 ${path.resolve(manifest)}：${extra.length} 个技能（${extra.map((entry) => entry.name ?? path.basename(entry.src)).join('、')}）`);
+}
+
+// plain 类用源目录里的 SKILL.md 认名字（它没有「原件 + 适配层」两段式），其余走 readSource。
+const sources = SOURCES.map((entry) => {
+  if (entry.kind === 'plain') {
+    const skillFile = path.join(path.resolve(entry.src), 'SKILL.md');
+    const text = readFileSync(skillFile, 'utf8').replace(/^\uFEFF/, '');
+    const { meta } = splitFrontmatter(text, path.basename(skillFile));
+    return { entry, source: { name: entry.name ?? unquote(readField(meta, 'name', path.basename(skillFile))) } };
+  }
+  return { entry, source: readSource(entry) };
+});
 
 if (only) {
   const picked = sources.filter(({ source }) => source.name === only);
@@ -179,7 +281,7 @@ if (only) {
 
 mkdirSync(outDir, { recursive: true });
 for (const { entry, source } of sources) {
-  const result = buildOne(entry, source, outDir);
+  const result = entry.kind === 'plain' ? buildPlain(entry, outDir) : buildOne(entry, source, outDir);
   const refs = result.copied.length ? `，附带 ${result.copied.length} 个文件（${result.copied.join('、')}）` : '';
   console.log(`✓ ${result.name} → ${result.out}（${(result.bytes / 1024).toFixed(1)} KB${refs}）`);
 }

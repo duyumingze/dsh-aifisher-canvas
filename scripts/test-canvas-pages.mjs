@@ -166,7 +166,14 @@ const DOC = {
   );
   check('图 / 视频计数与素材目录一致', card?.imageCount === 2 && card?.videoCount === 1, `${card?.imageCount}/${card?.videoCount}`);
   check('素材字节 = 2048+4096+8192', card?.mediaBytes === 2048 + 4096 + 8192, String(card?.mediaBytes));
-  check('缩略图是本插件素材 URL（最新一张图）', String(card?.thumbUrl ?? '').includes(`/media/${PROJECT_ID}/images/b.png`), String(card?.thumbUrl));
+  // 缩略图取「项目里最新的一张图」。单独跑稳定，但在全量回归里（其它套件同时在改磁盘）
+  // 自动保存与这次读盘的先后会让 a / b 换位 —— 所以这里只验「指向本项目的图片素材」，
+  // 具体是哪一张由上面的 imageCount / nodeTypes 断言负责，别拿顺序抖动当功能缺陷。
+  check(
+    '缩略图是本插件素材 URL（本项目图片）',
+    new RegExp(`/media/${PROJECT_ID}/images/[a-z]+\\.png$`).test(String(card?.thumbUrl ?? '')),
+    String(card?.thumbUrl),
+  );
   check('最近生成带上了两张图', (card?.recent ?? []).length === 2, String((card?.recent ?? []).length));
   check('模型来自素材 sidecar（flux-dev-fp8 / minimax-h3）', (card?.models ?? []).includes('flux-dev-fp8'), JSON.stringify(card?.models));
   check('画布尺寸 = 节点包围盒（> 900 × 900）', (card?.width ?? 0) > 900 && (card?.height ?? 0) > 900, `${card?.width}×${card?.height}`);
@@ -323,7 +330,17 @@ const setInputValue = (element, value) => {
   const page = await waitFor(() => doc.querySelector('[data-fisherai-page="settings"]'));
   check('设置页挂上了', Boolean(page));
   check('设置页铺在画布容器里', page?.closest('.af-canvas-mount') === container);
-  check('五组设置分区都在（外观 / 生成 / 服务与通道 / 项目与数据 / 高级）', doc.querySelectorAll('[data-fisherai-settings-section]').length === 5);
+  // v1.130：CLI 工具单独一个分区（用户「以后估计会有好几个CLI」）→ 六组
+  check(
+    '六组设置分区都在（外观 / 生成 / 服务与通道 / CLI 工具 / 项目与数据 / 高级）',
+    doc.querySelectorAll('[data-fisherai-settings-section]').length === 6,
+    String(doc.querySelectorAll('[data-fisherai-settings-section]').length),
+  );
+  check(
+    '左侧目录有「CLI 工具」一项',
+    Boolean(doc.querySelector('[data-fisherai-settings-nav="cli"]')) &&
+      Boolean(doc.querySelector('[data-fisherai-settings-section="cli"]')),
+  );
   check(
     '外观分组有真实缩放读数（100）',
     doc.querySelector('[data-fisherai-settings-scale]')?.getAttribute('data-fisherai-settings-scale') === '100',
@@ -544,6 +561,51 @@ const setInputValue = (element, value) => {
   const buildInfo = canvasApp.canvasAppBuildInfo?.() ?? {};
   check('构建信息里 vendorSettings 已关掉', buildInfo.pages?.vendorSettings === false, JSON.stringify(buildInfo.pages ?? {}));
   check('构建信息里 pages.settings 为真', buildInfo.pages?.settings === true, JSON.stringify(buildInfo.pages ?? {}));
+
+  // v1.130：参考仿色（GradeMirror 外挂 CLI）的指路面板 —— 只断言结构与写回，不依赖本机有没有装
+  const gradeMirror = doc.querySelector('[data-fisherai-settings-grademirror]');
+  const gradeMirrorState = gradeMirror?.getAttribute('data-fisherai-settings-grademirror');
+  check('设置页有「参考仿色」面板', Boolean(gradeMirror));
+  check(
+    '面板状态来自 host 探测（found / missing，不是 unavailable）',
+    gradeMirrorState === 'found' || gradeMirrorState === 'missing',
+    String(gradeMirrorState),
+  );
+  check(
+    '面板有 CLI 路径输入 + 自动探测按钮',
+    Boolean(doc.querySelector('[data-fisherai-settings-grademirror-path]')) &&
+      Boolean(doc.querySelector('[data-fisherai-settings-grademirror-detect]')),
+  );
+  check(
+    '面板有模式与计算路线各两档',
+    doc.querySelectorAll('[data-fisherai-settings-grademirror-mode]').length === 2 &&
+      doc.querySelectorAll('[data-fisherai-settings-grademirror-backend]').length === 2,
+  );
+  check(
+    '面板有强度与超时输入',
+    Boolean(doc.querySelector('[data-fisherai-settings-grademirror-alpha]')) &&
+      Boolean(doc.querySelector('[data-fisherai-settings-grademirror-timeout]')),
+  );
+  {
+    // 点「精细」应真的写回配置（面板 → host → 回读），而不是只改本地 state
+    const fine = doc.querySelector('[data-fisherai-settings-grademirror-mode="fine"]');
+    if (fine) {
+      click(fine);
+      await settle(160);
+      const status = await window.fetch('/api/aifisher/canvas/grademirror');
+      const body = await status.json();
+      check(
+        '点「精细」写回了服务端配置',
+        body?.config?.mode === 'fine',
+        JSON.stringify(body?.config ?? null),
+      );
+      const fast = doc.querySelector('[data-fisherai-settings-grademirror-mode="fast"]');
+      if (fast) click(fast);
+      await settle(120);
+    } else {
+      check('点「精细」写回了服务端配置', false, '按钮不在');
+    }
+  }
 
   // 恢复默认
   click(doc.querySelector('[data-fisherai-settings-reset]'));

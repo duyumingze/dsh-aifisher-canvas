@@ -362,7 +362,7 @@ export function CanvasColorGradeNode(
             React.createElement(
               'div',
               { className: 'text-[10px] text-[var(--af-text-muted)]' },
-              images.length ? '双击打开合成器' : '把图像连进来',
+              images.length ? '双击打开合成器 · 两张可仿色' : '把图像连进来',
             ),
           ),
       React.createElement(
@@ -435,6 +435,194 @@ export function CanvasJunctionNode(
               background: 'var(--af-text-muted)',
             },
           }),
+    ),
+  );
+}
+
+/**
+ * 仿色节点（dsh-aifisher-canvas v1.131）—— 独立成节点，不占调色（合成器）卡片的位置。
+ * 只认前两个输入口：第 1 张=原片，第 2 张=调色参考；点了交给本机 GradeMirror CLI 算。
+ * 结果直接写回本节点的 resultUrl：卡片显示成品，下游把它当图像来源用。
+ */
+export function CanvasColorMatchNode(
+  React: Runtime,
+  props: Props,
+  { Frame, Header, Empty }: Components,
+) {
+  const images = imagesOf(props.connectedImageNodes, 2);
+  const data = props.data as NodeData & {
+    resultUrl?: string;
+    projectId?: string;
+    matchState?: string;
+    matchMessage?: string;
+  };
+  const resultUrl = typeof data.resultUrl === 'string' ? data.resultUrl : '';
+  const matchState = typeof data.matchState === 'string' ? data.matchState : '';
+  const matchMessage = typeof data.matchMessage === 'string' ? data.matchMessage : '';
+  const update = props.onUpdate as
+    | ((id: string, patch: Record<string, unknown>) => void)
+    | undefined;
+  /**
+   * v1.132：旧节点的 projectId 可能是空的（搜索面板建的节点以前不带项目 id），
+   * host 侧 /grademirror/fit 需要它 —— 从上游素材 URL 里认项目
+   * （形如 /api/aifisher/canvas/media/<projectId>/images/...），这样不用重建节点。
+   */
+  const projectOf = (node?: { url?: string }) => {
+    const url = node?.url || '';
+    const marker = '/media/';
+    const at = url.indexOf(marker);
+    if (at < 0) return undefined;
+    const rest = url.slice(at + marker.length);
+    const end = rest.indexOf('/');
+    const id = end < 0 ? rest : rest.slice(0, end);
+    return id || undefined;
+  };
+  const projectId =
+    (typeof data.projectId === 'string' && data.projectId) ||
+    projectOf(images[0]) ||
+    projectOf(images[1]);
+  const ready = images.length >= 2;
+  const runMatch = (event: { stopPropagation(): void }) => {
+    event.stopPropagation();
+    if (!ready) {
+      update?.(data.id, {
+        matchState: 'error',
+        matchMessage: '先连两张图：第 1 张原片、第 2 张参考',
+      });
+      return;
+    }
+    const bridge = (window as unknown as {
+      __FISHERAI_GRADEMIRROR__?: { run(options: Record<string, unknown>): void };
+    }).__FISHERAI_GRADEMIRROR__;
+    if (!bridge?.run) {
+      update?.(data.id, { matchState: 'error', matchMessage: '本页没加载仿色桥，刷新画布页再试' });
+      return;
+    }
+    update?.(data.id, { matchState: 'running', matchMessage: '已交给 GradeMirror…' });
+    bridge.run({
+      nodeId: data.id,
+      projectId,
+      sourceUrl: images[0].url,
+      referenceUrl: images[1].url,
+      onState: ({ message }: { message: string }) => {
+        update?.(data.id, { matchState: 'running', matchMessage: message });
+      },
+      onDone: ({ url, elapsedMs }: { url: string; elapsedMs?: number }) => {
+        const seconds = elapsedMs ? Math.round(elapsedMs / 1000) : 0;
+        update?.(data.id, {
+          resultUrl: url,
+          resultUrls: [url],
+          status: 'success',
+          matchState: 'done',
+          matchMessage: seconds ? '仿色完成 · ' + seconds + 's' : '仿色完成',
+        });
+      },
+      onError: ({ message }: { message: string }) => {
+        update?.(data.id, { matchState: 'error', matchMessage: message });
+      },
+    });
+  };
+  const slot = (label: string, index: number) =>
+    React.createElement(
+      'div',
+      { key: label, className: 'flex flex-col items-center gap-1' },
+      React.createElement(
+        'div',
+        {
+          title: label + '（第 ' + (index + 1) + ' 个输入口）',
+          className:
+            'flex h-9 w-9 items-center justify-center overflow-hidden rounded border border-[var(--af-border-control)] bg-[var(--af-surface-raised)] text-[9px] text-[var(--af-text-muted)]',
+        },
+        images[index]?.url
+          ? React.createElement('img', {
+              src: images[index].url,
+              alt: label,
+              draggable: false,
+              className: 'h-full w-full object-cover pointer-events-none',
+            })
+          : index + 1,
+      ),
+      React.createElement(
+        'span',
+        { className: 'text-[9px] text-[var(--af-text-muted)]' },
+        label,
+      ),
+    );
+  return React.createElement(
+    Frame,
+    frameProps(props),
+    React.createElement(Header, headerProps(props)),
+    React.createElement(
+      'div',
+      {
+        'data-fisherai-color-match': 'true',
+        className:
+          'relative w-full h-full rounded-lg overflow-hidden bg-[var(--af-surface)] ' +
+          (ready ? 'cursor-pointer' : 'cursor-default'),
+      },
+      resultUrl
+        ? React.createElement(
+            'div',
+            {
+              'data-af-media-chrome': 'true',
+              className:
+                'absolute inset-0 rounded-lg overflow-hidden bg-[var(--af-media-bg)] shadow-xl',
+            },
+            React.createElement('img', {
+              src: resultUrl,
+              alt: '仿色结果',
+              className: 'w-full h-full object-cover pointer-events-none',
+              draggable: false,
+            }),
+          )
+        : React.createElement(
+            'div',
+            {
+              className:
+                'w-full h-full bg-[var(--af-surface)] flex flex-col items-center justify-center gap-2',
+            },
+            React.createElement(
+              'div',
+              { className: 'text-[var(--af-text-muted)]' },
+              React.createElement(Empty, { size: 32 }),
+            ),
+            React.createElement(
+              'div',
+              { className: 'flex items-center gap-1.5' },
+              slot('原片', 0),
+              slot('参考', 1),
+            ),
+            React.createElement(
+              'div',
+              { className: 'text-[10px] text-[var(--af-text-muted)]' },
+              ready ? '点「仿色」出图' : '连两张图：1 原片、2 参考',
+            ),
+          ),
+      React.createElement(
+        'button',
+        {
+          type: 'button',
+          'data-fisherai-run-match': 'true',
+          title: '参考仿色（GradeMirror）：第 1 个输入当原片，第 2 个当调色参考',
+          className:
+            'absolute right-2 top-2 z-10 h-7 px-2 rounded-md text-[10px] font-bold bg-black/55 text-white hover:bg-black/75 backdrop-blur-sm disabled:opacity-40',
+          disabled: matchState === 'running',
+          onPointerDown: (event: { stopPropagation(): void }) => event.stopPropagation(),
+          onClick: runMatch,
+        },
+        matchState === 'running' ? '仿色中…' : '仿色',
+      ),
+      matchMessage
+        ? React.createElement(
+            'div',
+            {
+              'data-fisherai-match-status': 'true',
+              className:
+                'absolute left-2 bottom-2 z-10 max-w-[calc(100%-16px)] rounded bg-black/60 px-2 py-1 text-[10px] leading-tight text-white/90 backdrop-blur-sm',
+            },
+            matchMessage,
+          )
+        : null,
     ),
   );
 }

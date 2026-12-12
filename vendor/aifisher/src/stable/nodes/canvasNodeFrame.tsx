@@ -298,6 +298,7 @@ const titles: Record<string, string> = {
   'Image Composite': '图片拼合',
   'Color Grade': '调色',
   'Junction': '转接',
+  'Color Match': '仿色',
   Text: '文本输入',
   ComfyUI: 'ComfyUI',
 };

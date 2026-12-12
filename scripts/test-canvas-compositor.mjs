@@ -81,6 +81,35 @@ const host = await startHost();
         parentIds: ['grade-src'],
         projectId: PROJECT_ID,
       },
+      // v1.131：仿色是独立节点（两张图进：第 1 张原片、第 2 张参考）
+      {
+        id: 'match-ref',
+        type: 'Upload Image',
+        x: 40,
+        y: 420,
+        title: '参考',
+        status: 'success',
+        model: 'Upload',
+        resultUrl: IMAGE('ref.png'),
+        resultUrls: [IMAGE('ref.png')],
+        resultAspectRatio: '320/240',
+        aspectRatio: '4:3',
+        parentIds: [],
+        projectId: PROJECT_ID,
+        width: 320,
+        height: 240,
+      },
+      {
+        // v1.132：故意不写 projectId —— 搜索面板建的节点以前就是没有；节点要从输入素材
+        // 的 URL 里认项目，否则 host 会回「projectId / sourceUrl / referenceUrl 三个都要给」。
+        id: 'match-1',
+        type: 'Color Match',
+        x: 640,
+        y: 420,
+        title: '仿色',
+        status: 'idle',
+        parentIds: ['grade-src', 'match-ref'],
+      },
     ],
     groups: [],
     viewport: { x: 0, y: 0, zoom: 1 },
@@ -336,6 +365,73 @@ const discardClose = async () => {
       const normalized = canvasApp.normalizeGraph(saved, slots.length, slots);
       return !normalized.nodes.some((node) => node.kind === 'alphaOver');
     })(),
+  );
+}
+
+// ---------------------------------------------------------------- 1.8) 每层独立调整 / 图层属性（v1.135）
+//
+// 用户 2026-12-13：「调整层和图层要分开。一个图层对应一个调整层。这样我方便调整海报位置
+// 以及图层顺序」，以及「图层要有单独的属性面板」。
+//
+// 这里钉死：
+//   ① 调整层带 attach，只接在它所属源层那一条链上；
+//   ② 图层属性里的位置 / 缩放 / 旋转会多生成一个变换节点（默认值不出节点）。
+
+{
+  const doc = {
+    version: 3,
+    layers: [
+      { id: 'a', kind: 'source', name: '底图', visible: true, opacity: 1, blend: 'normal', params: {}, port: 0 },
+      { id: 'b', kind: 'source', name: '海报', visible: true, opacity: 1, blend: 'normal', params: {}, port: 0 },
+      {
+        id: 'adj-a',
+        kind: 'brightnessContrast',
+        name: '亮度/对比度',
+        visible: true,
+        opacity: 1,
+        blend: 'normal',
+        params: { brightness: 0.2 },
+        attach: 'a',
+      },
+    ],
+  };
+  const slots2 = [
+    { name: '底图', url: 'a.png' },
+    { name: '海报', url: 'b.png' },
+  ];
+  const graph = canvasApp.buildGraph(doc, slots2);
+  const alpha = graph.nodes.find((node) => node.kind === 'alphaOver');
+  const top = graph.edges.find((item) => item.toNode === alpha?.id && item.toPort === 0);
+  const bottom = graph.edges.find((item) => item.toNode === alpha?.id && item.toPort === 1);
+  check(
+    '调整层只接在它所属的那张图上（海报层上叠在「底图 + 底图的调整」之上）',
+    top?.fromNode === 'input' && bottom?.fromNode === 'adj-a~mix',
+    JSON.stringify({ top, bottom, nodes: graph.nodes.map((node) => node.id) }),
+  );
+
+  const own = canvasApp.buildGraph(
+    {
+      version: 3,
+      layers: [
+        {
+          id: 's',
+          kind: 'source',
+          name: '海报',
+          visible: true,
+          opacity: 1,
+          blend: 'normal',
+          params: { translateX: 0.2, rotation: 15 },
+          port: 0,
+        },
+      ],
+    },
+    [{ name: '海报', url: 's.png' }],
+  );
+  check(
+    '图层属性里的位置 / 旋转会生成一个变换节点（走引擎，默认值不插节点）',
+    own.nodes.some((node) => node.id === 's~transform') &&
+      own.nodes.find((node) => node.id === 's~transform')?.params?.coords === 'global',
+    JSON.stringify(own.nodes.map((node) => node.id)),
   );
 }
 
@@ -820,7 +916,13 @@ check('产物里有合成器桥（__FISHERAI_COMPOSITOR__）', bundle.includes('
   );
 }
 
-// ---------------------------------------------------------------- 6) 真 DOM：卡片与编辑器
+// ---------------------------------------------------------------- 6) 图层面板（真 DOM，v1.134）
+//
+// 用户 2026-12-12：「调色合成器不用做的这么复杂……要不将节点这种方式移除。改成像 ps 这种
+// 图层+滑块这种操作方式会不会更好？」
+// 所以这一节守三件事：①节点画布整套是真的没了（不再有 .cg-stage / .cg-node / 端口 / 连线）；
+// ②图层 + 滑块的交互真的能用（选中、加层、拖参数、显隐、排序、删除、蒙版、撤销）；
+// ③图层文档翻译出来的节点图仍然是原来那套引擎能算的东西（buildGraph 纯逻辑另验）。
 
 const button = doc.querySelector('[data-fisherai-open-compositor]');
 check('调色节点卡片上有「合成器」按钮', !!button);
@@ -828,49 +930,38 @@ if (button) {
   button.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
   await settle(300);
   const overlay = doc.querySelector('.cg-root');
-  check('点按钮打开合成器全屏层', !!overlay);
+  check('点按钮打开调色面板全屏层', !!overlay);
   check(
-    '合成器预置三个节点（输入 / 输出 / 预览）',
-    overlay?.querySelectorAll('.cg-node').length === 3,
-    `nodes=${overlay?.querySelectorAll('.cg-node').length ?? 0}`,
-  );
-  // v1.106：每张图两路输出（Blender Image 节点的 Color / Alpha 双口）——1 张 = 1 彩色 + 1 α。
-  check(
-    '输入节点按上游图片数给输出口（1 张 = 1 彩色口 + 1 α 口）',
-    overlay?.querySelectorAll('.cg-port.cg-out').length === 2 &&
-      overlay?.querySelectorAll('.cg-port.cg-out[data-alpha="true"]').length === 1,
-    `outs=${overlay?.querySelectorAll('.cg-port.cg-out').length ?? 0} alpha=${overlay?.querySelectorAll('.cg-port.cg-out[data-alpha="true"]').length ?? 0}`,
-  );
-  check(
-    '上方只有一块合成预览画布（遮罩画布是它上面的编辑层，默认隐藏）',
-    overlay?.querySelectorAll('.cg-preview-canvas').length === 1 &&
-      overlay?.querySelectorAll('.cg-mask-canvas').length === 1 &&
-      overlay?.querySelector('.cg-mask-canvas')?.getAttribute('style')?.includes('display: none'),
-    `preview=${overlay?.querySelectorAll('.cg-preview-canvas').length ?? 0} mask=${overlay?.querySelectorAll('.cg-mask-canvas').length ?? 0} style=${overlay?.querySelector('.cg-mask-canvas')?.getAttribute('style')}`,
-  );
-  // 用户 2026-10-28 报「打开合成器一条线都没有」：默认图里明明有两条边，
-  // 端口坐标却因为选择器写错（.cg-port.out vs 实际 cg-out）全被跳过。
-  check(
-    '默认连线真的画出来了（输入→输出 / 输入→预览 各一条）',
-    overlay?.querySelectorAll('.cg-edge').length === 2,
-    `edges=${overlay?.querySelectorAll('.cg-edge').length ?? 0}`,
+    '节点画布已经整体移除（没有 .cg-stage / .cg-node / 端口 / 连线）',
+    !doc.querySelector('.cg-stage') &&
+      !doc.querySelector('.cg-node') &&
+      !doc.querySelector('.cg-port') &&
+      !doc.querySelector('.cg-edge'),
+    JSON.stringify({
+      stage: !!doc.querySelector('.cg-stage'),
+      node: !!doc.querySelector('.cg-node'),
+      port: !!doc.querySelector('.cg-port'),
+      edge: !!doc.querySelector('.cg-edge'),
+    }),
   );
   check(
-    '连线层在 stage 坐标里（不跟着节点层缩放）',
-    !!overlay?.querySelector('.cg-stage > .cg-edges'),
+    '面板下半截是「左参数 / 右图层」两块',
+    !!doc.querySelector('.cg-body > .cg-inspector') && !!doc.querySelector('.cg-body > .cg-layers'),
   );
   check(
-    '预览标签以「预览 VIEWER」为主',
-    overlay?.querySelector('.cg-preview-label')?.textContent === '预览 VIEWER',
-    overlay?.querySelector('.cg-preview-label')?.textContent ?? '',
+    '上方仍然只有一块合成预览（遮罩画布是它的编辑层，默认隐藏）',
+    doc.querySelectorAll('.cg-preview-canvas').length === 1 &&
+      doc.querySelectorAll('.cg-mask-canvas').length === 1 &&
+      doc.querySelector('.cg-mask-canvas')?.getAttribute('style')?.includes('display: none'),
+    `preview=${doc.querySelectorAll('.cg-preview-canvas').length} mask=${doc.querySelectorAll('.cg-mask-canvas').length} style=${doc.querySelector('.cg-mask-canvas')?.getAttribute('style')}`,
   );
   check(
-    '顶栏主动作是「保存并退出」（不再叫「应用」，避免用户找不到）',
+    '顶栏主动作是「保存并退出」',
     overlay?.querySelector('[data-act="apply"]')?.textContent === '保存并退出',
     overlay?.querySelector('[data-act="apply"]')?.textContent ?? '',
   );
   check(
-    '「放弃修改」要二次确认（拆掉按钮的旧「取消」语义）',
+    '「放弃修改」要二次确认（防止把调好的色一键清掉）',
     overlay?.querySelector('[data-act="cancel"]')?.textContent === '放弃修改',
   );
   check(
@@ -879,21 +970,51 @@ if (button) {
     overlay?.style.getPropertyValue('--cg-topbar-right') ?? '',
   );
 
-  // ---- 手势：中键平移 / 左键框选 / 点线断开（jsdom 没有布局，坐标用固定视图换算） ----
   const report = () => canvasApp.compositorReport();
-  const stageElement = overlay?.querySelector('.cg-stage');
-  const send = (type, target, options) =>
+  const dispatch = (type, target, options) =>
     target?.dispatchEvent(new window.MouseEvent(type, { bubbles: true, cancelable: true, ...options }));
+  const key = (options) =>
+    doc.dispatchEvent(new window.KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...options }));
 
-  // 用户 2026-10-29 报的四件事，逐条钉住：
-  // ① 参数在节点里（右侧面板拆掉）；② 预览能缩放平移；③ 新建节点跟随鼠标；
-  // ④ Shift+右键在连线上也能起手（以前压在线上就被 stage/world 判断吞掉）。
+  // ---- 默认图层栈：上游一张图 = 一层源层 ---------------------------------
   check(
-    '参数长在节点里：没有右侧属性面板',
-    !overlay?.querySelector('.cg-inspector') && !overlay?.querySelector('.cg-field'),
+    '打开就是一层源层（上游那张图），没有需要用户自己连的线',
+    report().layerCount === 1 &&
+      report().layers[0].kind === 'source' &&
+      typeof report().layers[0].name === 'string' &&
+      report().layers[0].name.length > 0,
+    JSON.stringify(report().layers),
   );
-  check('画布左下角有快捷键提示条', !!overlay?.querySelector('.cg-hintbar'));
+  check(
+    '图层列表里真的画出了这一层（名字 + 不透明度读数）',
+    doc.querySelectorAll('.cg-layer').length === 1 &&
+      doc.querySelector('.cg-layer .cg-layer-name')?.textContent === report().layers[0].name &&
+      doc.querySelector('.cg-layer .cg-layer-op')?.textContent === '100%',
+    `${doc.querySelectorAll('.cg-layer').length} / ${doc.querySelector('.cg-layer .cg-layer-name')?.textContent}`,
+  );
+  check(
+    '参数区默认选中顶层，并显示它的名字',
+    doc.querySelector('.cg-inspector .cg-inspector-title')?.textContent === report().layers[0].name &&
+      doc.querySelector('.cg-inspector .cg-inspector-kind')?.textContent === '原片层',
+    doc.querySelector('.cg-inspector .cg-inspector-title')?.textContent ?? '',
+  );
+  check(
+    '生成出来的节点图仍然接满输出与预览（引擎照旧算得出）',
+    report().graph.nodeCount >= 3 &&
+      report().graph.edges.some((edge) => edge.to === 'output') &&
+      report().graph.edges.some((edge) => edge.to === 'viewer'),
+    JSON.stringify(report().graph),
+  );
+  check(
+    '产物导出图层模型的纯函数',
+    typeof canvasApp.buildGraph === 'function' &&
+      typeof canvasApp.defaultLayers === 'function' &&
+      typeof canvasApp.layersFromGraph === 'function' &&
+      typeof canvasApp.moveLayer === 'function' &&
+      typeof canvasApp.normalizeLayerDocument === 'function',
+  );
 
+  // ---- 预览仍能缩放 / 平移 / 复位 ---------------------------------------
   const previewBox = overlay?.querySelector('.cg-preview');
   check(
     '预览有缩放读数（默认 100%）',
@@ -910,15 +1031,10 @@ if (button) {
     }),
   );
   check('滚轮放大预览', report().preview?.zoom > 1, `zoom=${report().preview?.zoom}`);
-  check(
-    '缩放读数跟着变',
-    overlay?.querySelector('.cg-preview-zoom')?.textContent !== '100%',
-    overlay?.querySelector('.cg-preview-zoom')?.textContent ?? '',
-  );
   const previewBefore = report().preview;
-  send('pointerdown', previewBox, { button: 0, clientX: 200, clientY: 120 });
-  send('pointermove', window, { clientX: 240, clientY: 150 });
-  send('pointerup', window, { button: 0, clientX: 240, clientY: 150 });
+  dispatch('pointerdown', previewBox, { button: 0, clientX: 200, clientY: 120 });
+  dispatch('pointermove', window, { clientX: 240, clientY: 150 });
+  dispatch('pointerup', window, { button: 0, clientX: 240, clientY: 150 });
   check(
     '拖动平移预览',
     report().preview.x - previewBefore.x === 40 && report().preview.y - previewBefore.y === 30,
@@ -930,482 +1046,957 @@ if (button) {
     report().preview.zoom === 1 && report().preview.x === 0 && report().preview.y === 0,
     JSON.stringify(report().preview),
   );
+  check(
+    '预览右侧还是达芬奇那三张示波器（波形图 / 分量图 / 矢量图）',
+    [...doc.querySelectorAll('.cg-scope-tab')].map((tab) => tab.textContent).join(',') ===
+      '波形图,分量图,矢量图',
+    [...doc.querySelectorAll('.cg-scope-tab')].map((tab) => tab.textContent).join(','),
+  );
 
-  // 调色面板是全屏模态层：画布的切刀/合线手势不能隔着它接管（会把转接点建到下面的画布上）
-  const knifeSessions = canvasApp.knifeReport().sessions;
-  doc.getElementById('canvas-background')?.dispatchEvent(
-    new window.MouseEvent('pointerdown', {
-      button: 2,
-      buttons: 2,
-      shiftKey: true,
-      clientX: 300,
-      clientY: 200,
-      bubbles: true,
-      cancelable: true,
+  // ---- 加调整层（+ 调整层 菜单）----------------------------------------
+  const addButton = doc.querySelector('.cg-layers [data-act="add"]');
+  check('图层面板有「+ 调整层」按钮', addButton?.textContent?.includes('调整层'), String(addButton?.textContent));
+  dispatch('click', addButton);
+  await settle(30);
+  const menuItems = [...doc.querySelectorAll('.cg-add-menu .cg-menu-item')];
+  check(
+    '点开加层菜单：13 种调整层按「颜色 / 滤镜」分组',
+    menuItems.length === 13 &&
+      [...doc.querySelectorAll('.cg-add-menu .cg-menu-section')].map((item) => item.textContent).join(',') ===
+        '颜色,滤镜',
+    `${menuItems.length} / ${[...doc.querySelectorAll('.cg-add-menu .cg-menu-section')].map((item) => item.textContent).join(',')}`,
+  );
+  dispatch('click', menuItems.find((item) => item.dataset.kind === 'curves'));
+  await settle(60);
+  check(
+    '加一层「曲线」：图层 2 层、新层被自动选中',
+    report().layerCount === 2 &&
+      report().layers[1].kind === 'curves' &&
+      report().selected === report().layers[1].id,
+    JSON.stringify({ count: report().layerCount, selected: report().selected }),
+  );
+  check(
+    '调整层在节点图里接在下面那条链上，再按强度混回去（不是让用户自己连）',
+    (() => {
+      const curves = report().graph.nodes.find((node) => node.kind === 'curves');
+      if (!curves) return false;
+      const wired = report().graph.edges.some((edge) => edge.to === curves.id && edge.toPort === 0);
+      const mixed = report().graph.nodes.some((node) => node.id === `${curves.id}~mix`);
+      return wired && mixed;
+    })(),
+    JSON.stringify(report().graph.nodes),
+  );
+  check(
+    '曲线层在参数区里是曲线编辑器（4 个通道可选）',
+    !!doc.querySelector('.cg-inspector .cg-curve') &&
+      !!doc.querySelector('.cg-inspector .cg-select'),
+    JSON.stringify({
+      curve: !!doc.querySelector('.cg-inspector .cg-curve'),
+      select: !!doc.querySelector('.cg-inspector .cg-select'),
     }),
   );
+
+  // ---- 图层自己的属性面板 + G/R/S 工具（v1.135）------------------------
+  const sourceRow = [...doc.querySelectorAll('.cg-layer')].find(
+    (row) => !row.classList.contains('cg-layer-adjust'),
+  );
+  dispatch('pointerdown', sourceRow, { button: 0, clientX: 10, clientY: 10 });
+  dispatch('pointerup', window, { button: 0, clientX: 10, clientY: 10 });
+  await settle(30);
   check(
-    '调色面板打开时画布合线手势不接管',
-    canvasApp.knifeReport().sessions === knifeSessions,
-    `sessions=${canvasApp.knifeReport().sessions}`,
+    '选中图层 → 参数区是它自己的属性（位置 X/Y、缩放、旋转、坐标）',
+    !!doc.querySelector('.cg-inspector .cg-slider[data-param="translateX"]') &&
+      !!doc.querySelector('.cg-inspector .cg-slider[data-param="translateY"]') &&
+      !!doc.querySelector('.cg-inspector .cg-slider[data-param="scale"]') &&
+      !!doc.querySelector('.cg-inspector .cg-slider[data-param="rotation"]') &&
+      !!doc.querySelector('.cg-inspector .cg-select'),
+    JSON.stringify([...doc.querySelectorAll('.cg-inspector .cg-slider')].map((item) => item.dataset.param)),
   );
 
-  // Shift+右键划选：默认两条线（输入→输出 / 输入→预览）同源，应该并成一个转接点
-  const wireCount = () => overlay?.querySelectorAll('.cg-edge').length ?? 0;
-  check('合并前画面里是两条连线', wireCount() === 2, `wires=${wireCount()}`);
-  send('pointerdown', stageElement, { button: 2, buttons: 2, shiftKey: true, clientX: 550, clientY: 120 });
-  send('pointermove', window, { buttons: 2, shiftKey: true, clientX: 550, clientY: 300 });
-  send('pointermove', window, { buttons: 2, shiftKey: true, clientX: 550, clientY: 480 });
-  send('pointerup', window, { button: 2, buttons: 0, shiftKey: true, clientX: 550, clientY: 480 });
-  await settle(80);
-  check(
-    '划过后多出一个转接点节点（4 个节点）',
-    overlay?.querySelectorAll('.cg-node').length === 4,
-    `nodes=${overlay?.querySelectorAll('.cg-node').length ?? 0}`,
-  );
-  check(
-    '同源两条线并成一条主干再分出两条（共 3 条连线）',
-    wireCount() === 3,
-    `wires=${wireCount()}`,
-  );
-  check(
-    '转接点只有一条进、一条出',
-    overlay?.querySelectorAll('.cg-node-compact .cg-port').length === 2,
-    `ports=${overlay?.querySelectorAll('.cg-node-compact .cg-port').length ?? 0}`,
-  );
-
-  // 起手正好压在连线上（.cg-edge-hit）也要能划：用户报的「划过线段不建转接点」
-  const edgeHit = overlay?.querySelector('.cg-edge-hit');
-  check('连线有可命中层', !!edgeHit);
-  send('pointerdown', edgeHit, { button: 2, buttons: 2, shiftKey: true, clientX: 600, clientY: 120 });
-  send('pointermove', window, { buttons: 2, shiftKey: true, clientX: 600, clientY: 260 });
-  send('pointermove', window, { buttons: 2, shiftKey: true, clientX: 600, clientY: 400 });
-  send('pointerup', window, { button: 2, buttons: 0, shiftKey: true, clientX: 600, clientY: 400 });
-  await settle(80);
-  check(
-    '在连线上起手也能合并出转接点（5 个节点）',
-    overlay?.querySelectorAll('.cg-node').length === 5,
-    `nodes=${overlay?.querySelectorAll('.cg-node').length ?? 0}`,
-  );
-
-  // Shift+A 添加节点：参数控件在卡片里，节点跟着鼠标走、左键放下（和主画布一致）
-  // 用户 2026-10-30：「添加节点的时候节点位置不会以鼠标为中心点」——
-  // 菜单要贴着指针弹、卡片中心要落在指针上（以前固定在 stage 正中）。
-  const known = new Set(report().nodes.map((node) => node.id));
-  const addPointer = { x: 500, y: 360 };
-  send('pointermove', stageElement, { clientX: addPointer.x, clientY: addPointer.y });
-  const viewBeforeAdd = report().view;
-  doc.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'a', shiftKey: true, bubbles: true }));
-  await settle(40);
-  const menuItems = [...doc.querySelectorAll('.cg-menu-item')];
-  const menuBox = doc.querySelector('.cg-menu');
-  check('Shift+A 打开节点菜单', menuItems.length > 0, `items=${menuItems.length}`);
-  check(
-    'Shift+A 菜单贴着指针弹出',
-    !!menuBox && Math.abs(parseInt(menuBox.style.left, 10) - (addPointer.x + 14)) <= 1,
-    `left=${menuBox?.style.left} top=${menuBox?.style.top}（指针 ${addPointer.x},${addPointer.y}）`,
-  );
-  const contrastItem = menuItems.find((item) => item.textContent === '亮度/对比度');
-  check('菜单里有「亮度/对比度」', !!contrastItem);
-  contrastItem?.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
-  await settle(40);
-  const added = report().nodes.find((node) => !known.has(node.id));
-  check('新节点进入跟随状态（placing）', !!added && report().placing === added.id, `placing=${report().placing}`);
-  {
-    // 亮度/对比度卡片宽 224（NODE_WIDTH），中心 = 左上角 + 112
-    const expectedCenterX = (addPointer.x - viewBeforeAdd.x) / viewBeforeAdd.scale;
-    check(
-      '新节点以指针为中心（卡片中心 = 指针的世界坐标）',
-      Math.abs((added?.x ?? 0) + 112 - expectedCenterX) <= 6,
-      JSON.stringify({ nodeX: added?.x, expectedCenterX, view: viewBeforeAdd }),
-    );
-  }
-  check(
-    '新节点的参数控件在卡片体内',
-    (doc.querySelectorAll(`[data-node-id="${added?.id}"] .cg-param`).length ?? 0) === 2,
-    `params=${doc.querySelectorAll(`[data-node-id="${added?.id}"] .cg-param`).length ?? 0}`,
-  );
-  const startX = added?.x ?? 0;
-  const startY = added?.y ?? 0;
-  send('pointermove', window, { clientX: 400, clientY: 400 });
-  send('pointermove', window, { clientX: 460, clientY: 440 });
-  const following = report().nodes.find((node) => node.id === added?.id);
-  check(
-    '节点跟着鼠标移动（位移 ÷ 缩放）',
-    following?.x - startX === 60 && following?.y - startY === 40,
-    `${JSON.stringify({ startX, startY, now: [following?.x, following?.y] })}`,
-  );
-  send('pointerdown', stageElement, { button: 0, clientX: 460, clientY: 440 });
-  check('放下那一下不再起框选', !overlay?.querySelector('.cg-marquee'));
-  check('左键放下后结束跟随', report().placing === null, `placing=${report().placing}`);
-  send('pointermove', window, { clientX: 700, clientY: 700 });
-  const settled = report().nodes.find((node) => node.id === added?.id);
-  check(
-    '放下后不再跟鼠标',
-    settled?.x === following?.x && settled?.y === following?.y,
-    `${JSON.stringify([following?.x, following?.y, settled?.x, settled?.y])}`,
-  );
-
-  // 用户 2026-11-11 报：「选择在列表靠下的节点，我点击后节点会出现在鼠标上方，隔着鼠标很远」。
-  // 根因：落点是**打开菜单时**算一次，点靠下的候选时鼠标早移下去好几百像素了。
-  // 现在按「点下去那一刻」的指针落（并且夹回 stage 可见区）。
-  {
-    const beforePick = new Set(report().nodes.map((node) => node.id));
-    send('pointermove', window, { clientX: 320, clientY: 220 });
-    doc.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'a', shiftKey: true, bubbles: true }));
-    await settle(40);
-    // 为了点列表靠下的候选，鼠标先移到列表下部再点（真实操作就是这样）
-    const pickAt = { x: 320, y: 620 };
-    send('pointermove', window, { clientX: pickAt.x, clientY: pickAt.y });
-    [...doc.querySelectorAll('.cg-menu-item')].find((item) => item.textContent === '模糊')?.dispatchEvent(
-      new window.MouseEvent('click', { bubbles: true }),
-    );
-    await settle(40);
-    const picked = report().nodes.find((node) => !beforePick.has(node.id));
-    const view = report().view;
-    const expectedCenterX = (pickAt.x - view.x) / view.scale;
-    check(
-      '点列表靠下的候选：节点落在点下去那一刻的光标处（不再飘回菜单打开处）',
-      !!picked && Math.abs(picked.x + 112 - expectedCenterX) <= 2,
-      JSON.stringify({ picked, expectedCenterX, pickAt, view }),
-    );
-    // 放稳，别把跟随状态带给后面的手势
-    send('pointerdown', stageElement, { button: 0, clientX: pickAt.x, clientY: pickAt.y + 40 });
-    await settle(30);
-  }
-
-  const beforePan = report().view;
-  send('pointerdown', stageElement, { button: 1, clientX: 100, clientY: 100 });
-  send('pointermove', window, { clientX: 140, clientY: 130 });
-  send('pointerup', window, { button: 1, clientX: 140, clientY: 130 });
-  check(
-    '中键拖动平移视图（左键不再平移）',
-    report().view.x - beforePan.x === 40 && report().view.y - beforePan.y === 30,
-    `${JSON.stringify(beforePan)} -> ${JSON.stringify(report().view)}`,
-  );
-
-  send('pointerdown', stageElement, { button: 0, clientX: 600, clientY: 50 });
-  check('左键在空白处按下出现框选矩形', !!overlay?.querySelector('.cg-marquee'));
-  send('pointermove', window, { clientX: 950, clientY: 300 });
-  send('pointerup', window, { button: 0, clientX: 950, clientY: 300 });
-  check('松开后框选矩形消失', !overlay?.querySelector('.cg-marquee'));
-  check(
-    '左键框选命中框住的节点（输出节点，不含预览）',
-    report().selection?.includes('output') && !report().selection?.includes('viewer'),
-    `selection=${JSON.stringify(report().selection)}`,
-  );
-
-  // 用户 2026-10-30：「画布里的调色面板左键单点就断开连线了」→ 改成双击断开。
-  const hitPath = overlay?.querySelector('.cg-edge-hit');
-  const wiresBeforeClick = report().edgeCount;
-  hitPath?.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
-  await settle(50);
-  check(
-    '左键单击连线不再断开（误触不再丢线）',
-    report().edgeCount === wiresBeforeClick,
-    `edges=${report().edgeCount} (before=${wiresBeforeClick})`,
-  );
-  hitPath?.dispatchEvent(new window.MouseEvent('dblclick', { bubbles: true }));
-  await settle(50);
-  check(
-    '双击连线断开一条',
-    report().edgeCount === wiresBeforeClick - 1,
-    `edges=${report().edgeCount} (before=${wiresBeforeClick})`,
-  );
-
-  // 用户 2026-10-29：「希望按退出也会输出保存图像」——有改动时 Esc 不再悄悄关掉。
-  // jsdom 没有 WebGL，保存必然失败；这里钉住「失败要报出来、面板不关」，而不是静默丢弃。
-  doc.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-  await settle(220);
-  check(
-    '有改动时 Esc 走保存（jsdom 无 WebGL：报引擎未就绪、面板不关）',
-    !!doc.querySelector('.cg-root') &&
-      /引擎/.test(String(doc.querySelector('.cg-toast.cg-show')?.textContent || '')),
-    String(doc.querySelector('.cg-toast.cg-show')?.textContent || ''),
-  );
-  await discardClose();
-  check('「放弃修改」点两次才关闭（防误吞调色）', !doc.querySelector('.cg-root'));
-}
-
-// ---------------------------------------------------------------- 7) v1.73 交互与落位
-//
-// 用户 2026-10-29 报的一串：
-//   「把它移动到两条线之间会自动连接」「节点与节点之间的连线判定太小」
-//   「色相饱节点稍微移动一点点就超过预期，0 到 1 这个取值不是很合理」
-//   「曲线节点」「直方图啊等专业的调色工具」「退出调色节点时应该在调色节点后添加调整好的图像」。
-
-{
-  const dispatch = (type, target, options) =>
-    target?.dispatchEvent(new window.MouseEvent(type, { bubbles: true, cancelable: true, ...options }));
-  const report = () => canvasApp.compositorReport();
-
-  doc
-    .querySelector('[data-fisherai-open-compositor]')
-    ?.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
-  await settle(300);
-  const overlay = doc.querySelector('.cg-root');
-  const stageElement = overlay?.querySelector('.cg-stage');
-  check('重新打开合成器（上一轮没应用，图不落盘）', !!overlay);
-
-  // ---- 示波器：达芬奇同款的波形图 / 分量图 / 矢量图（不再有直方图）
-  check(
-    '预览右侧有示波器面板与三个 tab（波形图 / 分量图 / 矢量图）',
-    overlay?.querySelectorAll('.cg-scope-tab').length === 3 &&
-      !!overlay?.querySelector('.cg-scope-canvas') &&
-      [...(overlay?.querySelectorAll('.cg-scope-tab') || [])]
-        .map((tab) => tab.textContent)
-        .join(',') === '波形图,分量图,矢量图',
-    [...(overlay?.querySelectorAll('.cg-scope-tab') || [])].map((tab) => tab.textContent).join(','),
-  );
-  check(
-    '示波器默认打开、默认波形图',
-    report().scope?.visible === true && report().scope?.kind === 'waveform',
-    `${report().scope?.visible}/${report().scope?.kind}`,
-  );
-  dispatch('click', overlay?.querySelector('.cg-scope-tab[data-scope="parade"]'));
-  check('点「分量图」切到 RGB Parade', report().scope?.kind === 'parade', String(report().scope?.kind));
-  dispatch('click', overlay?.querySelector('.cg-scope-tab[data-scope="vectorscope"]'));
-  check('点「矢量图」切到矢量图', report().scope?.kind === 'vectorscope', String(report().scope?.kind));
-  dispatch('click', overlay?.querySelector('.cg-scope-tab[data-scope="waveform"]'));
-  check('点「波形图」切回来', report().scope?.kind === 'waveform', String(report().scope?.kind));
-  check(
-    '示波器面板有宽度/高度两条拉动条',
-    !!overlay?.querySelector('.cg-scope-grip-x') && !!overlay?.querySelector('.cg-scope-grip-y'),
-  );
-  // 拖左边缘往左 90px = 变宽 90px（面板在右边，往左拖才是变大）
-  const gripX = overlay?.querySelector('.cg-scope-grip-x');
-  const widthBefore = report().scope?.width ?? 0;
-  dispatch('pointerdown', gripX, { clientX: 900, clientY: 300, button: 0 });
-  dispatch('pointermove', window, { clientX: 810, clientY: 300 });
-  dispatch('pointerup', window, { clientX: 810, clientY: 300, button: 0 });
-  check(
-    '拖左边缘能改示波器宽度',
-    (report().scope?.width ?? 0) > widthBefore,
-    `${widthBefore} → ${report().scope?.width}`,
-  );
-  const gripY = overlay?.querySelector('.cg-scope-grip-y');
-  dispatch('pointerdown', gripY, { clientX: 1000, clientY: 300, button: 0 });
-  dispatch('pointermove', window, { clientX: 1000, clientY: 420 });
-  dispatch('pointerup', window, { clientX: 1000, clientY: 420, button: 0 });
-  check('拖下边缘能改示波器高度', (report().scope?.height ?? 0) > 0, `height=${report().scope?.height}`);
-  dispatch('dblclick', gripX);
-  check(
-    '双击拉动条复位成默认大小（268px / 跟预览等高）',
-    report().scope?.width === 268 && report().scope?.height === 0,
-    `${report().scope?.width}×${report().scope?.height}`,
-  );
-  dispatch('click', overlay?.querySelector('[data-act="scopes"]'));
-  check('顶栏「示波器」能收起面板', report().scope?.visible === false);
-  dispatch('click', overlay?.querySelector('[data-act="scopes"]'));
-  check('再点一次展开', report().scope?.visible === true);
-
-  // ---- 参数单位：色相 ±180°、饱和度 ±100%（不再是 0..1）
-  doc.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'a', shiftKey: true, bubbles: true }));
-  await settle(40);
-  const known = new Set(report().nodes.map((node) => node.id));
-  [...doc.querySelectorAll('.cg-menu-item')].find((item) => item.textContent === '色相/饱和度')?.dispatchEvent(
-    new window.MouseEvent('click', { bubbles: true }),
-  );
-  await settle(60);
-  const added = report().nodes.find((node) => !known.has(node.id));
-  const hueNode = () => doc.querySelector(`[data-node-id="${added?.id}"]`);
-  check('色相/饱和度节点建出来了', !!added && !!hueNode());
-  check(
-    '数字参数换成全宽滑块（不再是原生 range）',
-    hueNode()?.querySelectorAll('.cg-slider').length === 3 &&
-      hueNode()?.querySelectorAll('input[type="range"]').length === 0,
-    `sliders=${hueNode()?.querySelectorAll('.cg-slider').length ?? 0}`,
-  );
-  check(
-    '色相显示成角度、饱和度显示成百分比',
-    hueNode()?.querySelector('.cg-slider[data-param="hue"] .cg-slider-value')?.textContent === '0°' &&
-      hueNode()?.querySelector('.cg-slider[data-param="saturation"] .cg-slider-value')?.textContent === '0%',
-    `${hueNode()?.querySelector('.cg-slider[data-param="hue"] .cg-slider-value')?.textContent} / ${
-      hueNode()?.querySelector('.cg-slider[data-param="saturation"] .cg-slider-value')?.textContent
-    }`,
-  );
-
-  // 放下这个节点（先挪到右下角，别压到连线上）—— 注意：跟随状态下第一次左键永远是「放下」，
-  // 所以在放稳之前不能去拖滑块（和主画布一致）。
-  const hueStart = report().nodes.find((node) => node.id === added?.id);
-  dispatch('pointermove', window, { clientX: 100, clientY: 100 });
-  dispatch('pointermove', window, { clientX: 1060, clientY: 640 });
-  dispatch('pointerdown', stageElement, { button: 0, clientX: 1060, clientY: 640 });
-  check('放到了空白处：没有误连', report().edgeCount === 2, `edges=${report().edgeCount}`);
-  check(
-    '放下后位置正确（位移 ÷ 缩放：+960 / +540 屏幕像素，缩放 1）',
-    report().nodes.find((node) => node.id === added?.id)?.x - hueStart.x === 960 &&
-      report().nodes.find((node) => node.id === added?.id)?.y - hueStart.y === 540,
-    JSON.stringify({ start: [hueStart.x, hueStart.y], end: report().nodes.find((node) => node.id === added?.id) }),
-  );
-
-  // 滑块拖动：点轨道 75% = 绝对值；Shift 拖动 = 0.12× 微调。
-  // jsdom 没有布局（rect 全 0），给滑块喂一个 400px 的假宽度来量比例。
-  const hueSlider = hueNode()?.querySelector('.cg-slider[data-param="hue"]');
-  hueSlider.getBoundingClientRect = () => ({
+  const previewCanvasForTool = doc.querySelector('.cg-preview-canvas');
+  previewCanvasForTool.getBoundingClientRect = () => ({
     left: 0,
     top: 0,
-    width: 400,
-    height: 18,
-    right: 400,
-    bottom: 18,
+    width: 1000,
+    height: 600,
+    right: 1000,
+    bottom: 600,
     x: 0,
     y: 0,
     toJSON() {
       return {};
     },
   });
-  dispatch('pointerdown', hueSlider, { button: 0, clientX: 300, clientY: 9 });
-  dispatch('pointerup', hueSlider, { button: 0, clientX: 300, clientY: 9 });
-  const hueAt75 = String(hueNode()?.querySelector('.cg-slider[data-param="hue"] .cg-slider-value')?.textContent);
-  check('点滑轨 75% 处 = +90°（±180° 量程）', hueAt75 === '90°', hueAt75);
-  const hueBeforeFine = Number(hueAt75.replace('°', ''));
-  dispatch('pointerdown', hueSlider, { button: 0, shiftKey: true, clientX: 100, clientY: 9 });
-  dispatch('pointermove', hueSlider, { clientX: 130, clientY: 9 });
-  dispatch('pointerup', hueSlider, { clientX: 130, clientY: 9 });
-  const hueAfterFine = Number(
-    String(hueNode()?.querySelector('.cg-slider[data-param="hue"] .cg-slider-value')?.textContent).replace('°', ''),
-  );
+  dispatch('pointermove', window, { clientX: 500, clientY: 300 });
+  key({ key: 'g' });
+  await settle(20);
+  dispatch('pointermove', window, { clientX: 700, clientY: 300 });
+  await settle(20);
+  const sourceLayerForTool = report().layers.find((layer) => layer.kind === 'source');
   check(
-    'Shift 拖动是微调（同样 30px 只走约 3°）',
-    hueAfterFine > hueBeforeFine && Math.abs(hueAfterFine - hueBeforeFine) < 12,
-    `${hueBeforeFine} -> ${hueAfterFine}`,
+    'G 移动：鼠标右移 20% → 图层位置 X +0.2（默认全局坐标）',
+    Math.abs(Number(sourceLayerForTool?.params?.translateX) - 0.2) < 1e-6,
+    JSON.stringify(sourceLayerForTool?.params),
+  );
+  key({ key: 'x' });
+  check('按 X 锁轴（默认全局）', (doc.querySelector('.cg-toast')?.textContent ?? '').includes('全局坐标'));
+  key({ key: 'x' });
+  check('再按一次 X 切到局部坐标', (doc.querySelector('.cg-toast')?.textContent ?? '').includes('局部坐标'));
+  key({ key: 'Enter' });
+  await settle(20);
+  check(
+    '回车确认后图层属性生成变换节点（走引擎）',
+    report().graph.nodes.some((node) => node.id === `${sourceLayerForTool?.id}~transform`),
+    JSON.stringify(report().graph.nodes.map((node) => node.id)),
+  );
+  dispatch('dblclick', doc.querySelector('.cg-inspector .cg-slider[data-param="translateX"]'));
+  await settle(20);
+  check(
+    '双击位置滑块复位（变换节点消失）',
+    !report().graph.nodes.some((node) => node.id === `${sourceLayerForTool?.id}~transform`),
+    JSON.stringify(report().graph.nodes.map((node) => node.id)),
   );
 
-  // ---- 把节点拖到「输入→输出」这条线上松手：自动串进去
-  //
-  // 落点不能写死坐标（节点现在落在「点候选那一刻的指针」附近，位置随上面几次手势变）：
-  // 按 report() 里的真实节点位置算出「连线中点」，再反推指针该走到哪儿。
-  // 节点拖动是「起手点 + 位移 ÷ 缩放」，中心 = 左上角 + 112 / +90（jsdom 量不到高度，按 180 估）。
-  const card = hueNode();
-  const beforeSplice = report();
-  const hueNow = beforeSplice.nodes.find((node) => node.id === added?.id);
-  const inputNode = beforeSplice.nodes.find((node) => node.id === 'input');
-  const outputNode = beforeSplice.nodes.find((node) => node.id === 'output');
-  const scale = beforeSplice.view.scale;
-  const linkMid = {
-    x: ((inputNode.x + 224 + outputNode.x) / 2 - (hueNow.x + 112)) * scale + 900,
-    y: ((inputNode.y + 17 + outputNode.y + 17) / 2 - (hueNow.y + 90)) * scale + 520,
-  };
-  dispatch('pointerdown', card, { button: 0, clientX: 900, clientY: 520 });
-  dispatch('pointermove', window, { clientX: linkMid.x, clientY: linkMid.y });
-  const splicing = !!overlay?.querySelector('.cg-edge-splice');
-  check('拖到线上时那条线高亮（松手就插）', splicing || report().insertTarget !== null, `splice=${splicing}`);
-  dispatch('pointerup', window, { button: 0, clientX: linkMid.x, clientY: linkMid.y });
+  // ---- 变换层的全局/局部坐标（`.` 切换）--------------------------------
+  dispatch('click', doc.querySelector('.cg-layers [data-act="add"]'));
+  await settle(20);
+  dispatch(
+    'click',
+    [...doc.querySelectorAll('.cg-add-menu .cg-menu-item')].find((item) => item.dataset.kind === 'transform'),
+  );
   await settle(60);
+  const transformLayer = report().layers.find((layer) => layer.kind === 'transform');
   check(
-    '松手后节点串进连线：边数 2 → 3',
-    report().edgeCount === 3,
-    `edges=${report().edgeCount} node=${JSON.stringify(report().nodes.find((node) => node.id === added?.id))}`,
+    '变换层挂在选中的源层上（一个图层对应一个调整层）',
+    !!transformLayer?.attach && transformLayer.attach === sourceLayerForTool?.id,
+    JSON.stringify(transformLayer),
   );
-  check('插完不再有高亮残留', report().insertTarget === null && !overlay?.querySelector('.cg-edge-splice'));
-
-  // ---- 曲线节点：通道 + 可拖曲线
-  doc.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'a', shiftKey: true, bubbles: true }));
+  key({ key: '.' });
+  await settle(20);
+  check(
+    '`.` 切换变换层坐标 global → local',
+    report().layers.find((layer) => layer.id === transformLayer?.id)?.params?.coords === 'local',
+    JSON.stringify(report().layers.find((layer) => layer.id === transformLayer?.id)?.params),
+  );
+  dispatch('click', doc.querySelector('.cg-layer.cg-active .cg-layer-del'));
   await settle(40);
-  [...doc.querySelectorAll('.cg-menu-item')].find((item) => item.textContent === '曲线')?.dispatchEvent(
-    new window.MouseEvent('click', { bubbles: true }),
+  check('删掉变换层，回到 2 层', report().layerCount === 2, `layers=${report().layerCount}`);
+
+  // ---- v1.135：加层菜单重做（两列网格 + 按钮外观重置）-------------------
+  dispatch('click', doc.querySelector('.cg-layers [data-act="add"]'));
+  await settle(20);
+  check('加层菜单现在挂在 .cg-root 里（继承面板字体，不再是浏览器默认按钮）', !!doc.querySelector('.cg-root .cg-add-menu'));
+  const addGrids = [...doc.querySelectorAll('.cg-add-menu .cg-menu-grid')];
+  check(
+    '加层菜单是两列网格：颜色 8 项、滤镜 5 项',
+    addGrids.map((grid) => grid.querySelectorAll('.cg-menu-item').length).join(',') === '8,5',
+    addGrids.map((grid) => grid.querySelectorAll('.cg-menu-item').length).join(','),
+  );
+  check(
+    '分组标题带色点，底部写明「调整层作用于它下面的所有层」',
+    doc.querySelectorAll('.cg-add-menu .cg-menu-section-dot').length === 2 &&
+      doc.querySelector('.cg-add-menu .cg-menu-foot')?.textContent?.includes('下面的所有层'),
+    String(doc.querySelector('.cg-add-menu .cg-menu-foot')?.textContent),
+  );
+  key({ key: 'Escape' });
+  await settle(20);
+  check('Esc 关掉加层菜单', !doc.querySelector('.cg-add-menu'));
+
+  // ---- 变换层：X / Y 要能推到 ±100%（整幅移出取景框）---------------------
+  dispatch('click', doc.querySelector('.cg-layers [data-act="add"]'));
+  await settle(20);
+  dispatch(
+    'click',
+    [...doc.querySelectorAll('.cg-add-menu .cg-menu-item')].find((item) => item.dataset.kind === 'transform'),
   );
   await settle(60);
-  const curveSvg = overlay?.querySelector('.cg-curve');
-  check('曲线节点有曲线编辑区（不是「暂无参数」）', !!curveSvg);
+  const translateX = doc.querySelector('.cg-inspector .cg-slider[data-param="translateX"]');
   check(
-    '曲线默认两个端点、通道下拉是自绘的 RGB/R/G/B 四项',
-    curveSvg?.querySelectorAll('.cg-curve-point').length === 2 &&
-      curveSvg?.closest('.cg-node-body')?.querySelector('.cg-select-button .cg-select-label')
-        ?.textContent === 'RGB 主曲线',
-    `points=${curveSvg?.querySelectorAll('.cg-curve-point').length ?? 0}`,
+    '变换层 X / Y 范围是 ±100%（以前 ±50%：推到最左还剩一半画面）',
+    translateX?.getAttribute('aria-valuemin') === '-100' &&
+      translateX?.getAttribute('aria-valuemax') === '100',
+    `${translateX?.getAttribute('aria-valuemin')}..${translateX?.getAttribute('aria-valuemax')}`,
   );
+  check(
+    '变换层参数区注明 X / Y 按画面宽高百分比算',
+    (doc.querySelector('.cg-inspector .cg-inspector-note')?.textContent ?? '').includes('百分比'),
+    doc.querySelector('.cg-inspector .cg-inspector-note')?.textContent ?? '',
+  );
+  dispatch('click', doc.querySelector('.cg-layer.cg-active .cg-layer-del'));
+  await settle(40);
+  check('删掉变换层，回到 2 层', report().layerCount === 2, `layers=${report().layerCount}`);
+
+  // ---- 参数滑块（亮度/对比度）------------------------------------------
+  dispatch('click', doc.querySelector('.cg-layers [data-act="add"]'));
+  await settle(20);
+  dispatch(
+    'click',
+    [...doc.querySelectorAll('.cg-add-menu .cg-menu-item')].find(
+      (item) => item.dataset.kind === 'brightnessContrast',
+    ),
+  );
+  await settle(60);
+  const slider = doc.querySelector('.cg-inspector .cg-slider[data-param="brightness"]');
+  check('「亮度/对比度」层长出参数滑块', !!slider);
+  if (slider) {
+    slider.getBoundingClientRect = () => ({
+      left: 0,
+      top: 0,
+      width: 200,
+      height: 20,
+      right: 200,
+      bottom: 20,
+      x: 0,
+      y: 0,
+      toJSON() {
+        return {};
+      },
+    });
+    dispatch('pointerdown', slider, { button: 0, clientX: 150, clientY: 10 });
+    dispatch('pointerup', slider, { button: 0, clientX: 150, clientY: 10 });
+    await settle(20);
+    const brightness = report().layers[2]?.params?.brightness;
+    check(
+      '拖滑块 75% → 亮度 +50%（专业单位，不是 0..1）',
+      Math.abs(Number(brightness) - 0.5) < 1e-6,
+      String(brightness),
+    );
+    check(
+      '滑块上的数字按百分比显示',
+      doc.querySelector('.cg-inspector .cg-slider[data-param="brightness"] .cg-slider-value')?.textContent ===
+        '50%',
+      doc.querySelector('.cg-inspector .cg-slider[data-param="brightness"] .cg-slider-value')?.textContent ?? '',
+    );
+    const number = slider.closest('.cg-param')?.querySelector('.cg-param-number');
+    if (number) {
+      number.value = '-25';
+      number.dispatchEvent(new window.Event('change', { bubbles: true }));
+      await settle(20);
+    }
+    check(
+      '数字框能直接输入（-25% → 存 -0.25）',
+      Math.abs(Number(report().layers[2]?.params?.brightness) + 0.25) < 1e-6,
+      String(report().layers[2]?.params?.brightness),
+    );
+    dispatch('dblclick', slider);
+    await settle(20);
+    check(
+      '双击滑块复位到默认值（0）',
+      Number(report().layers[2]?.params?.brightness) === 0,
+      String(report().layers[2]?.params?.brightness),
+    );
+  }
+
+  // ---- 强度 / 不透明度 ---------------------------------------------------
+  const opacity = doc.querySelector('.cg-inspector [data-fisherai-layer-opacity]');
+  check('调整层有「强度」滑块', !!opacity);
+  if (opacity) {
+    opacity.getBoundingClientRect = () => ({
+      left: 0,
+      top: 0,
+      width: 100,
+      height: 20,
+      right: 100,
+      bottom: 20,
+      x: 0,
+      y: 0,
+      toJSON() {
+        return {};
+      },
+    });
+    dispatch('pointerdown', opacity, { button: 0, clientX: 40, clientY: 10 });
+    dispatch('pointerup', opacity, { button: 0, clientX: 40, clientY: 10 });
+    await settle(20);
+    check(
+      '拖强度到 40% → 图层不透明度 0.4，行上读数跟着变',
+      Math.abs(Number(report().layers[2]?.opacity) - 0.4) < 1e-6 &&
+        doc.querySelector('.cg-layer.cg-active .cg-layer-op')?.textContent === '40%',
+      `${report().layers[2]?.opacity} / ${doc.querySelector('.cg-layer.cg-active .cg-layer-op')?.textContent}`,
+    );
+    check(
+      '强度真的进了混合系数（引擎按 0.4 混回原图）',
+      (() => {
+        const mix = report().graph.nodes.some((node) => node.id === `${report().layers[2].id}~mix`);
+        return mix && Math.abs(Number(report().layers[2].opacity) - 0.4) < 1e-6;
+      })(),
+      JSON.stringify(report().graph.nodes),
+    );
+  }
+
+  // ---- 混合模式（自绘下拉，不是系统白板）--------------------------------
+  const blendSelect = doc.querySelector('.cg-inspector .cg-blend-select .cg-select-button');
+  check('调整层有混合模式下拉', !!blendSelect);
+  dispatch('click', blendSelect);
+  await settle(20);
+  const blendOptions = [...doc.querySelectorAll('.cg-select-list .cg-select-option')];
+  check(
+    '下拉是 14 种混合模式的自绘列表（最深一项是「相减」）',
+    blendOptions.length === 14 &&
+      blendOptions[0].textContent.includes('正常') &&
+      blendOptions[13].textContent.includes('相减'),
+    `${blendOptions.length} / ${blendOptions[0]?.textContent}`,
+  );
+  dispatch('click', blendOptions.find((item) => item.textContent.includes('正片叠底')));
+  await settle(30);
+  check(
+    '选「正片叠底」写进图层，按钮标题跟着变',
+    report().layers[2]?.blend === 'multiply' &&
+      doc.querySelector('.cg-inspector .cg-blend-select .cg-select-label')?.textContent === '正片叠底',
+    `${report().layers[2]?.blend} / ${doc.querySelector('.cg-inspector .cg-blend-select .cg-select-label')?.textContent}`,
+  );
+
+  // ---- 显隐 / 排序 / 删除 ----------------------------------------------
+  const eye = doc.querySelector('.cg-layer.cg-active .cg-layer-eye');
+  dispatch('click', eye);
+  await settle(30);
+  check(
+    '点眼睛隐藏这一层：图层 visible=false，节点图里它的调色节点也没了',
+    report().layers[2]?.visible === false &&
+      !report().graph.nodes.some((node) => node.kind === 'brightnessContrast'),
+    JSON.stringify({ visible: report().layers[2]?.visible, nodes: report().graph.nodes.map((node) => node.kind) }),
+  );
+  dispatch('click', doc.querySelector('.cg-layer.cg-active .cg-layer-eye'));
+  await settle(30);
+  check('再点一次恢复显示', report().layers[2]?.visible === true);
+
+  // 图层列表视觉顺序是「上 → 下」；调整层缩进在它所属的源层下面。
+  // 选中组内最底那条调整层（曲线），Alt+↑ 把它在自己组里往上挪一格。
+  const rows = [...doc.querySelectorAll('.cg-layer')];
+  const curveLayerId = report().layers.find((layer) => layer.kind === 'curves')?.id;
+  const curveRow = rows.find((row) => row.dataset.layerId === curveLayerId);
+  dispatch('pointerdown', curveRow, { button: 0, clientX: 10, clientY: 10 });
+  await settle(20);
+  check(
+    '点调整层行会选中它（参数区跟着切）',
+    report().selected === curveLayerId,
+    `${report().selected} / ${curveLayerId}`,
+  );
+  const orderBefore = report().layers.map((layer) => layer.id).join(',');
+  const activeRow = doc.querySelector('.cg-layer.cg-active');
+  activeRow?.dispatchEvent(
+    new window.KeyboardEvent('keydown', { key: 'ArrowUp', altKey: true, bubbles: true, cancelable: true }),
+  );
+  await settle(30);
+  check(
+    'Alt+↑ 把这一层往上挪（数组顺序真的换了）',
+    report().layers.map((layer) => layer.id).join(',') !== orderBefore,
+    `${orderBefore} -> ${report().layers.map((layer) => layer.id).join(',')}`,
+  );
+  check(
+    '挪完以后它还是选中层（参数区不跳走）',
+    doc.querySelector('.cg-layer.cg-active')?.dataset.layerId === report().selected,
+    String(report().selected),
+  );
+
+  const deleteButton = doc.querySelector('.cg-layer.cg-active .cg-layer-del');
+  dispatch('click', deleteButton);
+  await settle(40);
+  check(
+    '点 × 删掉这一层',
+    report().layerCount === 2,
+    `layers=${report().layerCount} ${JSON.stringify(report().layers.map((layer) => [layer.kind, layer.id]))} selected=${report().selected}`,
+  );
+
+  // ---- 撤销 / 重做 -----------------------------------------------------
+  key({ key: 'z', ctrlKey: true });
+  await settle(40);
+  check('Ctrl+Z 撤销删除（层回来了）', report().layerCount === 3, `layers=${report().layerCount}`);
+  key({ key: 'z', ctrlKey: true, shiftKey: true });
+  await settle(40);
+  check('Ctrl+Shift+Z 重做（层又没了）', report().layerCount === 2, `layers=${report().layerCount}`);
+
+  // ---- 蒙版：每一层自带一份，在预览里直接画 -----------------------------
+  const maskButton = doc.querySelector('.cg-inspector [data-fisherai-layer-mask]');
+  check('参数区有「+ 加蒙版」按钮', !!maskButton, String(maskButton?.textContent));
+  dispatch('click', maskButton);
+  await settle(60);
+  check(
+    '加蒙版后预览切成遮罩模式（工具栏出现、遮罩画布显示）',
+    report().maskMode === true &&
+      !!doc.querySelector('.cg-mask-hud') &&
+      !!doc.querySelector('.cg-preview-mask') &&
+      !doc.querySelector('.cg-maskpaint'),
+    JSON.stringify({ mode: report().maskMode, hud: !!doc.querySelector('.cg-mask-hud') }),
+  );
+  check(
+    '这一层的数据里多了一份遮罩（不再有「遮罩节点」这种东西）',
+    report().layers.find((layer) => layer.id === report().selected)?.mask === true &&
+      doc.querySelector('.cg-layer.cg-active .cg-layer-chip')?.textContent === '蒙版',
+    JSON.stringify(report().layers.map((layer) => ({ id: layer.id, mask: layer.mask }))),
+  );
+  check(
+    '预览左上角有「预览 / 遮罩」切换，遮罩工具栏有 选择/画笔/圆形/方形',
+    [...doc.querySelectorAll('.cg-preview-mode')].map((item) => item.textContent).join(',') === '预览,遮罩' &&
+      [...doc.querySelectorAll('.cg-maskbar-tool')].map((item) => item.textContent).join(',') ===
+        '选择,画笔,圆形,方形',
+    [...doc.querySelectorAll('.cg-maskbar-tool')].map((item) => item.textContent).join(','),
+  );
+  // Shift+A 加一个圆，形状落在这一层的遮罩数据块里
   {
-    // 自绘下拉：点开才生成列表，四项都在、且是深色 .cg-select-option（不是原生 select）
-    const trigger = curveSvg?.closest('.cg-node-body')?.querySelector('.cg-select-button');
-    dispatch('click', trigger);
-    await settle(20);
-    const options = [...doc.querySelectorAll('.cg-select-list .cg-select-option')];
+    key({ key: 'a', shiftKey: true });
+    await settle(30);
+    const items = [...doc.querySelectorAll('.cg-mask-menu .cg-menu-item')];
     check(
-      '通道下拉点开有四项、且不再有原生 select',
-      options.length === 4 &&
-        !curveSvg?.closest('.cg-node-body')?.querySelector('select') &&
-        options.map((option) => option.textContent.replace('✓', '')).join(',') ===
-          'RGB 主曲线,R 红通道,G 绿通道,B 蓝通道',
-      `options=${options.map((option) => option.textContent).join('|')}`,
+      '遮罩模式下 Shift+A 弹出形状搜索（圆 / 方 / 样条）',
+      items.some((item) => item.textContent.includes('圆形遮罩')) &&
+        items.some((item) => item.textContent.includes('方形遮罩')),
+      items.map((item) => item.textContent).join('|'),
     );
-    dispatch('click', options[2]);
-    await settle(20);
+    items.find((item) => item.textContent.includes('圆形遮罩'))?.dispatchEvent(
+      new window.MouseEvent('click', { bubbles: true }),
+    );
+    await settle(40);
+    const target = report().layers.find((layer) => layer.id === report().selected);
     check(
-      '选「G 绿通道」后按钮标题跟着变',
-      curveSvg?.closest('.cg-node-body')?.querySelector('.cg-select-label')?.textContent === 'G 绿通道',
-      String(curveSvg?.closest('.cg-node-body')?.querySelector('.cg-select-label')?.textContent),
+      '选「圆形遮罩」后这一层的遮罩里多一条圆形状（8 个控制点、闭合）',
+      target?.maskPoints === 8 && target?.maskKinds?.includes('circle'),
+      JSON.stringify({ points: target?.maskPoints, kinds: target?.maskKinds }),
     );
-    dispatch('click', options[0] ?? trigger);
+    check(
+      '加完形状自动回到选择工具',
+      report().maskTools?.tool === 'select',
+      JSON.stringify(report().maskTools),
+    );
+  }
+  {
+    // Alt+S 羽化：鼠标到中心点的距离差换算成羽化（v1.135）
+    const maskCanvas = doc.querySelector('.cg-mask-canvas');
+    dispatch('pointermove', maskCanvas, { clientX: 500, clientY: 300 });
+    await settle(10);
+    key({ key: 's', altKey: true });
+    await settle(10);
+    const featherBefore = doc.querySelector('.cg-maskbar')?.textContent ?? '';
+    dispatch('pointermove', maskCanvas, { clientX: 700, clientY: 300 });
+    await settle(10);
+    const featherAfter = doc.querySelector('.cg-maskbar')?.textContent ?? '';
+    check(
+      'Alt+S 羽化：移动鼠标后羽化读数变化（和中心点距离成正比）',
+      featherBefore !== featherAfter && /羽化/.test(featherAfter),
+      `${featherBefore.replace(/\s+/g, ' ')} -> ${featherAfter.replace(/\s+/g, ' ')}`,
+    );
+    window.dispatchEvent(new window.KeyboardEvent('keyup', { key: 's', bubbles: true }));
     await settle(10);
   }
+  {
+    dispatch('click', doc.querySelector('[data-mask-tool="brush"]'));
+    await settle(20);
+    check('点「画笔」切到画笔工具', report().maskTools?.tool === 'brush', JSON.stringify(report().maskTools));
+    key({ key: 'Escape' });
+    await settle(20);
+    check('遮罩模式里按 Esc 先退回选择工具', report().maskTools?.tool === 'select');
+    key({ key: 'Escape' });
+    await settle(30);
+    check(
+      '再按 Esc 回到预览（不关整个面板）',
+      report().maskMode === false && !!doc.querySelector('.cg-root') && !doc.querySelector('.cg-preview-mask'),
+      JSON.stringify({ mode: report().maskMode }),
+    );
+  }
   check(
-    '曲线编辑器在节点体内、有对角参考线',
-    !!curveSvg?.closest('.cg-node-body') && !!curveSvg?.querySelector('.cg-curve-diagonal'),
+    '蒙版留在这一层上（参数区有黑白预览位、行上有「蒙版」小标）',
+    !!doc.querySelector('.cg-layer.cg-has-mask') &&
+      !!doc.querySelector('.cg-inspector [data-fisherai-layer-mask-clear]'),
+    JSON.stringify({ chip: !!doc.querySelector('.cg-layer.cg-has-mask') }),
   );
-  dispatch('pointerdown', stageElement, { button: 0, clientX: 1120, clientY: 700 });
+  dispatch('click', doc.querySelector('.cg-inspector [data-fisherai-layer-mask-clear]'));
   await settle(40);
+  check(
+    '「移除」把这一层的蒙版删掉',
+    report().layers.find((layer) => layer.id === report().selected)?.mask === false,
+    JSON.stringify(report().layers.map((layer) => layer.mask)),
+  );
 
-  // ---- 端口命中区放大 + 拖线吸附
-  const styleText = doc.querySelector('style[data-fisherai-compositor-style]')?.textContent || '';
-  check('端口有 26px 的透明命中区（::after 外扩）', styleText.includes('.cg-port::after'));
-  check('拖线时节点会亮起输入口（.cg-snap-target）', styleText.includes('.cg-snap-target'));
+  // ---- 源层的参数区：只有不透明度 + 图层属性 ---------------------------
+  dispatch('pointerdown', doc.querySelector('.cg-layer:not(.cg-layer-adjust)'), {
+    button: 0,
+    clientX: 10,
+    clientY: 10,
+  });
+  await settle(30);
+  check(
+    '选中最底下的原片层：没有混合模式、只有不透明度',
+    report().selected === report().layers[0].id &&
+      !doc.querySelector('.cg-inspector .cg-blend-select') &&
+      !!doc.querySelector('.cg-inspector [data-fisherai-layer-opacity]'),
+    String(report().selected),
+  );
+  check(
+    '原片层写明它来自第几张上游图',
+    (doc.querySelector('.cg-inspector .cg-inspector-note')?.textContent || '').includes('第 1 张'),
+    doc.querySelector('.cg-inspector .cg-inspector-note')?.textContent ?? '',
+  );
+
+  // ---- 左下两栏（v1.137）：左=图层属性（窄）/ 右=调整层属性（宽）----------
+  check(
+    '左下拆成两栏：左「图层属性」/ 右「调整层属性」',
+    !!doc.querySelector('.cg-inspector > .cg-props-layer') &&
+      !!doc.querySelector('.cg-inspector > .cg-props-adjust') &&
+      !!doc.querySelector('.cg-props-layer [data-fisherai-props-body="layer"]') &&
+      !!doc.querySelector('.cg-props-adjust [data-fisherai-props-body="adjust"]'),
+    JSON.stringify({
+      layer: !!doc.querySelector('.cg-props-layer'),
+      adjust: !!doc.querySelector('.cg-props-adjust'),
+    }),
+  );
+  {
+    // 选源层：左栏是这个源层，右栏是它的调整层（跟选中走）
+    const sourceRow = doc.querySelector('.cg-layer:not(.cg-layer-adjust)');
+    dispatch('pointerdown', sourceRow, { button: 0, clientX: 10, clientY: 10 });
+    await settle(30);
+    const selected = report().layers.find((layer) => layer.id === report().selected);
+    check(
+      '选中源层：左栏标题 = 这一层，右栏切到它的调整层（“01 的调整层”）',
+      doc.querySelector('.cg-props-layer .cg-inspector-title')?.textContent === selected?.name &&
+        doc.querySelector('.cg-props-adjust .cg-inspector-title')?.textContent ===
+          report().layers.find((layer) => layer.id === report().adjustTarget)?.name,
+      JSON.stringify({
+        left: doc.querySelector('.cg-props-layer .cg-inspector-title')?.textContent,
+        right: doc.querySelector('.cg-props-adjust .cg-inspector-title')?.textContent,
+        target: report().adjustTarget,
+      }),
+    );
+    // 拍一下右栏里的调整层 chip：只换右栏，左栏还停在源层
+    const chip = doc.querySelector('.cg-props-adjust [data-adjust-chip]');
+    if (chip) {
+      dispatch('click', chip);
+      await settle(20);
+      check(
+        '点右栏的调整层 chip 只切右栏（左栏仍停在这一层）',
+        doc.querySelector('.cg-props-layer .cg-inspector-title')?.textContent === selected?.name,
+      );
+    }
+    // 选调整层：两栏都切到它
+    const adjustRow = doc.querySelector('.cg-layer.cg-layer-adjust');
+    dispatch('pointerdown', adjustRow, { button: 0, clientX: 10, clientY: 10 });
+    await settle(30);
+    const adjustLayer = report().layers.find((layer) => layer.id === report().selected);
+    check(
+      '选中调整层：两栏都切到这一层（图层属性 + 它自己的参数）',
+      doc.querySelector('.cg-props-layer .cg-inspector-title')?.textContent === adjustLayer?.name &&
+        doc.querySelector('.cg-props-adjust .cg-inspector-title')?.textContent === adjustLayer?.name &&
+        !!doc.querySelector('.cg-props-adjust [data-fisherai-props-body="adjust"] .cg-slider'),
+      JSON.stringify({ name: adjustLayer?.name }),
+    );
+    // 左栏放图层属性（不透明度 / 混合模式 / 蒙版），右栏不放这些
+    check(
+      '不透明度 / 混合模式只在左栏（图层属性），右栏是纯调整参数',
+      !!doc.querySelector('.cg-props-layer [data-fisherai-layer-opacity]') &&
+        !!doc.querySelector('.cg-props-layer .cg-blend-select') &&
+        !doc.querySelector('.cg-props-adjust .cg-blend-select'),
+    );
+  }
+
+  // ---- 蒙版是小卡片（v1.137）-------------------------------------------
+  {
+    dispatch('click', doc.querySelector('.cg-props-layer [data-fisherai-layer-mask]'));
+    await settle(60);
+    check(
+      '蒙版改成小卡片（缩略图 + 编辑/移除），不再是占满宽度的一条',
+      !!doc.querySelector('.cg-props-layer .cg-mask-card') &&
+        !!doc.querySelector('.cg-mask-card-thumb') &&
+        !doc.querySelector('.cg-mask-block') &&
+        !doc.querySelector('img.cg-mask-thumb'),
+      JSON.stringify({ card: !!doc.querySelector('.cg-mask-card'), thumb: !!doc.querySelector('.cg-mask-card-thumb') }),
+    );
+  }
+
+  // ---- 右侧图层栈可收纳（v1.137）---------------------------------------
+  {
+    dispatch('click', doc.querySelector('.cg-layers [data-act="collapse"]'));
+    await settle(20);
+    check(
+      '点 » 收起图层栈：只留一条竖标签',
+      !!doc.querySelector('.cg-layers.cg-collapsed') && report().layersCollapsed === true,
+      JSON.stringify({ collapsed: report().layersCollapsed }),
+    );
+    dispatch('click', doc.querySelector('.cg-layers [data-act="expand"]'));
+    await settle(20);
+    check(
+      '点 « 再展开',
+      !doc.querySelector('.cg-layers.cg-collapsed') && report().layersCollapsed === false,
+    );
+  }
+
+  // ---- 打组 / 父子级（v1.137）------------------------------------------
+  {
+    dispatch('pointerdown', doc.querySelector('.cg-layer:not(.cg-layer-adjust)'), {
+      button: 0,
+      clientX: 10,
+      clientY: 10,
+    });
+    await settle(20);
+    const sourceId = report().selected;
+    dispatch('click', doc.querySelector('.cg-layers [data-act="folder"]'));
+    await settle(30);
+    const folder = report().folders[0];
+    check(
+      '「＋组」把选中的图层（连同它的调整层）收进一个组',
+      report().folders.length === 1 &&
+        report().layers.find((layer) => layer.id === sourceId)?.folder === folder?.id &&
+        !!doc.querySelector('.cg-folder'),
+      JSON.stringify(report().folders),
+    );
+    check(
+      '组里的行缩进显示（父子级）',
+      !!doc.querySelector('.cg-layer.cg-indent-1') && !!doc.querySelector('.cg-layer.cg-indent-2'),
+      JSON.stringify({
+        one: doc.querySelectorAll('.cg-layer.cg-indent-1').length,
+        two: doc.querySelectorAll('.cg-layer.cg-indent-2').length,
+      }),
+    );
+    const rowsBefore = doc.querySelectorAll('.cg-layer').length;
+    dispatch('click', doc.querySelector('.cg-folder [data-folder-toggle]'));
+    await settle(20);
+    check(
+      '点组的箭头折叠：组里的行都收起来',
+      report().folders[0]?.collapsed === true && doc.querySelectorAll('.cg-layer').length < rowsBefore,
+      JSON.stringify({ before: rowsBefore, after: doc.querySelectorAll('.cg-layer').length }),
+    );
+    dispatch('click', doc.querySelector('.cg-folder [data-folder-ungroup]'));
+    await settle(30);
+    check(
+      '「解组」把组散掉（图层都还在、归属清空）',
+      report().folders.length === 0 &&
+        report().layers.every((layer) => !layer.folder) &&
+        !doc.querySelector('.cg-folder'),
+      JSON.stringify(report().folders),
+    );
+  }
+
+  // ---- 图层变换：G 移动 + 右键取消并复原（v1.137）-----------------------
+  {
+    dispatch('pointerdown', doc.querySelector('.cg-layer:not(.cg-layer-adjust)'), {
+      button: 0,
+      clientX: 10,
+      clientY: 10,
+    });
+    await settle(20);
+    const sourceId = report().selected;
+    const previewCanvas = doc.querySelector('.cg-preview-canvas');
+    previewCanvas.getBoundingClientRect = () => ({
+      left: 0,
+      top: 0,
+      width: 400,
+      height: 300,
+      right: 400,
+      bottom: 300,
+      x: 0,
+      y: 0,
+      toJSON() {
+        return {};
+      },
+    });
+    dispatch('pointermove', window, { clientX: 200, clientY: 150 });
+    key({ key: 'g' });
+    await settle(20);
+    // 鼠标往上 60px：指针的 y 是「向上为正」，所以 translateY 应该变正
+    dispatch('pointermove', window, { clientX: 200, clientY: 90 });
+    await settle(20);
+    const movedY = Number(report().layers.find((layer) => layer.id === sourceId)?.params?.translateY ?? 0);
+    check(
+      'G 移动：鼠标往上拖 → translateY 为正（+Y = 画面往上走，不再上下颠倒）',
+      movedY > 0.1,
+      String(movedY),
+    );
+    dispatch('pointerdown', doc.querySelector('.cg-preview'), { button: 2, clientX: 200, clientY: 90 });
+    await settle(20);
+    check(
+      '移动中按右键：退出移动并复原（translateY 回到 0）',
+      Number(report().layers.find((layer) => layer.id === sourceId)?.params?.translateY ?? -1) === 0,
+      JSON.stringify(report().layers.find((layer) => layer.id === sourceId)?.params),
+    );
+    // 左键 = 确认（这次留着）
+    key({ key: 'g' });
+    await settle(20);
+    dispatch('pointermove', window, { clientX: 200, clientY: 40 });
+    await settle(20);
+    dispatch('pointerdown', doc.querySelector('.cg-preview'), { button: 0, clientX: 200, clientY: 40 });
+    await settle(20);
+    check(
+      '移动中左键：确认这次位移',
+      Number(report().layers.find((layer) => layer.id === sourceId)?.params?.translateY ?? 0) > 0.1,
+      JSON.stringify(report().layers.find((layer) => layer.id === sourceId)?.params),
+    );
+  }
+
+  // ---- 遮罩里的 G 移动方向 + 右键复原、Alt+S 羽化编辑模式 ---------------
+  {
+    dispatch('click', doc.querySelector('.cg-props-layer [data-fisherai-layer-mask]'));
+    await settle(60);
+    const maskCanvas = doc.querySelector('.cg-mask-canvas');
+    maskCanvas.getBoundingClientRect = () => ({
+      left: 0,
+      top: 0,
+      width: 1024,
+      height: 576,
+      right: 1024,
+      bottom: 576,
+      x: 0,
+      y: 0,
+      toJSON() {
+        return {};
+      },
+    });
+    key({ key: 'a', shiftKey: true });
+    await settle(30);
+    [...doc.querySelectorAll('.cg-mask-menu .cg-menu-item')]
+      .find((item) => item.textContent.includes('圆形遮罩'))
+      ?.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+    await settle(40);
+    const shapePoints = () =>
+      (report().maskShapes.find((item) => item.id === report().selected)?.shapes ?? [])[0]?.points ?? [];
+    const centerY = () => {
+      const points = shapePoints();
+      let sum = 0;
+      for (let index = 1; index < points.length; index += 2) sum += Number(points[index]);
+      return sum / Math.max(1, points.length / 2);
+    };
+    const startY = centerY();
+    dispatch('pointermove', maskCanvas, { clientX: 512, clientY: 288 });
+    key({ key: 'a' });
+    await settle(20);
+    key({ key: 'g' });
+    await settle(20);
+    dispatch('pointermove', maskCanvas, { clientX: 512, clientY: 388 });
+    await settle(20);
+    dispatch('pointerdown', maskCanvas, { button: 0, clientX: 512, clientY: 388 });
+    await settle(30);
+    check(
+      '遮罩里 G 移动：鼠标往下拖 → 控制点也往下走（y 变大）',
+      centerY() > startY + 0.1 && startY > 0,
+      `${startY.toFixed(3)} -> ${centerY().toFixed(3)}`,
+    );
+    const movedY = centerY();
+    key({ key: 'g' });
+    await settle(20);
+    dispatch('pointermove', maskCanvas, { clientX: 512, clientY: 538 });
+    await settle(20);
+    dispatch('pointerdown', maskCanvas, { button: 2, clientX: 512, clientY: 538 });
+    await settle(20);
+    const restored = centerY();
+    check(
+      '遮罩里移动中按右键：退出并复原（控制点回到移动前）',
+      Math.abs(restored - movedY) < 1e-6 && report().maskTools?.points >= 8,
+      `${movedY.toFixed(3)} -> ${restored.toFixed(3)}`,
+    );
+
+    const featherBefore = Number(report().maskTools?.feather ?? 0);
+    key({ key: 's', altKey: true });
+    await settle(20);
+    check(
+      'Alt+S 是「进入羽化编辑模式」（不是按住才生效）',
+      report().maskTools?.featherEditing === true,
+      JSON.stringify(report().maskTools),
+    );
+    dispatch('pointermove', maskCanvas, { clientX: 40, clientY: 40 });
+    await settle(20);
+    const featherEdited = Number(report().maskTools?.feather ?? 0);
+    check(
+      '羽化编辑里移动鼠标就改羽化值',
+      Math.abs(featherEdited - featherBefore) > 1e-4,
+      `${featherBefore} -> ${featherEdited}`,
+    );
+    dispatch('pointerdown', maskCanvas, { button: 0, clientX: 40, clientY: 40 });
+    await settle(20);
+    check(
+      '左键确认羽化：退出编辑模式、值留在当前',
+      report().maskTools?.featherEditing === false &&
+        Math.abs(Number(report().maskTools?.feather ?? 0) - featherEdited) < 1e-6,
+      JSON.stringify(report().maskTools),
+    );
+    const committedFeather = Number(report().maskTools?.feather ?? 0);
+    key({ key: 's', altKey: true });
+    await settle(20);
+    dispatch('pointermove', maskCanvas, { clientX: 1000, clientY: 560 });
+    await settle(20);
+    dispatch('pointerdown', maskCanvas, { button: 2, clientX: 1000, clientY: 560 });
+    await settle(20);
+    check(
+      '右键取消羽化编辑：羽化回到进入前的值',
+      report().maskTools?.featherEditing === false &&
+        Math.abs(Number(report().maskTools?.feather ?? 0) - committedFeather) < 1e-6,
+      `${committedFeather} -> ${report().maskTools?.feather}`,
+    );
+    key({ key: 'Escape' });
+    await settle(30);
+  }
+
+  // ---- 没有 WebGL 时「保存并退出」要报出来、面板不关 --------------------
+  dispatch('click', doc.querySelector('.cg-root [data-act="apply"]'));
+  await settle(120);
+  check(
+    '没有 WebGL 引擎时保存失败要报错（不静默丢图）',
+    !!doc.querySelector('.cg-toast.cg-show') && !!doc.querySelector('.cg-root'),
+    doc.querySelector('.cg-toast')?.textContent ?? '',
+  );
 
   await discardClose();
-  check('「放弃修改」二次确认后关闭（第二轮）', !doc.querySelector('.cg-root'));
+  check('「放弃修改」二次确认后关闭面板', !doc.querySelector('.cg-root'));
 }
 
-// ---------------------------------------------------------------- 7.5) v1.75 四轮调色
+// ---------------------------------------------------------------- 6.1) 图层模型 → 节点图（纯逻辑）
 //
-// 用户 2026-10-29 给的参照图是 Blender 的 Color Balance 节点：暗部 / 中灰 / 亮部 / 偏移
-// 四个色轮，每个轮子下面是「亮度 + R/G/B」数字、四条彩色细滑轨、一条亮度长条。
-// 先验色轮圆点 ↔ 三通道的纯数学，再在真 DOM 里验节点长得对不对、拖得动不动。
+// 图上已经没有节点可点，但「图层 → 节点图」这层翻译必须是对的：顺序、显隐、强度、
+// 蒙版都靠它，引擎只认节点图。老工程的节点图也要能反向展开成图层。
 
 {
-  const { wheelDotFromRgb, wheelRgbFromDot, wheelNeutralLabels, WHEEL_NODE_WIDTH } = canvasApp;
-  const neutral = wheelDotFromRgb([0.25, 0.25, 0.25]);
+  const slots3 = canvasApp.inputSlots([
+    {
+      nodeId: 'layer-doc',
+      url: 'flat.png',
+      layerStack: {
+        width: 1000,
+        height: 500,
+        layers: [
+          { url: 'base.png', zindex: 0, x: 0, y: 0, width: 1000, height: 500 },
+          { url: 'person.png', name: '人物', zindex: 1, x: 100, y: 50, width: 300, height: 200 },
+        ],
+      },
+    },
+  ]);
+  const defaults = canvasApp.defaultLayers(slots3);
   check(
-    '色轮：三通道相等时白点在正中心',
-    Math.abs(neutral.x) < 1e-6 && Math.abs(neutral.y) < 1e-6,
-    JSON.stringify(neutral),
-  );
-  const red = wheelDotFromRgb([0.6, -0.3, -0.3]);
-  const degrees = (Math.atan2(red.y, red.x) * 180) / Math.PI;
-  check(
-    '色轮：纯红推到左上 120°、半径到盘边（和盘面色相一致）',
-    Math.abs(degrees - 120) < 1 && Math.abs(Math.hypot(red.x, red.y) - 1) < 0.01,
-    `${degrees.toFixed(1)}° r=${Math.hypot(red.x, red.y).toFixed(3)}`,
-  );
-  const green = wheelDotFromRgb([-0.3, 0.6, -0.3]);
-  const blue = wheelDotFromRgb([-0.3, -0.3, 0.6]);
-  check(
-    '色轮：绿在左下、蓝在右侧',
-    Math.abs((Math.atan2(green.y, green.x) * 180) / Math.PI + 120) < 1 &&
-      Math.abs((Math.atan2(blue.y, blue.x) * 180) / Math.PI) < 1,
-  );
-  const roundTrip = wheelRgbFromDot(red.x, red.y, 0);
-  check(
-    '色轮：通道 → 白点 → 通道 往返一致（拖动可逆）',
-    Math.abs(roundTrip[0] - 0.6) < 1e-6 &&
-      Math.abs(roundTrip[1] + 0.3) < 1e-6 &&
-      Math.abs(roundTrip[2] + 0.3) < 1e-6,
-    JSON.stringify(roundTrip),
-  );
-  const top = wheelRgbFromDot(0, 1, 0);
-  check(
-    '色轮：拖到顶部是洋红方向（R 升、G 降、亮度不变）',
-    top[0] > 0.4 && top[1] < -0.4 && Math.abs(top[2]) < 0.02 && Math.abs(top[0] + top[1] + top[2]) < 1e-6,
-    JSON.stringify(top),
+    '默认图层栈：图层文档一层一个源层，底 → 顶',
+    defaults.length === 2 &&
+      defaults[0].port === 0 &&
+      defaults[1].port === 1 &&
+      defaults.every((layer) => layer.kind === 'source'),
+    JSON.stringify(defaults.map((layer) => ({ port: layer.port, name: layer.name }))),
   );
   check(
-    '四轮中性数字就是参照图上的 0.00 / 0.00 / 1.00 / 25.00',
-    JSON.stringify(wheelNeutralLabels().map((item) => item.neutral)) ===
-      JSON.stringify(['0.00', '0.00', '1.00', '25.00']),
-    JSON.stringify(wheelNeutralLabels()),
+    '底层铺满不放置、上层按 bbox 放置（y 换左下原点）',
+    !defaults[0].place &&
+      Math.abs((defaults[1].place?.placeX ?? 0) - 0.1) < 1e-6 &&
+      Math.abs((defaults[1].place?.placeY ?? 0) - 0.5) < 1e-6 &&
+      Math.abs((defaults[1].place?.placeWidth ?? 0) - 0.3) < 1e-6 &&
+      Math.abs((defaults[1].place?.placeHeight ?? 0) - 0.4) < 1e-6,
+    JSON.stringify(defaults[1].place),
   );
-  check('四轮卡片宽度够横排四个色轮（792px）', WHEEL_NODE_WIDTH === 792, String(WHEEL_NODE_WIDTH));
+
+  const curved = {
+    ...defaults[1],
+    kind: 'curves',
+    id: 'L-curves',
+    opacity: 0.5,
+    params: { points: [0, 0, 1, 1] },
+    attach: defaults[1].id,
+  };
+  const doc2 = { version: 3, layers: [...defaults, curved] };
+  const graph = canvasApp.buildGraph(doc2, slots3);
+  const byId = new Map(graph.nodes.map((node) => [node.id, node]));
+  check(
+    '节点图：调整层接在它所属的那张图上（挂在 src-1 组里，不是叠完再调）',
+    byId.has('src-1~place') &&
+      byId.has('src-1~over') &&
+      byId.has('L-curves') &&
+      graph.edges.some(
+        (edge) => edge.toNode === 'L-curves' && edge.toPort === 0 && edge.fromNode === 'src-1~place',
+      ) &&
+      graph.edges.some(
+        (edge) => edge.toNode === 'src-1~over' && edge.toPort === 0 && edge.fromNode === 'L-curves~mix',
+      ),
+    JSON.stringify(graph.nodes.map((node) => node.id)),
+  );
+  check(
+    '节点图：调整层先用原强度调色、再按混合系数混回去（强度 0.5）',
+    (() => {
+      const mix = byId.get('L-curves~mix');
+      if (!mix) return false;
+      const into = graph.edges.filter((edge) => edge.toNode === 'L-curves~mix');
+      return (
+        Math.abs(Number((mix.params || {}).factor) - 0.5) < 1e-6 &&
+        into.some((edge) => edge.toPort === 0) &&
+        into.some((edge) => edge.toPort === 1 && edge.fromNode === 'L-curves')
+      );
+    })(),
+    JSON.stringify(graph.edges.filter((edge) => edge.toNode === 'L-curves~mix')),
+  );
+  const order = canvasApp.evaluationOrder(graph, 'output');
+  check('节点图可求值（无环、每一层都在输出之前）', !order.error, String(order.error));
+  check(
+    '隐藏一层 → 它和它的混合节点都不进节点图',
+    (() => {
+      const hidden = { ...doc2, layers: doc2.layers.map((layer) => (layer.id === 'L-curves' ? { ...layer, visible: false } : layer)) };
+      const next = canvasApp.buildGraph(hidden, slots3);
+      return !next.nodes.some((node) => node.id === 'L-curves' || node.id === 'L-curves~mix');
+    })(),
+  );
+  check(
+    'moveLayer：把指定层挪到新位置（越界夹住）',
+    (() => {
+      const moved = canvasApp.moveLayer(defaults, 0, 1);
+      return moved[0].id === defaults[1].id && moved[1].id === defaults[0].id;
+    })(),
+  );
+
+  // 老节点图 → 图层（用户自己的工程里存的就是 nodes/edges）
+  const legacy = {
+    version: 1,
+    nodes: [
+      { id: 'input', kind: 'input', x: 0, y: 0, params: {} },
+      { id: 'c1', kind: 'curves', x: 0, y: 0, params: { points: [0, 0, 0.5, 0.6, 1, 1] } },
+      { id: 'hs', kind: 'hueSaturation', x: 0, y: 0, params: { hue: 0.1 } },
+      { id: 'output', kind: 'output', x: 0, y: 0, params: {} },
+      { id: 'viewer', kind: 'viewer', x: 0, y: 0, params: {} },
+    ],
+    edges: [
+      { id: 'e1', fromNode: 'input', fromPort: 0, toNode: 'c1', toPort: 0 },
+      { id: 'e2', fromNode: 'c1', fromPort: 0, toNode: 'hs', toPort: 0 },
+      { id: 'e3', fromNode: 'hs', fromPort: 0, toNode: 'output', toPort: 0 },
+      { id: 'e4', fromNode: 'hs', fromPort: 0, toNode: 'viewer', toPort: 0 },
+    ],
+  };
+  const plainSlots = canvasApp.inputSlots([{ nodeId: 'img', url: 'a.png' }]);
+  const migrated = canvasApp.layersFromGraph(legacy, plainSlots);
+  check(
+    '老节点图反向展开：原片 + 曲线 + 色相/饱和度 三层（底 → 顶）',
+    migrated.layers.length === 3 &&
+      migrated.layers[0].kind === 'source' &&
+      migrated.layers[1].kind === 'curves' &&
+      migrated.layers[2].kind === 'hueSaturation',
+    JSON.stringify(migrated.layers.map((layer) => layer.kind)),
+  );
+  check(
+    '老节点图的参数一个不丢（曲线控制点、色相值都带过来）',
+    JSON.stringify(migrated.layers[1].params.points) === JSON.stringify([0, 0, 0.5, 0.6, 1, 1]) &&
+      Math.abs(Number(migrated.layers[2].params.hue) - 0.1) < 1e-9,
+    JSON.stringify(migrated.layers.map((layer) => layer.params)),
+  );
+  check('主链完整时没有「有信息被丢掉」的提示', migrated.notice === null, String(migrated.notice));
+  const normalizedOld = canvasApp.normalizeLayerDocument(legacy, plainSlots);
+  check(
+    'normalizeLayerDocument：老格式自动迁移成 version 3（调整层补 attach）',
+    normalizedOld.version === 3 &&
+      normalizedOld.layers.length === 3 &&
+      !!normalizedOld.layers[1].attach &&
+      normalizedOld.layers[1].attach === normalizedOld.layers[0].id,
+    JSON.stringify(normalizedOld.layers.map((layer) => ({ kind: layer.kind, attach: layer.attach }))),
+  );
+  const normalizedNew = canvasApp.normalizeLayerDocument(
+    { version: 2, layers: [{ id: 'x', kind: 'curves', name: '曲线', params: { points: [0, 0, 1, 1] } }] },
+    plainSlots,
+  );
+  check(
+    'normalizeLayerDocument：图层文档原样读回（缺的字段按默认补）',
+    normalizedNew.version === 3 &&
+      normalizedNew.layers[0].kind === 'curves' &&
+      normalizedNew.layers[0].visible === true &&
+      normalizedNew.layers[0].opacity === 1 &&
+      normalizedNew.layers[0].blend === 'normal',
+    JSON.stringify(normalizedNew.layers),
+  );
+  const empty = canvasApp.normalizeLayerDocument(null, plainSlots);
+  check(
+    '空文档 → 按上游铺默认图层栈',
+    empty.layers.length === 1 && empty.layers[0].kind === 'source',
+    JSON.stringify(empty.layers),
+  );
 }
+
+// ---------------------------------------------------------------- 6.2) 四轮调色（图层面板里的参数区）
+//
+// 用户 2026-10-29 给的参照图是 Blender 的 Color Balance：暗部 / 中灰 / 亮部 / 偏移四个色轮。
+// 现在它是「色彩平衡」调整层，四个轮子长在参数区里（不再长在节点卡片上）。
 
 {
   const dispatch = (type, target, options) =>
@@ -1415,19 +2006,22 @@ if (button) {
     .querySelector('[data-fisherai-open-compositor]')
     ?.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
   await settle(300);
-  const overlay = doc.querySelector('.cg-root');
-  const stageElement = overlay?.querySelector('.cg-stage');
-  check('重新打开合成器（四轮调色这一轮）', !!overlay);
+  check('重新打开调色面板（四轮这一轮）', !!doc.querySelector('.cg-root'));
 
-  doc.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'a', shiftKey: true, bubbles: true }));
-  await settle(40);
-  [...doc.querySelectorAll('.cg-menu-item')]
-    .find((item) => item.textContent === '色彩平衡')
-    ?.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  dispatch('click', doc.querySelector('.cg-layers [data-act="add"]'));
+  await settle(30);
+  dispatch(
+    'click',
+    [...doc.querySelectorAll('.cg-add-menu .cg-menu-item')].find((item) => item.dataset.kind === 'colorBalance'),
+  );
   await settle(80);
-  const added = report().nodes.find((node) => node.kind === 'colorBalance');
-  const card = added ? doc.querySelector(`[data-node-id="${added.id}"]`) : null;
-  check('「色彩平衡」节点建出来了（四轮调色卡片）', !!card && card.classList.contains('cg-node-wheels'));
+  const card = doc.querySelector('.cg-inspector');
+  check(
+    '「色彩平衡」层建成，四个色轮长在参数区里',
+    report().layers.some((layer) => layer.kind === 'colorBalance') &&
+      card?.querySelectorAll('.cg-wheel').length === 4,
+    `wheels=${card?.querySelectorAll('.cg-wheel').length ?? 0}`,
+  );
   check(
     '四个色轮按 暗部 / 中灰 / 亮部 / 偏移 横排',
     [...(card?.querySelectorAll('.cg-wheel-name') || [])].map((element) => element.textContent).join(',') ===
@@ -1435,7 +2029,7 @@ if (button) {
     [...(card?.querySelectorAll('.cg-wheel-name') || [])].map((element) => element.textContent).join(','),
   );
   // 方案 C：盘面是 CSS 梯度（conic 色相 + radial 明度），不是 canvas ——
-  // 缩放节点时按矢量重画，不会像位图那样被拉伸糊掉。这里把「不许退回 canvas」钉住。
+  // 缩放窗口时按矢量重画，不会像位图那样被拉伸糊掉。
   check(
     '每个轮子都是矢量盘面（4 个 .cg-wheel 面 + 白点 + 外圈亮度弧，且没有 canvas 盘面）',
     card?.querySelectorAll('.cg-wheel').length === 4 &&
@@ -1467,13 +2061,6 @@ if (button) {
       card?.querySelectorAll('.cg-wheel-bar').length === 4,
     `minis=${card?.querySelectorAll('.cg-wheel-mini').length ?? 0} bars=${card?.querySelectorAll('.cg-wheel-bar').length ?? 0}`,
   );
-
-  // 先把跟随中的节点放下，否则第一次左键永远被「放下」吞掉
-  dispatch('pointermove', window, { clientX: 200, clientY: 200 });
-  dispatch('pointermove', window, { clientX: 480, clientY: 360 });
-  dispatch('pointerdown', stageElement, { button: 0, clientX: 480, clientY: 360 });
-  await settle(40);
-  check('四轮卡片放下后不再跟随鼠标', report().placing === null, `placing=${report().placing}`);
 
   // 盘内拖动：红在左上 120°，拖到那一片 → R 升、G/B 降、亮度数字仍是 0.00
   const liftWheel = card?.querySelector('.cg-wheel[data-range="lift"]');
@@ -1518,7 +2105,11 @@ if (button) {
   }
   dispatch('pointerdown', offsetMini, { button: 0, clientX: 75, clientY: 2 });
   dispatch('pointerup', offsetMini, { button: 0, clientX: 75, clientY: 2 });
-  check('拖彩色细滑轨能改单通道（偏移 R 拖到 75% = 37.50）', valuesOf('offset')[0] === '37.50', valuesOf('offset').join(','));
+  check(
+    '拖彩色细滑轨能改单通道（偏移 R 拖到 75% = 37.50）',
+    valuesOf('offset')[0] === '37.50',
+    valuesOf('offset').join(','),
+  );
 
   // ↺ 复位：整个轮子回 25.00
   dispatch('click', card?.querySelector('.cg-wheel-block[data-range="offset"] .cg-wheel-reset'));
@@ -1540,9 +2131,209 @@ if (button) {
       Math.abs(gainValues[2] - 1.3) < 0.001,
     gainValues.join(','),
   );
+  check(
+    '色轮拖动的值进了这一层的参数（存进图层文档，下次打开还在）',
+    (() => {
+      const layer = report().layers.find((item) => item.kind === 'colorBalance');
+      return !!layer && Math.abs(Number(layer.params.gainR) - 1.3) < 0.001;
+    })(),
+    JSON.stringify(report().layers.find((item) => item.kind === 'colorBalance')?.params),
+  );
 
   await discardClose();
-  check('「放弃修改」二次确认后关闭（第三轮）', !doc.querySelector('.cg-root'));
+  check('「放弃修改」二次确认后关闭（四轮这一轮）', !doc.querySelector('.cg-root'));
+}
+
+// ---------------------------------------------------------------- 6.3) LUT 图库（v1.138：内联卡片 + 管理）
+//
+// 用户 2026-12-13：「这个lut图库可以放在中间下方的属性里边里。然后做一个管理lut的功能，
+// 删除，分组啥的。还有现在只能靠图像名字来分辨谁仿谁。我分不清，做成小卡片的形式。」
+// 这一段验 DOM 装配：图库确实长在调整层属性里、卡片/分组 chip/管理控件在位、
+// 点卡片能套上、卡片下拉能归组、改名和两段确认删除都写回 host。
+{
+  const dispatch = (type, target, options) =>
+    target?.dispatchEvent(new window.MouseEvent(type, { bubbles: true, cancelable: true, ...options }));
+  const report = () => canvasApp.compositorReport();
+  const cube = [
+    'TITLE "Test2"',
+    'LUT_3D_SIZE 2',
+    'DOMAIN_MIN 0 0 0',
+    'DOMAIN_MAX 1 1 1',
+    '0 0 0',
+    '1 0 0',
+    '0 1 0',
+    '1 1 0',
+    '0 0 1',
+    '1 0 1',
+    '0 1 1',
+    '1 1 1',
+  ].join('\n');
+  const warm = await host.hostApi('POST', '/luts', { name: '暖调', text: cube });
+  const cold = await host.hostApi('POST', '/luts', { name: '冷调', text: cube });
+  check(
+    '预置两支 LUT 进库（暖调 / 冷调）',
+    warm.status === 200 && cold.status === 200,
+    `${warm.status}/${cold.status}`,
+  );
+  const warmId = warm.json().lut?.id;
+  const coldId = cold.json().lut?.id;
+  const groupResponse = await host.hostApi('POST', '/luts/groups', { name: '胶片' });
+  const groupId = groupResponse.json().group?.id;
+  check('预置一个分组「胶片」', groupResponse.status === 200 && Boolean(groupId), String(groupResponse.status));
+  const coldMeta = await host.hostApi('POST', `/luts/${encodeURIComponent(coldId)}/meta`, { groupId });
+  check('把「冷调」先放进「胶片」组', coldMeta.status === 200, String(coldMeta.status));
+
+  doc
+    .querySelector('[data-fisherai-open-compositor]')
+    ?.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  await settle(300);
+  check('LUT 图库这一轮：合成器打开', !!doc.querySelector('.cg-root'));
+
+  dispatch('click', doc.querySelector('.cg-layers [data-act="add"]'));
+  await settle(30);
+  dispatch(
+    'click',
+    [...doc.querySelectorAll('.cg-add-menu .cg-menu-item')].find((item) => item.dataset.kind === 'lut3d'),
+  );
+  for (let attempt = 0; attempt < 30 && !doc.querySelector('[data-fisherai-lut-panel]'); attempt += 1) {
+    await settle(50);
+  }
+  for (
+    let attempt = 0;
+    attempt < 20 &&
+    doc.querySelector('[data-fisherai-lut-count]')?.textContent !== '2 支';
+    attempt += 1
+  ) {
+    await settle(50);
+  }
+
+  const adjustPane = doc.querySelector('[data-fisherai-props="adjust"]');
+  const section = adjustPane?.querySelector('[data-fisherai-lut-panel]');
+  check('图库长在「调整层属性」栏里（不是右下角浮层）', !!section && !doc.querySelector('.cg-lut-panel'));
+  check(
+    '图库标题旁边的容量读数是「2 支」',
+    section?.querySelector('[data-fisherai-lut-count]')?.textContent === '2 支',
+    String(section?.querySelector('[data-fisherai-lut-count]')?.textContent),
+  );
+  const chipTexts = [...(section?.querySelectorAll('.cg-lut-chip[data-lut-filter]') || [])].map(
+    (element) => element.textContent,
+  );
+  check(
+    '分组 chip = 全部 2 / 未分组 1 / 胶片 1',
+    chipTexts.join(',') === '全部 2,未分组 1,胶片 1',
+    chipTexts.join(','),
+  );
+  check(
+    '卡片是两支（缩略图 + 名字 + 分组·边长·来源的小卡片）',
+    section?.querySelectorAll('[data-fisherai-lut-card]').length === 2 &&
+      section?.querySelectorAll('.cg-lut-name').length === 2 &&
+      section?.querySelectorAll('.cg-lut-sub').length === 2,
+    `cards=${section?.querySelectorAll('[data-fisherai-lut-card]').length ?? 0}`,
+  );
+  check(
+    '卡片上带「原片 / 参考」两个下拉 + 拟 LUT 按钮（收到折叠块里）',
+    !!section?.querySelector('select[data-fisherai-lut-source]') &&
+      !!section?.querySelector('select[data-fisherai-lut-reference]') &&
+      !!section?.querySelector('[data-fisherai-lut-fit]'),
+  );
+
+  // 点卡片 → 套到这一层
+  const warmCard = [...(section?.querySelectorAll('[data-fisherai-lut-card]') || [])].find(
+    (element) => element.dataset.lutId === warmId,
+  );
+  dispatch('click', warmCard?.querySelector('[data-fisherai-lut-apply]'));
+  await settle(40);
+  check(
+    '点卡片立刻套用（lutId 写进 LUT 层参数）',
+    report().layers.some((layer) => layer.kind === 'lut3d' && layer.params.lutId === warmId),
+    JSON.stringify(report().layers.find((layer) => layer.kind === 'lut3d')?.params),
+  );
+  check(
+    '套用的卡片有「已套用」角标与高亮',
+    (section?.querySelectorAll('.cg-lut-selected').length ?? 0) === 1 &&
+      (section?.querySelectorAll('.cg-lut-mark').length ?? 0) === 1,
+    `selected=${section?.querySelectorAll('.cg-lut-selected').length ?? 0}`,
+  );
+
+  // 管理态：分组下拉 / 改名 / 删除
+  dispatch('click', section?.querySelector('[data-fisherai-lut-manage]'));
+  await settle(20);
+  const manageSection = doc.querySelector('[data-fisherai-props="adjust"] [data-fisherai-lut-panel]');
+  check(
+    '「管理」后每张卡片都有分组下拉 + 改名 + 删除',
+    manageSection?.querySelectorAll('[data-fisherai-lut-group-select]').length === 2 &&
+      manageSection?.querySelectorAll('[data-fisherai-lut-rename]').length === 2 &&
+      manageSection?.querySelectorAll('[data-fisherai-lut-delete]').length === 2,
+    `groups=${manageSection?.querySelectorAll('[data-fisherai-lut-group-select]').length ?? 0}`,
+  );
+  check(
+    '管理态分组 chip 上出现改名 / 删组按钮',
+    manageSection?.querySelectorAll('[data-fisherai-lut-group-rename]').length === 1 &&
+      manageSection?.querySelectorAll('[data-fisherai-lut-group-delete]').length === 1,
+  );
+
+  // 卡片下拉归组：暖调 → 胶片
+  const warmManageCard = [...(manageSection?.querySelectorAll('[data-fisherai-lut-card]') || [])].find(
+    (element) => element.dataset.lutId === warmId,
+  );
+  const groupSelect = warmManageCard?.querySelector('[data-fisherai-lut-group-select]');
+  if (groupSelect) {
+    groupSelect.value = groupId;
+    groupSelect.dispatchEvent(new window.Event('change', { bubbles: true }));
+  }
+  await settle(120);
+  const groupedChips = [
+    ...(doc.querySelectorAll('[data-fisherai-lut-panel] .cg-lut-chip[data-lut-filter]') || []),
+  ].map((element) => element.textContent);
+  check(
+    '用卡片下拉归组后 chip 计数跟走（未分组 0 / 胶片 2）',
+    groupedChips.join(',') === '全部 2,未分组 0,胶片 2',
+    groupedChips.join(','),
+  );
+
+  // 改名：内联输入 → Enter → 写回 host
+  const renamedSection = doc.querySelector('[data-fisherai-props="adjust"] [data-fisherai-lut-panel]');
+  const warmCardNow = [...(renamedSection?.querySelectorAll('[data-fisherai-lut-card]') || [])].find(
+    (element) => element.dataset.lutId === warmId,
+  );
+  dispatch('click', warmCardNow?.querySelector('[data-fisherai-lut-rename]'));
+  await settle(20);
+  const nameInput = doc.querySelector('.cg-lut-name-input');
+  check('点改名出现内联输入框', !!nameInput);
+  if (nameInput) {
+    nameInput.value = '暖调·改';
+    nameInput.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  }
+  await settle(160);
+  const afterRename = await host.hostApi('GET', '/luts');
+  check(
+    '改名写回 host（列表显示名变成「暖调·改」）',
+    (afterRename.json().luts ?? []).some((item) => item.id === warmId && item.name === '暖调·改'),
+    JSON.stringify(afterRename.json().luts),
+  );
+
+  // 删除：两段确认
+  const deleteSection = doc.querySelector('[data-fisherai-props="adjust"] [data-fisherai-lut-panel]');
+  const deleteCard = [...(deleteSection?.querySelectorAll('[data-fisherai-lut-card]') || [])].find(
+    (element) => element.dataset.lutId === warmId,
+  );
+  const deleteButton = deleteCard?.querySelector('[data-fisherai-lut-delete]');
+  dispatch('click', deleteButton);
+  await settle(20);
+  check('删除第一下只进入确认态（不立刻删）', deleteButton?.textContent === '确认删除');
+  dispatch('click', deleteButton);
+  await settle(160);
+  const afterDelete = await host.hostApi('GET', '/luts');
+  check(
+    '第二下真删：库里只剩一支，卡片同步少一张',
+    (afterDelete.json().luts ?? []).length === 1 &&
+      !(afterDelete.json().luts ?? []).some((item) => item.id === warmId) &&
+      (doc.querySelectorAll('[data-fisherai-lut-card]').length ?? 0) === 1,
+    JSON.stringify(afterDelete.json().luts),
+  );
+
+  await discardClose();
+  check('LUT 图库这一轮关闭', !doc.querySelector('.cg-root'));
 }
 
 // ---------------------------------------------------------------- 7.65) 色彩平衡求值：按亮度分区（v1.97）
@@ -1664,895 +2455,6 @@ if (button) {
   );
 }
 
-// ---------------------------------------------------------------- 7.7) Ctrl+Z 撤销 / 重做（v1.78）
-//
-// 用户 2026-10-29：「添加 ctrl+z 撤销功能」。
-// 调色面板里的改动大多是连续拖动，所以历史按「整张图快照」走：
-//   ① 新增节点 → Ctrl+Z 撤掉 → Ctrl+Shift+Z 重做；
-//   ② 拖一次滑块 = 一步（撤销回到拖动前的值，不是几十步）；
-//   ③ Delete 删节点、点线断开都能撤销；
-//   ④ 顶栏 ↶ ↷ 按钮与快捷键同一套历史。
-
-{
-  const dispatch = (type, target, options) =>
-    target?.dispatchEvent(new window.MouseEvent(type, { bubbles: true, cancelable: true, ...options }));
-  const report = () => canvasApp.compositorReport();
-  const press = (options) =>
-    doc.dispatchEvent(new window.KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...options }));
-
-  doc
-    .querySelector('[data-fisherai-open-compositor]')
-    ?.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
-  await settle(300);
-  const overlay = doc.querySelector('.cg-root');
-  const stageElement = overlay?.querySelector('.cg-stage');
-  check('重新打开合成器（撤销这一轮）', !!overlay);
-  check(
-    '刚打开时撤销/重做都不可点（没有历史）',
-    report().history?.canUndo === false &&
-      report().history?.canRedo === false &&
-      overlay?.querySelector('[data-act="undo"]')?.disabled === true &&
-      overlay?.querySelector('[data-act="redo"]')?.disabled === true,
-    JSON.stringify(report().history),
-  );
-
-  // ---- ① 新增节点 → Ctrl+Z / Ctrl+Shift+Z
-  const nodesBeforeAdd = report().nodeCount;
-  press({ key: 'a', shiftKey: true });
-  await settle(40);
-  [...doc.querySelectorAll('.cg-menu-item')]
-    .find((item) => item.textContent === '亮度/对比度')
-    ?.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
-  await settle(60);
-  const nodesAfterAdd = report().nodeCount;
-  check('Shift+A 新增一个节点', nodesAfterAdd === nodesBeforeAdd + 1, `${nodesBeforeAdd} -> ${nodesAfterAdd}`);
-  check(
-    '新增之后撤销按钮变可点',
-    report().history?.canUndo === true &&
-      overlay?.querySelector('[data-act="undo"]')?.disabled === false,
-    JSON.stringify(report().history),
-  );
-
-  press({ key: 'z', ctrlKey: true });
-  await settle(150);
-  check('Ctrl+Z 撤掉刚建的节点', report().nodeCount === nodesBeforeAdd, `nodes=${report().nodeCount}`);
-  check('撤销后重做可用', report().history?.canRedo === true, JSON.stringify(report().history));
-
-  dispatch('click', overlay?.querySelector('[data-act="redo"]'));
-  await settle(150);
-  check('顶栏 ↷ 能重做回来', report().nodeCount === nodesAfterAdd, `nodes=${report().nodeCount}`);
-
-  press({ key: 'z', ctrlKey: true });
-  await settle(150);
-  check('再按 Ctrl+Z 又撤掉', report().nodeCount === nodesBeforeAdd, `nodes=${report().nodeCount}`);
-  press({ key: 'z', ctrlKey: true, shiftKey: true });
-  await settle(150);
-  check('Ctrl+Shift+Z 再重做回来', report().nodeCount === nodesAfterAdd, `nodes=${report().nodeCount}`);
-
-  // 放稳这个节点（撤销/重做会把整张卡重建，按住跟随时第一次左键只是「放下」）
-  dispatch('pointermove', window, { clientX: 180, clientY: 160 });
-  dispatch('pointermove', window, { clientX: 560, clientY: 430 });
-  dispatch('pointerdown', stageElement, { button: 0, clientX: 560, clientY: 430 });
-  await settle(60);
-  const added = report().nodes.find((node) => node.kind === 'brightnessContrast');
-  const cardOf = () => doc.querySelector(`[data-node-id="${added?.id}"]`);
-  check('重做回来的节点画在画布上（卡片已重建）', !!added && !!cardOf());
-  const brightnessValue = () =>
-    String(cardOf()?.querySelector('.cg-slider[data-param="brightness"] .cg-slider-value')?.textContent ?? '');
-
-  // ---- ② 拖一次滑块 = 一步撤销
-  const valueBefore = brightnessValue();
-  const slider = cardOf()?.querySelector('.cg-slider[data-param="brightness"]');
-  if (slider) {
-    slider.getBoundingClientRect = () => ({
-      left: 0, top: 0, width: 200, height: 18, right: 200, bottom: 18, x: 0, y: 0,
-      toJSON() {
-        return {};
-      },
-    });
-  }
-  dispatch('pointerdown', slider, { button: 0, clientX: 150, clientY: 9 });
-  dispatch('pointermove', slider, { button: 0, clientX: 160, clientY: 9 });
-  dispatch('pointerup', slider, { button: 0, clientX: 160, clientY: 9 });
-  const valueAfter = brightnessValue();
-  check('拖亮度滑块改了值', !!valueBefore && valueAfter !== valueBefore, `${valueBefore} -> ${valueAfter}`);
-
-  press({ key: 'z', ctrlKey: true });
-  await settle(150);
-  check(
-    'Ctrl+Z 把这一次拖动整体撤回（回到拖前的值）',
-    brightnessValue() === valueBefore,
-    `${valueAfter} -> ${brightnessValue()}（期望 ${valueBefore}）`,
-  );
-  press({ key: 'z', ctrlKey: true, shiftKey: true });
-  await settle(150);
-  check('Ctrl+Shift+Z 重做这次参数修改', brightnessValue() === valueAfter, brightnessValue());
-
-  // ---- ③ Delete 删节点 → 撤销
-  const countBeforeDelete = report().nodeCount;
-  dispatch('pointerdown', cardOf(), { button: 0, clientX: 560, clientY: 430 });
-  dispatch('pointerup', window, { button: 0, clientX: 560, clientY: 430 });
-  await settle(40);
-  press({ key: 'Delete' });
-  await settle(80);
-  check('Delete 删掉节点', report().nodeCount === countBeforeDelete - 1, `nodes=${report().nodeCount}`);
-  press({ key: 'z', ctrlKey: true });
-  await settle(150);
-  check('Ctrl+Z 把删掉的节点找回来', report().nodeCount === countBeforeDelete, `nodes=${report().nodeCount}`);
-
-  // ---- ④ 双击线断开 → 撤销（用户 2026-10-30：单击不再断开）
-  const edgesBefore = report().edgeCount;
-  doc.querySelector('.cg-edge-hit')?.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
-  await settle(80);
-  check('单击连线不再断开', report().edgeCount === edgesBefore, `edges=${report().edgeCount}`);
-  doc.querySelector('.cg-edge-hit')?.dispatchEvent(new window.MouseEvent('dblclick', { bubbles: true }));
-  await settle(80);
-  check('双击连线断开一条', report().edgeCount === edgesBefore - 1, `edges=${report().edgeCount}`);
-  press({ key: 'z', ctrlKey: true });
-  await settle(150);
-  check('Ctrl+Z 把断开的连线接回去', report().edgeCount === edgesBefore, `edges=${report().edgeCount}`);
-
-  // ---- ⑤ Ctrl+右键划过连线 = 断开（和主画布切刀同一套手势）
-  {
-    const cutTarget = doc.querySelector('.cg-edge')?.getAttribute('d') ?? '';
-    const numbers = cutTarget.match(/-?\d+(?:\.\d+)?/g)?.map(Number) ?? [];
-    // 连线是 `M x0 y0 C x1 y1, x2 y2, x3 y3`：取 t=0.5 的那一点，划一道竖线穿过它
-    const onCurve =
-      numbers.length >= 8
-        ? {
-            x: (numbers[0] + 3 * numbers[2] + 3 * numbers[4] + numbers[6]) / 8,
-            y: (numbers[1] + 3 * numbers[3] + 3 * numbers[5] + numbers[7]) / 8,
-          }
-        : null;
-    if (!onCurve) check('找得到一条连线来划断', false, cutTarget.slice(0, 80));
-    else {
-      const edgesBeforeCut = report().edgeCount;
-      dispatch('pointerdown', stageElement, {
-        button: 2,
-        buttons: 2,
-        ctrlKey: true,
-        clientX: onCurve.x,
-        clientY: onCurve.y - 40,
-      });
-      dispatch('pointermove', window, {
-        buttons: 2,
-        ctrlKey: true,
-        clientX: onCurve.x,
-        clientY: onCurve.y,
-      });
-      dispatch('pointermove', window, {
-        buttons: 2,
-        ctrlKey: true,
-        clientX: onCurve.x,
-        clientY: onCurve.y + 40,
-      });
-      check(
-        'Ctrl+右键划过时进入断开模式（红色划线，不是合并）',
-        report().stroke === 'cut',
-        String(report().stroke),
-      );
-      dispatch('pointerup', window, {
-        button: 2,
-        buttons: 0,
-        ctrlKey: true,
-        clientX: onCurve.x,
-        clientY: onCurve.y + 40,
-      });
-      await settle(80);
-      check(
-        'Ctrl+右键划过连线后断开一条',
-        report().edgeCount === edgesBeforeCut - 1,
-        `edges=${report().edgeCount} (before=${edgesBeforeCut})`,
-      );
-      check('断开后划选状态已收起', report().stroke === null, String(report().stroke));
-      press({ key: 'z', ctrlKey: true });
-      await settle(150);
-      check('Ctrl+Z 把划断的连线接回去', report().edgeCount === edgesBeforeCut, `edges=${report().edgeCount}`);
-    }
-  }
-
-  await discardClose();
-  check('撤销这一轮结束后能正常关掉（放弃修改二次确认）', !doc.querySelector('.cg-root'));
-}
-
-// ---------------------------------------------------------------- 7.9) v1.79：避让 / 搜索 / 三输入 / 圆角
-//
-// 用户 2026-10-30 的六条报障里，能在 jsdom 验的部分：
-//   · 插入长节点后自动挪位（纯函数 + 真 DOM 各一半）；
-//   · Shift+A 能模糊搜索（中文 / 拼音首字母 / 英文）；
-//   · 混合节点三个输入口（A / B / 系数），且下拉是自绘的（原生 select 弹层是白板）；
-//   · 色轮/端口这类圆形控件必须显式 corner-shape: round（DSH 主题把 50% 变成超椭圆，
-//     真渲染在 browser-check 里量，这里先钉住样式表里那句声明）。
-{
-  // ---- 纯逻辑：矩形避让只回「挪动清单」，锚点（用户放下的节点）不动
-  const sizeOf = (node) => ({
-    width: node.kind === 'mix' ? 792 : 224,
-    height: node.kind === 'mix' ? 150 : 180,
-  });
-  const graphOf = (nodes) => ({ version: 1, nodes, edges: [] });
-  const node = (id, kind, x, y) => ({ id, kind, x, y, params: {} });
-
-  const rightPush = canvasApp.resolveNodeOverlaps(
-    graphOf([node('src', 'input', 80, 220), node('fx', 'mix', 400, 240), node('out', 'viewer', 720, 300)]),
-    'fx',
-    sizeOf,
-  );
-  check(
-    '自动避让：右侧被宽节点压住的卡片推到锚点右边（400 + 792 + 40）',
-    rightPush.length === 1 && rightPush[0].id === 'out' && rightPush[0].x === 1232,
-    JSON.stringify(rightPush),
-  );
-  const wideLeft = canvasApp.resolveNodeOverlaps(
-    graphOf([node('src', 'input', 80, 220), node('fx', 'mix', 200, 240)]),
-    'fx',
-    sizeOf,
-  );
-  check(
-    '自动避让：锚点自己不动（左侧被压就推左边那张，不把用户放下的节点挪走）',
-    !wideLeft.some((placement) => placement.id === 'fx') &&
-      wideLeft.some((placement) => placement.id === 'src' && placement.x === 200 - 40 - 224),
-    JSON.stringify(wideLeft),
-  );
-  const cascade = canvasApp.resolveNodeOverlaps(
-    graphOf([
-      node('fx', 'mix', 200, 200),
-      node('a', 'viewer', 900, 200),
-      node('b', 'output', 1100, 200),
-    ]),
-    'fx',
-    sizeOf,
-  );
-  const cascadeX = (id) => cascade.find((placement) => placement.id === id)?.x;
-  check(
-    '自动避让：级联推动（第一张让到 1032，第二张继续躺在它右边 1296）',
-    cascadeX('a') === 1032 && cascadeX('b') === 1296,
-    JSON.stringify(cascade),
-  );
-  check(
-    '自动避让：没有重叠时给空清单（不制造无意义的历史步）',
-    canvasApp.resolveNodeOverlaps(
-      graphOf([node('a', 'viewer', 0, 0), node('b', 'viewer', 1000, 0)]),
-      'a',
-      sizeOf,
-    ).length === 0,
-  );
-
-  // ---- 纯逻辑：混合节点三输入 + 端口名（系数 0 → A、系数 1 → B，Blender 口径）
-  check(
-    '混合节点三个输入口（A / B / 系数）',
-    canvasApp.INPUT_PORT_LABELS.mix?.length === 3 &&
-      canvasApp.inputPortLabel('mix', 0) === 'A（系数 0 时输出）' &&
-      canvasApp.inputPortLabel('mix', 1) === 'B（系数 1 时输出）' &&
-      /系数/.test(canvasApp.inputPortLabel('mix', 2)),
-    `${canvasApp.inputPortLabel('mix', 0)} / ${canvasApp.inputPortLabel('mix', 1)} / ${canvasApp.inputPortLabel('mix', 2)}`,
-  );
-  check(
-    '混合节点系数：0..1 量程、默认 1.000（白 = 输出 B 口，不是 100%）',
-    canvasApp.formatParam('factor', 1) === '1.000' &&
-      canvasApp.formatParam('factor', 0) === '0.000' &&
-      canvasApp.toDisplay('factor', 0.5) === 0.5 &&
-      canvasApp.PARAM_META?.factor?.label === '系数',
-    JSON.stringify(canvasApp.PARAM_META?.factor ?? null),
-  );
-  check(
-    '混合节点口外的小标是 A / B / 系数（alphaOver 也有 A / B）',
-    canvasApp.inputPortBadge('mix', 0) === 'A' &&
-      canvasApp.inputPortBadge('mix', 1) === 'B' &&
-      canvasApp.inputPortBadge('mix', 2) === '系数' &&
-      canvasApp.inputPortBadge('alphaOver', 0) === 'A' &&
-      canvasApp.inputPortBadge('alphaOver', 1) === 'B' &&
-      canvasApp.inputPortBadge('blur', 0) === '',
-    JSON.stringify(canvasApp.INPUT_PORT_BADGES ?? null),
-  );
-
-  // ---- 纯逻辑：模糊搜索（中文子序列 / 拼音首字母 / 英文）
-  const firstKind = (query) => canvasApp.searchNodeKinds(query)[0]?.kind;
-  check('节点搜索：拼音首字母 scph → 色彩平衡', firstKind('scph') === 'colorBalance', String(firstKind('scph')));
-  check('节点搜索：中文子序列「色饱」→ 色相/饱和度', firstKind('色饱') === 'hueSaturation', String(firstKind('色饱')));
-  check('节点搜索：英文 blur → 模糊', firstKind('blur') === 'blur', String(firstKind('blur')));
-  check('节点搜索：hh 的第一条是混合', firstKind('hh') === 'mix', String(firstKind('hh')));
-  check(
-    '节点搜索：空查询列出全部可建节点（不含输入/输出/预览）',
-    canvasApp.searchNodeKinds('').length === canvasApp.creatableNodeCount() &&
-      canvasApp.creatableNodeCount() === 20,
-    `${canvasApp.searchNodeKinds('').length} / ${canvasApp.creatableNodeCount()}`,
-  );
-  check(
-    '节点搜索：遮罩也能搜到（zb / 样条 / 遮罩）',
-    firstKind('zb') === 'paintMask' && firstKind('样条') === 'paintMask' && firstKind('遮罩') === 'paintMask',
-    `${firstKind('zb')} / ${firstKind('样条')} / ${firstKind('遮罩')}`,
-  );
-  check(
-    '节点搜索：字母子序列打乱也算命中（近似容错）',
-    canvasApp.fuzzyScore('cb', 'colorBalance') > 0 && canvasApp.fuzzyScore('zzzz', 'blur') === 0,
-  );
-
-  // ---- 真 DOM：宽节点串进连线后自动挪位（用户 2026-10-30 的正面需求）
-  const dispatch = (type, target, options) =>
-    target?.dispatchEvent(new window.MouseEvent(type, { bubbles: true, cancelable: true, ...options }));
-  doc
-    .querySelector('[data-fisherai-open-compositor]')
-    ?.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
-  await settle(300);
-  const overlay = doc.querySelector('.cg-root');
-  check('打开合成器（v1.79 这一轮）', !!overlay);
-  const stageElement = overlay?.querySelector('.cg-stage');
-  const report = () => canvasApp.compositorReport();
-
-  doc.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'a', shiftKey: true, bubbles: true }));
-  await settle(40);
-  const search = doc.querySelector('.cg-menu-search input');
-  check('Shift+A 菜单顶部有搜索框', !!search);
-  check('打开菜单时搜索框自动聚焦', doc.activeElement === search);
-  {
-    // 搜「色彩平衡」（792px 宽），拖到输入→预览那条线上松手
-    search.value = 'scph';
-    search.dispatchEvent(new window.Event('input', { bubbles: true }));
-    await settle(30);
-    const hits = [...doc.querySelectorAll('.cg-menu-item')];
-    check(
-      '输入 scph 命中的第一条是「色彩平衡」',
-      hits[0]?.textContent.startsWith('色彩平衡'),
-      hits[0]?.textContent ?? '',
-    );
-    hits[0]?.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
-    await settle(60);
-    // jsdom 没有布局：节点起点 = 鼠标世界坐标 − 半宽，按「让它落在 输入→预览 线的中点」
-    // 反推需要的位移（默认视图 x=60/y=40、scale=1）
-    dispatch('pointermove', window, { clientX: 100, clientY: 100 });
-    dispatch('pointermove', window, { clientX: 672, clientY: 455 });
-    dispatch('pointerdown', stageElement, { button: 0, clientX: 672, clientY: 455 });
-    await settle(80);
-    const nodesNow = report().nodes;
-    const wide = nodesNow.find((node) => node.kind === 'colorBalance');
-    const upstream = nodesNow.find((node) => node.id === 'input');
-    const viewer = nodesNow.find((node) => node.id === 'viewer');
-    check('宽节点拖到线上松手：串进连线（2 → 3 条边）', report().edgeCount === 3, `edges=${report().edgeCount}`);
-    check(
-      '自动挪位：宽节点站到上游右边 40px（不遮住输入图像）',
-      !!wide && !!upstream && wide.x === upstream.x + 224 + 40,
-      `wide=${wide?.x} upstream=${upstream?.x}`,
-    );
-    check(
-      '自动挪位：下游「预览」被推到宽节点右边 40px（792 + 40）',
-      !!wide && !!viewer && viewer.x >= wide.x + 792 + 40,
-      `wide=${wide?.x} viewer=${viewer?.x}`,
-    );
-    const output = nodesNow.find((node) => node.id === 'output');
-    check(
-      '自动挪位只动挡路的：不挡的卡片原地不动（输出与宽节点在纵向上真重叠时才被推走）',
-      !!wide && (output?.x === 720 || (output?.x ?? 0) >= wide.x + 792 + 40),
-      `wide=${wide?.x} output=${output?.x}`,
-    );
-  }
-
-  // ---- 真 DOM：搜索建混合节点 + 三输入口 + 自绘下拉
-  doc.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'a', shiftKey: true, bubbles: true }));
-  await settle(40);
-  const searchTwo = doc.querySelector('.cg-menu-search input');
-  if (searchTwo) {
-    searchTwo.value = 'hh';
-    searchTwo.dispatchEvent(new window.Event('input', { bubbles: true }));
-    await settle(30);
-    const items = [...doc.querySelectorAll('.cg-menu-item')];
-    check(
-      '输入 hh 后只剩匹配项，第一条是「混合」',
-      items.length > 0 && items.length < canvasApp.creatableNodeCount() && items[0]?.textContent.startsWith('混合'),
-      `items=${items.length} first=${items[0]?.textContent ?? ''}`,
-    );
-    searchTwo.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-    await settle(60);
-    // 先把跟随中的节点放到左下角空白处（否则第一次左键会被「放下」吞掉）
-    dispatch('pointermove', window, { clientX: 120, clientY: 700 });
-    dispatch('pointermove', window, { clientX: 60, clientY: 660 });
-    dispatch('pointerdown', stageElement, { button: 0, clientX: 60, clientY: 660 });
-    await settle(40);
-  }
-  const mixNode = [...(overlay?.querySelectorAll('.cg-node') || [])].find((element) =>
-    element.querySelector('.cg-node-title')?.textContent?.includes('混合'),
-  );
-  check('回车直接在画布上建出「混合」节点', !!mixNode);
-  check(
-    '混合节点画了三个输入口、顺序是 A / B / 系数',
-    mixNode?.querySelectorAll('.cg-port.cg-in').length === 3,
-    `ports=${mixNode?.querySelectorAll('.cg-port.cg-in').length ?? 0}`,
-  );
-  check(
-    '三个输入口的悬停提示分别是 A（系数 0）/ B（系数 1）/ 系数',
-    [...(mixNode?.querySelectorAll('.cg-port.cg-in') || [])]
-      .map((port) => port.title)
-      .join(',') === 'A（系数 0 时输出）,B（系数 1 时输出）,系数（灰度 / 蒙版）',
-    [...(mixNode?.querySelectorAll('.cg-port.cg-in') || [])].map((port) => port.title).join(','),
-  );
-  check(
-    '三个输入口外都挂了口标（A / B / 系数），一眼能对上',
-    [...(mixNode?.querySelectorAll('.cg-port.cg-in .cg-port-badge') || [])]
-      .map((badge) => badge.textContent)
-      .join(',') === 'A,B,系数',
-    [...(mixNode?.querySelectorAll('.cg-port.cg-in .cg-port-badge') || [])]
-      .map((badge) => badge.textContent)
-      .join(','),
-  );
-  const modeSelect = mixNode?.querySelector('.cg-select');
-  check(
-    '混合模式是自绘下拉（不是原生 select）',
-    !!modeSelect && !mixNode?.querySelector('select'),
-  );
-  check(
-    '自绘下拉默认显示「正常」',
-    modeSelect?.querySelector('.cg-select-label')?.textContent === '正常',
-    String(modeSelect?.querySelector('.cg-select-label')?.textContent),
-  );
-  dispatch('click', modeSelect?.querySelector('.cg-select-button'));
-  await settle(20);
-  const modeOptions = [...doc.querySelectorAll('.cg-select-list .cg-select-option')];
-  check(
-    '点开下拉列出 14 种混合模式（深色自绘列表）',
-    modeOptions.length === 14,
-    `options=${modeOptions.length}`,
-  );
-  dispatch('click', modeOptions.find((option) => option.textContent.includes('正片叠底')));
-  await settle(20);
-  check(
-    '选「正片叠底」后按钮标题跟着变',
-    modeSelect?.querySelector('.cg-select-label')?.textContent === '正片叠底',
-    String(modeSelect?.querySelector('.cg-select-label')?.textContent),
-  );
-
-  // ---- 用户 2026-11-11：遮罩（Blender 样条）+ Blender 手感（G 抓取 / X 锁轴 / X 删除）
-  const key = (options) =>
-    doc.dispatchEvent(new window.KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...options }));
-
-  // ① 建「遮罩」节点：Blender 的模型是「先有遮罩数据块，节点引用它」
-  const masksBefore = (report().masks ?? []).length;
-  const maskKnown = new Set(report().nodes.map((node) => node.id));
-  key({ key: 'a', shiftKey: true });
-  await settle(40);
-  [...doc.querySelectorAll('.cg-menu-item')].find((item) => item.textContent === '遮罩')?.dispatchEvent(
-    new window.MouseEvent('click', { bubbles: true }),
-  );
-  await settle(60);
-  const maskNode = report().nodes.find((node) => !maskKnown.has(node.id));
-  check('搜索能建出「遮罩」节点', maskNode?.kind === 'paintMask', JSON.stringify(maskNode));
-  check(
-    '建节点时顺手建出项目级遮罩数据块（Blender 的 mask datablock）',
-    (report().masks ?? []).length === masksBefore + 1,
-    JSON.stringify(report().masks),
-  );
-  // 放到左下角空白处（跟随状态下第一次左键＝放下）
-  dispatch('pointermove', window, { clientX: 120, clientY: 760 });
-  dispatch('pointermove', window, { clientX: 160, clientY: 720 });
-  dispatch('pointerdown', stageElement, { button: 0, clientX: 160, clientY: 720 });
-  await settle(40);
-  const maskCard = doc.querySelector(`[data-node-id="${maskNode?.id}"]`);
-  check(
-    '遮罩卡片：黑白预览 + 编辑/清空/反相三个按钮',
-    !!maskCard?.querySelector('[data-fisherai-mask-preview]') &&
-      [...(maskCard?.querySelectorAll('.cg-mask-actions button') || [])]
-        .map((button) => button.textContent)
-        .join(',') === '编辑,清空,反相',
-    [...(maskCard?.querySelectorAll('.cg-mask-actions button') || [])]
-      .map((button) => button.textContent)
-      .join(','),
-  );
-  check(
-    '遮罩卡片：遮罩下拉（引用数据块）+ 羽化勾选 + 输出反相勾选',
-    !!maskCard?.querySelector('.cg-select') &&
-      !!maskCard?.querySelector('input[data-mask-feather-node]') &&
-      !!maskCard?.querySelector('input[data-mask-invert]'),
-    JSON.stringify({
-      select: !!maskCard?.querySelector('.cg-select'),
-      feather: !!maskCard?.querySelector('input[data-mask-feather-node]'),
-      invert: !!maskCard?.querySelector('input[data-mask-invert]'),
-    }),
-  );
-  check(
-    '遮罩的输入口写着「参考图（只用于对位）」，输出口是遮罩色',
-    maskCard?.querySelector('.cg-port.cg-in')?.title === '参考图（只用于对位，不参与输出）' &&
-      maskCard?.querySelectorAll('.cg-port.cg-out').length === 1,
-    `${maskCard?.querySelector('.cg-port.cg-in')?.title} / out=${maskCard?.querySelectorAll('.cg-port.cg-out').length ?? 0}`,
-  );
-  // v1.95（用户 2026-11-11）：「点编辑然后跳转另外一个页面来画遮罩，我觉得直接在左上角的预览
-  // 切换成遮罩来上添加绘制就好了」——点「编辑」不再弹全屏层，而是把上方预览切成遮罩模式。
-  dispatch('click', maskCard?.querySelector('.cg-mask-actions button'));
-  await settle(30);
-  check(
-    '点「编辑」把上方预览切成遮罩模式（不再弹全屏遮罩画布）',
-    !!doc.querySelector('.cg-preview-mask') &&
-      !!doc.querySelector('.cg-mask-hud') &&
-      !doc.querySelector('.cg-maskpaint') &&
-      report().maskMode === true,
-    JSON.stringify({ mode: report().maskMode, hud: !!doc.querySelector('.cg-mask-hud') }),
-  );
-  check(
-    '遮罩模式：预览左上角有「预览 / 遮罩」切换，工具栏有 选择/画笔/圆形/方形',
-    [...(doc.querySelectorAll('.cg-preview-mode') || [])].map((button) => button.textContent).join(',') ===
-      '预览,遮罩' &&
-      [...(doc.querySelectorAll('.cg-maskbar-tool') || [])].map((button) => button.textContent).join(',') ===
-        '选择,画笔,圆形,方形',
-    [...(doc.querySelectorAll('.cg-maskbar-tool') || [])].map((button) => button.textContent).join(','),
-  );
-  check(
-    '遮罩模式：有前景/背景颜色工具 + 笔刷/羽化滑块 + 返回预览',
-    !!doc.querySelector('input[data-mask-color="fg"]') &&
-      !!doc.querySelector('input[data-mask-color="bg"]') &&
-      !!doc.querySelector('input[data-mask-brush]') &&
-      !!doc.querySelector('input[data-mask-feather]') &&
-      [...(doc.querySelectorAll('.cg-maskbar-actions button') || [])]
-        .map((button) => button.textContent)
-        .join(',') === '＋ 形状,清空,返回预览',
-    [...(doc.querySelectorAll('.cg-maskbar-actions button') || [])]
-      .map((button) => button.textContent)
-      .join(','),
-  );
-  // Shift+A 在预览里按同一套模糊搜索加形状（用户：「可以直接在画布预览区域 shift+a 搜索添加形状」）
-  {
-    const shapesBefore = (report().masks ?? [])[0]?.shapes ?? 0;
-    key({ key: 'a', shiftKey: true });
-    await settle(30);
-    const items = [...doc.querySelectorAll('.cg-mask-menu .cg-menu-item')];
-    check(
-      '遮罩模式下 Shift+A 弹出形状搜索（圆 / 方 / 样条）',
-      items.map((item) => item.textContent).join(',').includes('圆形遮罩') &&
-        items.some((item) => item.textContent.includes('方形遮罩')) &&
-        items.some((item) => item.textContent.includes('自由样条')),
-      items.map((item) => item.textContent).join('|'),
-    );
-    items.find((item) => item.textContent.includes('圆形遮罩'))?.dispatchEvent(
-      new window.MouseEvent('click', { bubbles: true }),
-    );
-    await settle(40);
-    const mask = (report().masks ?? [])[0];
-    check(
-      '选「圆形遮罩」后数据块里多一条圆形状（8 个控制点、闭合）',
-      mask?.shapes === shapesBefore + 1 &&
-        mask?.kinds?.[mask.kinds.length - 1] === 'circle' &&
-        mask?.closed === true,
-      JSON.stringify(mask),
-    );
-    check(
-      '加完形状自动回到选择工具（可以马上 G/R/S 挪它）',
-      report().maskTools?.tool === 'select',
-      JSON.stringify(report().maskTools),
-    );
-  }
-  // 工具切换：画笔 / 颜色
-  {
-    dispatch('click', doc.querySelector('[data-mask-tool="brush"]'));
-    await settle(20);
-    check('点「画笔」切到画笔工具', report().maskTools?.tool === 'brush', JSON.stringify(report().maskTools));
-    const color = doc.querySelector('input[data-mask-color="fg"]');
-    color.value = '#000000';
-    color.dispatchEvent(new window.Event('input', { bubbles: true }));
-    check('颜色工具能改前景色（画黑 = 擦掉）', report().maskTools?.foreground === '#000000',
-      JSON.stringify(report().maskTools));
-    // Esc 先退回选择工具，再 Esc 回到 VIEWER 预览
-    key({ key: 'Escape' });
-    await settle(20);
-    check('遮罩模式里按 Esc 先退回选择工具', report().maskTools?.tool === 'select',
-      JSON.stringify(report().maskTools));
-    key({ key: 'Escape' });
-    await settle(30);
-    check('再按 Esc 回到 VIEWER 预览（不再关掉整个调色面板）',
-      report().maskMode === false && !!doc.querySelector('.cg-root') &&
-        !doc.querySelector('.cg-preview-mask'),
-      JSON.stringify({ mode: report().maskMode }));
-  }
-  // 遮罩下拉里能新建第二个遮罩（Blender 的「遮罩区里加一条遮罩」）
-  {
-    const maskSelect = doc.querySelector(`[data-node-id="${maskNode?.id}"] .cg-select-button`);
-    dispatch('click', maskSelect);
-    await settle(20);
-    const options = [...doc.querySelectorAll('.cg-select-list .cg-select-option')];
-    check('遮罩下拉里有「＋ 新建遮罩」', options.some((option) => option.textContent.includes('新建遮罩')),
-      options.map((option) => option.textContent).join('|'));
-    dispatch('click', options.find((option) => option.textContent.includes('新建遮罩')));
-    await settle(30);
-    check('新建后项目里多出第二条遮罩', (report().masks ?? []).length === masksBefore + 2,
-      JSON.stringify(report().masks));
-  }
-
-  // ② 纯逻辑：黑白遮罩接到「混合」的系数口（按像素控混合量 = 局部调色）
-  {
-    const base = {
-      version: 1,
-      nodes: [
-        { id: 'paint', kind: 'paintMask', x: 0, y: 0, params: {} },
-        { id: 'mixer', kind: 'mix', x: 0, y: 0, params: {} },
-      ],
-      edges: [],
-    };
-    const wired = canvasApp.connect(base, 'paint', 0, 'mixer', 2);
-    check(
-      '遮罩能接到混合的系数口（黑白图按像素控混合量）',
-      wired.edges.length === 1 && wired.edges[0].toPort === 2 && wired.edges[0].fromNode === 'paint',
-      JSON.stringify(wired.edges),
-    );
-    const size = canvasApp.maskCanvasSize(1920, 1080);
-    check('蒙版画布跟着帧比例（1024×576）', size.width === 1024 && size.height === 576, JSON.stringify(size));
-    const points = canvasApp.strokePoints({ x: 0, y: 0 }, { x: 10, y: 0 }, 2);
-    check('笔画按间距插值（10px / 2px → 5 个补点）', points.length === 5, `points=${points.length}`);
-    check(
-      '笔刷硬度 100% = 实心',
-      JSON.stringify(canvasApp.brushGradientStops(1)) === '[[0,1],[1,1]]',
-      JSON.stringify(canvasApp.brushGradientStops(1)),
-    );
-    const pixels = new Uint8ClampedArray([0, 0, 0, 255, 255, 255, 255, 255]);
-    canvasApp.invertMaskPixels(pixels);
-    check(
-      '反相把黑白翻过来（alpha 不动）',
-      pixels[0] === 255 && pixels[3] === 255 && pixels[4] === 0 && pixels[7] === 255,
-      Array.from(pixels).join(','),
-    );
-
-    // 样条遮罩（参照 Blender 的 Mask Editor：一圈控制点 + 羽化）
-    const square = canvasApp.splineFromParam([0, 0, 1, 0, 1, 1, 0, 1]);
-    check('样条控制点按归一化坐标往返（存的就是 0..1）',
-      JSON.stringify(canvasApp.splineToParam(square)) === '[0,0,1,0,1,1,0,1]',
-      JSON.stringify(canvasApp.splineToParam(square)));
-    const insertedOnEdge = canvasApp.insertSplinePoint(square, { x: 0.5, y: 0 });
-    check('点边上 = 插在最近那条边后面（上边中点插到第 2 个位置）',
-      insertedOnEdge.index === 1 &&
-        Math.abs(insertedOnEdge.points[1].x - 0.5) < 1e-6 &&
-        Math.abs(insertedOnEdge.points[1].y) < 1e-6,
-      JSON.stringify(insertedOnEdge));
-    check('命中控制点按半径判断（点在圈里不算、点在控制点上算）',
-      canvasApp.hitSplinePoint(square, { x: 0.01, y: 0.01 }, 0.03) === 0 &&
-        canvasApp.hitSplinePoint(square, { x: 0.5, y: 0.5 }, 0.03) === -1);
-    check('至少三个点才闭合成区域（两个点没有贝塞尔段）',
-      canvasApp.splineBezierSegments(square.slice(0, 2)).length === 0 &&
-        canvasApp.splineBezierSegments(square).length === 4);
-    check('羽化按画面宽度换成像素（1% × 1024 = 10.24px）',
-      Math.abs(canvasApp.featherPixels(0.01, 1024) - 10.24) < 1e-6,
-      String(canvasApp.featherPixels(0.01, 1024)));
-
-    // v1.95：圆 / 方形状 + 统一轮廓（编辑器画的和栅格化出来的是同一条边）
-    const circle = canvasApp.circleShapePoints({ x: 0.5, y: 0.5 }, 0.25, 8);
-    check(
-      '圆形形状 = 8 个控制点均匀落在圆上（默认 8 点，够圆也不用拖太多）',
-      circle.length === 8 &&
-        circle.every((point) => Math.abs(Math.hypot(point.x - 0.5, point.y - 0.5) - 0.25) < 1e-6) &&
-        Math.abs(circle[0].x - 0.5) < 1e-9 && circle[0].y < 0.3,
-      JSON.stringify(circle.slice(0, 2)),
-    );
-    const box = canvasApp.boxShapePoints({ x: 0.5, y: 0.5 }, 0.4, 0.2);
-    check(
-      '方形形状 = 四个角（左上 → 右上 → 右下 → 左下）',
-      box.length === 4 &&
-        Math.abs(box[0].x - 0.3) < 1e-9 && Math.abs(box[0].y - 0.4) < 1e-9 &&
-        Math.abs(box[2].x - 0.7) < 1e-9 && Math.abs(box[2].y - 0.6) < 1e-9,
-      JSON.stringify(box),
-    );
-    check(
-      '圆 / 样条走平滑插值，方框走直线（方框不会变圆角）',
-      canvasApp.shapeIsSmooth('circle') && canvasApp.shapeIsSmooth('spline') &&
-        canvasApp.shapeIsSmooth('box') === false,
-    );
-    const smoothOutline = canvasApp.maskOutline(circle, { closed: true, smooth: true });
-    const boxOutline = canvasApp.maskOutline(box, { closed: true, smooth: false });
-    check(
-      '轮廓：平滑形状给贝塞尔段（带 cp1/cp2），方框给直线段（只有端点）',
-      smoothOutline.length === 8 &&
-        smoothOutline.every((segment) => segment.cp1 && segment.cp2) &&
-        boxOutline.length === 4 && boxOutline.every((segment) => !segment.cp1 && !segment.cp2),
-      `smooth=${smoothOutline.length} box=${boxOutline.length}`,
-    );
-    check(
-      '没闭合的样条轮廓不首尾相接（最后一个端点不回到起点）',
-      canvasApp.maskOutline(circle.slice(0, 3), { closed: false, smooth: true }).length === 2,
-      String(canvasApp.maskOutline(circle.slice(0, 3), { closed: false, smooth: true }).length),
-    );
-  }
-
-  // ③ Blender 手感：G 抓取移动（X/Y 锁轴）、Esc 取消、X 删除
-  // 卡片会被 renderNodes 重建过，这里按 node id 现取（别用上面那个旧引用）
-  const maskCardNow = () => doc.querySelector(`[data-node-id="${maskNode?.id}"]`);
-  const maskHead = maskCardNow()?.querySelector('.cg-node-head');
-  dispatch('pointerdown', maskHead, { button: 0, clientX: 200, clientY: 300 });
-  dispatch('pointerup', window, { button: 0, clientX: 200, clientY: 300 });
-  await settle(20);
-  check('点节点卡片头部能选中它', report().selection?.includes(maskNode?.id), JSON.stringify(report().selection));
-  const grabStart = report().nodes.find((node) => node.id === maskNode?.id);
-  dispatch('pointermove', window, { clientX: 300, clientY: 300 });
-  key({ key: 'g' });
-  check('按 G 进入抓取状态', !!report().grab && report().grab.axis === null, JSON.stringify(report().grab));
-  dispatch('pointermove', window, { clientX: 420, clientY: 380 });
-  {
-    const moved = report().nodes.find((node) => node.id === maskNode?.id);
-    check(
-      '抓取中节点跟着指针走（位移 ÷ 缩放）',
-      moved.x - grabStart.x === 120 && moved.y - grabStart.y === 80,
-      JSON.stringify({ start: grabStart, now: moved }),
-    );
-  }
-  key({ key: 'x' });
-  check('抓取中按 X 锁到 X 轴', report().grab?.axis === 'x', JSON.stringify(report().grab));
-  dispatch('pointermove', window, { clientX: 500, clientY: 460 });
-  {
-    const locked = report().nodes.find((node) => node.id === maskNode?.id);
-    check(
-      '锁 X 轴后只走横向（纵向停在起手高度）',
-      locked.x - grabStart.x === 200 && locked.y === grabStart.y,
-      JSON.stringify(locked),
-    );
-  }
-  key({ key: 'x' });
-  check('再按一次 X 解锁（自由移动）', report().grab?.axis === null);
-  dispatch('pointermove', window, { clientX: 500, clientY: 420 });
-  dispatch('pointerdown', stageElement, { button: 0, clientX: 500, clientY: 420 });
-  check(
-    '左键落下结束抓取（且这一下不起框选）',
-    report().grab === null && !overlay?.querySelector('.cg-marquee'),
-    JSON.stringify(report().grab),
-  );
-  // Esc 取消：位置回到起手那一刻
-  const beforeCancel = report().nodes.find((node) => node.id === maskNode?.id);
-  dispatch('pointermove', window, { clientX: 600, clientY: 400 });
-  key({ key: 'g' });
-  dispatch('pointermove', window, { clientX: 760, clientY: 520 });
-  key({ key: 'Escape' });
-  {
-    const restored = report().nodes.find((node) => node.id === maskNode?.id);
-    check(
-      'G 抓取中按 Esc 取消：位置完全还原',
-      report().grab === null && restored.x === beforeCancel.x && restored.y === beforeCancel.y,
-      JSON.stringify({ before: beforeCancel, after: restored }),
-    );
-  }
-  check('Esc 取消不会把调色面板关掉', !!doc.querySelector('.cg-root'));
-  // X 删除
-  const nodesBeforeDelete = report().nodes.length;
-  key({ key: 'x' });
-  await settle(30);
-  check(
-    '按 X 删除选中节点（Blender 同款）',
-    report().nodes.length === nodesBeforeDelete - 1 &&
-      !report().nodes.some((node) => node.id === maskNode?.id),
-    `nodes=${nodesBeforeDelete} -> ${report().nodes.length}`,
-  );
-
-  // ---- 样式表：圆形控件必须带 corner-shape: round（DSH 主题把 50% 变超椭圆）
-  const css = doc.querySelector('style[data-fisherai-compositor-style]')?.textContent || '';
-  const circleRule = css.slice(Math.max(0, css.indexOf('.cg-root .cg-wheel,')));
-  check(
-    '色轮/端口这些圆形控件显式 corner-shape: round（用户报「色轮变方」的根因）',
-    /\.cg-root \.cg-wheel::before/.test(circleRule.slice(0, 400)) &&
-      circleRule.slice(0, 400).includes('corner-shape: round'),
-    circleRule.slice(0, 90),
-  );
-  check('调色面板用暗色 color-scheme（原生控件不闪白）', /color-scheme: dark/.test(css));
-
-  await discardClose();
-  check('v1.79 这一轮结束后能关掉（放弃修改二次确认）', !doc.querySelector('.cg-root'));
-}
-
-// ---------------------------------------------------------------- 7.95) G 抓取：全选整体移动 / 锁轴看得见
-//
-// 用户 2026-11-12 报两条：
-//   ① 「在调色节点的节点全选之后按 g 移动只会移动一个」——输入 / 输出 / 预览也得能跟着走（Blender 同款），
-//      而且先得有一个真正好用的「全选」口令（A / Ctrl+A，Alt+A 取消）；
-//   ② 「按 g 之后按 xy 没有锁轴」——锁轴要有画面上看得见的辅助线；输入法合成（key=Process）
-//      时靠 event.code 也认得出键；抓取键挂在 capture 阶段，焦点停在数字框里也照样锁。
-{
-  const report = () => canvasApp.compositorReport();
-  const press = (options) =>
-    window.document.dispatchEvent(
-      new window.KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...options }),
-    );
-  const pounce = (type, target, options) =>
-    target?.dispatchEvent(new window.MouseEvent(type, { bubbles: true, cancelable: true, ...options }));
-
-  doc
-    .querySelector('[data-fisherai-open-compositor]')
-    ?.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
-  await settle(320);
-  const overlay = doc.querySelector('.cg-root');
-  const stageElement = overlay?.querySelector('.cg-stage');
-  check(
-    '重新打开合成器做「全选抓取」（默认三个节点）',
-    !!overlay && report().nodes.length === 3,
-    `nodes=${report().nodes.length}`,
-  );
-
-  // ---- 全选口令
-  press({ key: 'a' });
-  check(
-    '按 A 全选所有节点（输入 / 输出 / 预览都在内）',
-    report().selection?.length === 3,
-    JSON.stringify(report().selection),
-  );
-  press({ key: 'a', altKey: true });
-  check('Alt+A 取消选择', report().selection?.length === 0, JSON.stringify(report().selection));
-  press({ key: 'a', ctrlKey: true });
-  check(
-    'Ctrl+A 也全选节点（不会变成选网页文字）',
-    report().selection?.length === 3,
-    JSON.stringify(report().selection),
-  );
-
-  // ---- 全选之后按 G：三个节点一起动
-  const before = new Map(report().nodes.map((node) => [node.id, { x: node.x, y: node.y }]));
-  pounce('pointermove', window, { clientX: 300, clientY: 300 });
-  press({ key: 'g' });
-  check(
-    '全选之后按 G：三个节点一起被抓起来（用户报的「只动一个」）',
-    report().grab?.ids?.length === 3,
-    JSON.stringify(report().grab),
-  );
-  pounce('pointermove', window, { clientX: 420, clientY: 380 });
-  check(
-    '全选抓取：每个节点都跟着指针走（位移 ÷ 缩放）',
-    report().nodes.every(
-      (node) => node.x - before.get(node.id).x === 120 && node.y - before.get(node.id).y === 80,
-    ),
-    JSON.stringify(report().nodes),
-  );
-
-  // ---- 锁轴：辅助线 + 只走一个方向
-  press({ key: 'x' });
-  check('抓取中按 X 锁到 X 轴', report().grab?.axis === 'x', JSON.stringify(report().grab));
-  const guide = overlay?.querySelector('.cg-axis-guide');
-  check(
-    '锁轴后画布上出现辅助线（锁没锁一眼看得见）',
-    !!guide && guide.hidden === false && guide.classList.contains('cg-axis-guide-x'),
-    guide ? `${guide.className}|hidden=${guide.hidden}|${guide.textContent}` : '(missing)',
-  );
-  pounce('pointermove', window, { clientX: 520, clientY: 460 });
-  check(
-    '锁 X 之后所有节点只走横向（纵向回正到起手高度）',
-    report().nodes.every(
-      (node) => node.x - before.get(node.id).x === 220 && node.y === before.get(node.id).y,
-    ),
-    JSON.stringify(report().nodes),
-  );
-
-  // ---- 输入法合成：key 变成 Process，靠 event.code（KeyY）认键
-  press({ key: 'Process', code: 'KeyY' });
-  check(
-    '输入法合成（key=Process）时按 Y 也能锁 Y 轴',
-    report().grab?.axis === 'y',
-    JSON.stringify(report().grab),
-  );
-  pounce('pointermove', window, { clientX: 620, clientY: 560 });
-  check(
-    '锁 Y 之后只走纵向',
-    report().nodes.every(
-      (node) => node.x === before.get(node.id).x && node.y - before.get(node.id).y === 260,
-    ),
-    JSON.stringify(report().nodes),
-  );
-
-  // ---- 焦点在输入框里也要能锁轴（capture 阶段兜底）
-  const probeInput = doc.createElement('input');
-  probeInput.type = 'number';
-  stageElement?.append(probeInput);
-  probeInput.focus();
-  probeInput.dispatchEvent(
-    new window.KeyboardEvent('keydown', { key: 'x', bubbles: true, cancelable: true }),
-  );
-  check(
-    '光标停在数字框里按 X 也照样锁轴（抓取键在 capture 阶段）',
-    report().grab?.axis === 'x',
-    JSON.stringify(report().grab),
-  );
-  probeInput.remove();
-
-  press({ key: 'Escape' });
-  await settle(30);
-  check(
-    'Esc 取消这次抓取：位置还原、辅助线收起',
-    report().grab === null &&
-      guide?.hidden === true &&
-      report().nodes.every(
-        (node) => node.x === before.get(node.id).x && node.y === before.get(node.id).y,
-      ),
-    JSON.stringify(report().nodes),
-  );
-
-  await discardClose();
-  check('全选抓取这一轮结束后能正常关掉', !doc.querySelector('.cg-root'));
-}
-
 // ---------------------------------------------------------------- 7.10) 合成器开着时，主画布的快捷键必须让路
 //
 // 用户 2026-11-12 报障：「调整完颜色之后点击保存退出后正常，再次调色后点击保存退出到主页面，
@@ -2607,146 +2509,6 @@ if (button) {
   await discardClose();
   check('这一轮结束后合成器还能关掉', !doc.querySelector('.cg-root'));
 }
-
-// ---------------------------------------------------------------- 7.11) 复制并移动（Shift+D / Alt+D）
-//
-// 用户 2026-11-21：「做一个画布功能，节点复制并移动。按alt或者shift+d。调色节点也要」。
-// 主画布那份在 test-canvas-blender-keys 守；这里守合成器里同一套手势：
-//   整批复制、偏移 40px、直接进抓取（X/Y 锁轴沿用 G 那套）、左键落下、Esc 连副本一起撤；
-//   复制本身进撤销栈；输入 / 输出 / 预览是固定节点，不参与复制。
-{
-  const report = () => canvasApp.compositorReport();
-  const press = (options) =>
-    doc.dispatchEvent(
-      new window.KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...options }),
-    );
-  const poke = (type, target, options) =>
-    target?.dispatchEvent(new window.MouseEvent(type, { bubbles: true, cancelable: true, ...options }));
-
-  doc
-    .querySelector('[data-fisherai-open-compositor]')
-    ?.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
-  await settle(320);
-  const overlay = doc.querySelector('.cg-root');
-  const stageElement = overlay?.querySelector('.cg-stage');
-  check(
-    '重新打开合成器做「复制并移动」（默认三个固定节点）',
-    !!overlay && report().nodes.length === 3,
-    `nodes=${report().nodes.length}`,
-  );
-
-  // 先建一个「色彩平衡」节点当复制对象（Shift+A → 搜 scph → Enter）
-  press({ key: 'a', shiftKey: true });
-  await settle(40);
-  const searchBox = doc.querySelector('.cg-menu-search input');
-  if (searchBox) {
-    searchBox.value = 'scph';
-    searchBox.dispatchEvent(new window.Event('input', { bubbles: true }));
-    await settle(30);
-    doc
-      .querySelector('.cg-menu-item')
-      ?.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
-    await settle(60);
-    // 新节点跟着鼠标：先挪到左下角空白处再落下
-    poke('pointermove', window, { clientX: 120, clientY: 700 });
-    poke('pointermove', window, { clientX: 60, clientY: 660 });
-    poke('pointerdown', stageElement, { button: 0, clientX: 60, clientY: 660 });
-    await settle(60);
-  }
-  const filterNode = report().nodes.find((node) => node.kind === 'colorBalance');
-  check('建出色彩平衡节点（复制的前提）', !!filterNode, JSON.stringify(report().nodes.map((node) => node.kind)));
-  check('新建的效果节点是选中的', report().selection?.includes(filterNode?.id));
-
-  const countBefore = report().nodes.length;
-  poke('pointermove', window, { clientX: 300, clientY: 300 });
-  press({ key: 'd', shiftKey: true });
-  await settle(30);
-  const grab = report().grab;
-  check(
-    'Shift+D：复制一个节点并直接进入抓取（grab.duplicated = 1）',
-    report().nodes.length === countBefore + 1 && grab?.duplicated === 1,
-    `nodes=${report().nodes.length} grab=${JSON.stringify(grab)}`,
-  );
-  const copyId = report().selection?.[0];
-  const copyNode = report().nodes.find((node) => node.id === copyId);
-  check(
-    '副本是同一个效果、落在原节点右下 40px，并且只有副本被选中',
-    copyNode?.kind === 'colorBalance' &&
-      copyNode.x === filterNode.x + 40 &&
-      copyNode.y === filterNode.y + 40 &&
-      report().selection?.length === 1,
-    JSON.stringify({ filter: filterNode, copy: copyNode }),
-  );
-
-  poke('pointermove', window, { clientX: 420, clientY: 380 });
-  await settle(30);
-  const movedCopy = report().nodes.find((node) => node.id === copyId);
-  check(
-    '复制完直接跟着鼠标走（位移 ÷ 缩放 = +120 / +80），原节点不动',
-    movedCopy.x - filterNode.x === 160 &&
-      movedCopy.y - filterNode.y === 120 &&
-      report().nodes.find((node) => node.id === filterNode.id).x === filterNode.x,
-    JSON.stringify(movedCopy),
-  );
-
-  poke('pointerdown', stageElement, { button: 0, clientX: 420, clientY: 380 });
-  await settle(30);
-  check(
-    '左键落下：抓取结束、副本留下',
-    report().grab === null && report().nodes.length === countBefore + 1,
-    `nodes=${report().nodes.length}`,
-  );
-
-  press({ key: 'z', ctrlKey: true });
-  await settle(40);
-  check(
-    'Ctrl+Z 一步撤回这次复制（连同那次移动）',
-    report().nodes.length === countBefore && !report().nodes.some((node) => node.id === copyId),
-    `nodes=${report().nodes.length}`,
-  );
-
-  // 固定节点不复制：全选之后 Alt+D 只该多出一个效果节点
-  const filterCard = [...(overlay?.querySelectorAll('.cg-node') || [])].find((element) =>
-    element.querySelector('.cg-node-title')?.textContent?.includes('色彩平衡'),
-  );
-  poke('pointerdown', filterCard?.querySelector('.cg-node-head'), { button: 0, clientX: 200, clientY: 200 });
-  poke('pointerup', window, { button: 0, clientX: 200, clientY: 200 });
-  await settle(30);
-  press({ key: 'a' });
-  await settle(20);
-  check('A 全选四个节点', report().selection?.length === 4, JSON.stringify(report().selection));
-  press({ key: 'd', altKey: true });
-  await settle(30);
-  check(
-    'Alt+D：只复制效果节点，输入 / 输出 / 预览不复制',
-    report().nodes.length === countBefore + 1 &&
-      report().nodes.filter((node) => node.kind === 'colorBalance').length === 2 &&
-      report().nodes.filter((node) => node.kind === 'input').length === 1 &&
-      report().nodes.filter((node) => node.kind === 'output').length === 1 &&
-      report().nodes.filter((node) => node.kind === 'viewer').length === 1,
-    JSON.stringify(report().nodes.map((node) => node.kind)),
-  );
-  const undoBeforeCancel = report().history.undo;
-  press({ key: 'Escape' });
-  await settle(40);
-  check(
-    'Esc 取消复制：副本整批撤掉，固定节点都还在',
-    report().nodes.length === countBefore &&
-      report().grab === null &&
-      report().nodes.some((node) => node.kind === 'input') &&
-      report().nodes.some((node) => node.kind === 'output'),
-    `nodes=${report().nodes.length}`,
-  );
-  check(
-    '取消复制不往撤销栈里留空步（Esc 前后 undo 深度一致）',
-    report().history.undo === undoBeforeCancel,
-    `undo=${report().history.undo} before=${undoBeforeCancel}`,
-  );
-
-  await discardClose();
-  check('复制这一轮结束后合成器能正常关掉', !doc.querySelector('.cg-root'));
-}
-
 // ---------------------------------------------------------------- 8) 「应用」后落一张成品图
 //
 // 用户：「退出调色节点时应该会在调色节点后添加调整好的图像」。
@@ -2775,6 +2537,76 @@ if (button) {
   );
   const failed = bridge?.place({ sourceId: 'missing-node', url: IMAGE('x.png') });
   check('找不到调色节点时给可读错误（不乱建节点）', failed?.ok === false && !!failed?.error, JSON.stringify(failed));
+}
+
+// ---------------------------------------------------------------- 8.5) 仿色是独立节点（v1.131）
+//
+// 用户 2026-12-12：「仿色节点单独作为一个节点出现，不要和合成器抢位置」。
+// 所以调色卡片只剩「合成器」一个按钮，仿色自己是一格卡：两个输入口（1 原片 / 2 参考），
+// 跑完把结果写回本节点，不再额外往画布上落一张「仿色结果」。
+
+{
+  const card = doc.querySelector('[data-node-id="match-1"]');
+  check('仿色节点建出来了（独立卡片）', !!card);
+  check('仿色卡片上有「仿色」按钮', !!card?.querySelector('[data-fisherai-run-match]'));
+  check(
+    '仿色卡片上没有「合成器」按钮（不跟调色抢位置）',
+    !card?.querySelector('[data-fisherai-open-compositor]'),
+  );
+  check(
+    '调色卡片上只剩「合成器」（不再挂仿色按钮）',
+    !!doc.querySelector('[data-node-id="grade-1"] [data-fisherai-open-compositor]') &&
+      !doc.querySelector('[data-node-id="grade-1"] [data-fisherai-run-match]'),
+  );
+  check('仿色卡片标题是「仿色」', (card?.textContent || '').includes('仿色'));
+
+  const calls = [];
+  const previousBridge = window.__FISHERAI_GRADEMIRROR__;
+  window.__FISHERAI_GRADEMIRROR__ = {
+    run: (options) => calls.push(options),
+    cancel: async () => {},
+    status: async () => ({}),
+  };
+  const nodeCount = () => doc.querySelectorAll('#canvas-viewport-content [data-node-id]').length;
+  try {
+    const before = nodeCount();
+    card
+      ?.querySelector('[data-fisherai-run-match]')
+      ?.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+    await settle(80);
+    check(
+      '点「仿色」把第 1 个输入当原片、第 2 个当参考交给 GradeMirror',
+      calls.length === 1 &&
+        calls[0].sourceUrl === IMAGE('src.png') &&
+        calls[0].referenceUrl === IMAGE('ref.png'),
+      JSON.stringify(calls.map((call) => [call.sourceUrl, call.referenceUrl])),
+    );
+    check(
+      '节点没存 projectId 时从输入素材 URL 里认项目（v1.132：不再报「三个都要给」）',
+      calls[0]?.projectId === PROJECT_ID,
+      String(calls[0]?.projectId),
+    );
+    calls[0]?.onDone?.({ url: IMAGE('matched.png'), elapsedMs: 2400 });
+    await settle(140);
+    check(
+      '仿色完成把结果写回本节点（卡片直接显示成品）',
+      !!doc.querySelector('[data-node-id="match-1"] img[src*="matched.png"]'),
+    );
+    check(
+      '仿色完成不额外落节点（结果就在仿色这一格里）',
+      nodeCount() === before,
+      `${before} -> ${nodeCount()}`,
+    );
+    check(
+      '仿色状态一句话在卡片上（完成 · 2s）',
+      (doc.querySelector('[data-node-id="match-1"] [data-fisherai-match-status]')?.textContent || '')
+        .includes('仿色完成'),
+      doc.querySelector('[data-node-id="match-1"] [data-fisherai-match-status]')?.textContent || '（无）',
+    );
+  } finally {
+    if (previousBridge) window.__FISHERAI_GRADEMIRROR__ = previousBridge;
+    else delete window.__FISHERAI_GRADEMIRROR__;
+  }
 }
 
 // ---------------------------------------------------------------- 9) 「应用」落盘请求

@@ -93,6 +93,7 @@ import { installNodeFramework } from '../../../vendor/aifisher/src/stable/nodes/
 import { installCanvasUiScale } from './uiScale';
 import { installCanvasGenerationDots } from './genDots';
 import { installCompositorBridge } from './compositor/bridge';
+import { installGradeMirrorBridge } from './gradeMirror';
 // v1.101：图层文档（图层拆分的结果）—— 扁平合成图桥 + 图层几何工具。
 import { installLayerStackBridge } from './layerStack';
 // v1.87：拖入 .md / .txt 直接生成文本节点（Markdown 在本机翻成富文档）。
@@ -857,8 +858,11 @@ function installCanvasVideoFrameSupport(): { dispose: () => void } {
 function installCanvasCompositorSupport(): { dispose: () => void } {
   const compositor = installCompositorBridge();
   const layers = installLayerStackBridge();
+  // v1.130：参考仿色（GradeMirror 外挂 CLI）—— 节点卡只调 window.__FISHERAI_GRADEMIRROR__
+  const gradeMirror = installGradeMirrorBridge();
   return {
     dispose() {
+      gradeMirror.dispose();
       layers.dispose();
       compositor.dispose();
     },

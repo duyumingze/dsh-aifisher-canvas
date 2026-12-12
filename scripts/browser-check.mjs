@@ -950,6 +950,224 @@ function scopeChartPng() {
 }
 
 /**
+ * 仿色节点场景（v1.131，?xmatch=1）的种子项目。
+ *
+ * 用户 2026-12-12 原话：「仿色节点单独作为一个节点出现，不要和合成器抢位置」。
+ * 两张图 → 一个 `Color Match` 节点：真机只看这一格卡片长什么样、点「仿色」有没有递给 host。
+ */
+const colorMatchProjectId = 'browser-color-match-proj';
+{
+  const dir = join(
+    fakeHome,
+    'storages',
+    'dsh-aifisher-canvas',
+    'media',
+    colorMatchProjectId,
+    'images',
+  );
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'match-source.png'), solidRgbaPng(320, 240, [176, 92, 60, 255]));
+  writeFileSync(join(dir, 'match-reference.png'), scopeChartPng());
+  const source = `/api/aifisher/canvas/media/${colorMatchProjectId}/images/match-source.png`;
+  const reference = `/api/aifisher/canvas/media/${colorMatchProjectId}/images/match-reference.png`;
+  const image = (id, x, y, title, url) => ({
+    id,
+    type: 'Image',
+    x,
+    y,
+    title,
+    prompt: title,
+    status: 'success',
+    model: 'Upload',
+    resultUrl: url,
+    resultUrls: [url],
+    resultAspectRatio: '320/240',
+    aspectRatio: '4:3',
+    parentIds: [],
+    projectId: colorMatchProjectId,
+    width: 320,
+    height: 240,
+  });
+  const saved = await dispatchApi(
+    'POST',
+    new URL('/api/aifisher/canvas/workflows', ORIGIN),
+    Buffer.from(
+      JSON.stringify({
+        id: colorMatchProjectId,
+        revision: 0,
+        title: '仿色节点真机验证',
+        nodes: [
+          image('match-source', 80, 180, '原片', source),
+          image('match-ref', 80, 500, '参考', reference),
+          {
+            id: 'match-node',
+            type: 'Color Match',
+            x: 560,
+            y: 300,
+            title: '仿色',
+            status: 'idle',
+            parentIds: ['match-source', 'match-ref'],
+            projectId: colorMatchProjectId,
+          },
+        ],
+        groups: [],
+        viewport: { x: 0, y: 0, zoom: 1 },
+      }),
+      'utf8',
+    ),
+  );
+  console.log(`[browser] 预置仿色项目 ${colorMatchProjectId}（两张图 → 仿色）→ ${saved.status}`);
+}
+
+/**
+ * LUT 场景（v1.132，?xcompositor=lut）的种子项目。
+ *
+ * 用户 2026-12-12 发来 Retouch4me Color Match Free 的页面（「你看看这个」）：
+ * 图库缩略图 / 点一下就套 / 强度可调（演示里有 120%）。
+ *
+ * 种一支「把所有颜色映射成纯红」的 2³ 表和一张中灰图，并把调色节点的
+ * `compositorGraph` 直接种成「输入 → LUT → 输出/预览」——打开合成器就能读像素：
+ *   强度 100% → 画面由中灰变纯红（表真的在 GL 里生效）；
+ *   强度 0   → 回到中灰（0 = 原图）。
+ * 顺带把「图库…」点开：交付图就是整库缩略图画廊。
+ */
+const lutSceneProjectId = 'browser-compositor-lut-proj';
+{
+  const dataDir = join(fakeHome, 'storages', 'dsh-aifisher-canvas');
+  const mediaDir = join(dataDir, 'media', lutSceneProjectId, 'images');
+  const lutDir = join(dataDir, 'luts');
+  mkdirSync(mediaDir, { recursive: true });
+  mkdirSync(lutDir, { recursive: true });
+  writeFileSync(join(mediaDir, 'lut-src.png'), solidRgbaPng(160, 120, [120, 120, 120, 255]));
+  const cubeLines = (title, colorAt) => {
+    const lines = [`TITLE "${title}"`, 'LUT_3D_SIZE 2', 'DOMAIN_MIN 0 0 0', 'DOMAIN_MAX 1 1 1'];
+    for (let b = 0; b < 2; b += 1) {
+      for (let g = 0; g < 2; g += 1) {
+        for (let r = 0; r < 2; r += 1) lines.push(colorAt(r, g, b));
+      }
+    }
+    return `${lines.join('\n')}\n`;
+  };
+  writeFileSync(join(lutDir, 'all-red.cube'), cubeLines('All Red', () => '1.000000 0.000000 0.000000'));
+  writeFileSync(
+    join(lutDir, 'identity.cube'),
+    cubeLines('Identity', (r, g, b) => `${r}.000000 ${g}.000000 ${b}.000000`),
+  );
+  // v1.138：画廊要能看出「谁仿谁」——一支带侧车（参考图 + 拟合方式）的「拟 LUT」，
+  // 一张卡上要有「仿色」角标 + 参考小图；另一支留给分组。
+  writeFileSync(join(lutDir, 'warm.cube'), cubeLines('暖调', () => '1.000000 0.600000 0.300000'));
+  writeFileSync(join(lutDir, 'cool.cube'), cubeLines('冷调', () => '0.300000 0.600000 1.000000'));
+  const source = `/api/aifisher/canvas/media/${lutSceneProjectId}/images/lut-src.png`;
+  writeFileSync(
+    join(lutDir, 'warm.cube.json'),
+    JSON.stringify(
+      {
+        generated: true,
+        method: 'stats',
+        lightness: 'match',
+        sourceUrl: source,
+        referenceUrl: source,
+        createdAt: new Date().toISOString(),
+      },
+      null,
+      2,
+    ),
+  );
+  const saved = await dispatchApi(
+    'POST',
+    new URL('/api/aifisher/canvas/workflows', ORIGIN),
+    Buffer.from(
+      JSON.stringify({
+        id: lutSceneProjectId,
+        revision: 0,
+        title: 'LUT 真机验证',
+        nodes: [
+          {
+            id: 'lut-src',
+            type: 'Image',
+            x: 80,
+            y: 460,
+            title: '上游',
+            prompt: '上游',
+            status: 'success',
+            model: 'Upload',
+            resultUrl: source,
+            resultUrls: [source],
+            resultAspectRatio: '160/120',
+            aspectRatio: '4:3',
+            parentIds: [],
+            projectId: lutSceneProjectId,
+            width: 320,
+            height: 240,
+          },
+          {
+            id: 'lut-grade',
+            type: 'Color Grade',
+            x: 560,
+            y: 460,
+            title: '调色',
+            status: 'idle',
+            parentIds: ['lut-src'],
+            projectId: lutSceneProjectId,
+            // v1.134 起调色存的是**图层文档**（不是节点图）：源层 + 一层 LUT 调整层。
+            compositorGraph: {
+              version: 3,
+              layers: [
+                {
+                  id: 'src-0',
+                  kind: 'source',
+                  name: '上游',
+                  visible: true,
+                  opacity: 1,
+                  blend: 'normal',
+                  params: {},
+                  port: 0,
+                },
+                {
+                  id: 'lut-layer',
+                  kind: 'lut3d',
+                  name: 'LUT',
+                  attach: 'src-0',
+                  visible: true,
+                  opacity: 1,
+                  blend: 'normal',
+                  params: { lutId: 'all-red.cube', lutStrength: 1 },
+                },
+              ],
+            },
+          },
+        ],
+        groups: [],
+        viewport: { x: 0, y: 0, zoom: 1 },
+      }),
+      'utf8',
+    ),
+  );
+  // 分组：让「冷调」先落进「胶片」，画廊一打开 chip 就有区分度。
+  const groupResponse = await dispatchApi(
+    'POST',
+    new URL('/api/aifisher/canvas/luts/groups', ORIGIN),
+    Buffer.from(JSON.stringify({ name: '胶片' }), 'utf8'),
+  );
+  let groupId = '';
+  try {
+    groupId = JSON.parse(groupResponse.body).group?.id ?? '';
+  } catch {
+    groupId = '';
+  }
+  if (groupId) {
+    await dispatchApi(
+      'POST',
+      new URL(`/api/aifisher/canvas/luts/${encodeURIComponent('cool.cube')}/meta`, ORIGIN),
+      Buffer.from(JSON.stringify({ groupId }), 'utf8'),
+    );
+  }
+  console.log(
+    `[browser] 预置 LUT 项目 ${lutSceneProjectId}（中灰图 + 4 支表 + 分组「胶片」）→ ${saved.status}`,
+  );
+}
+
+/**
  * 纯色 RGBA PNG（图层文档场景的素材）。
  *
  * `scopeChartPng` 给的是 RGB（无透明通道），而图层拆分的关键正是**透明**：
@@ -2073,6 +2291,10 @@ const HOST_PAGE = `<!doctype html>
         compositorAlpha: compositorAlphaSteps,
         /** v1.94：遮罩（Blender 样条；?xcompositor=mask 场景，见 buildCompositorMaskScene） */
         compositorMask: compositorMaskSteps,
+        /** v1.132：LUT 节点 + 图库缩略图 + 强度（?xcompositor=lut，见 buildCompositorLutScene） */
+        compositorLut: compositorLutSteps,
+        /** v1.131：仿色独立节点（?xmatch=1 场景，见 buildColorMatchScene） */
+        colorMatch: colorMatchSteps,
       };
       // 网格探针会临时把底盘钉到视口左上角（让 offsetX 可预测），
       // 所以必须放在 leaks 采完之后 —— 否则那次临时移动会被当成「越界压住侧边栏」。
@@ -3046,6 +3268,12 @@ const HOST_PAGE = `<!doctype html>
      */
     const dataDirScene = new URLSearchParams(location.search).get('ddir') === '1';
     /**
+     * 设置 →「服务与通道 → 参考仿色（GradeMirror）」的取证场景（?gm=1，v1.130）。
+     * 只做一件事：开设置 → 切服务 → 等面板挂上 → 滚到可见处，停在那一屏截图（截图 = 交付图），
+     * 顺带读面板状态（found / missing）与控件可见性 —— 本机没装 GradeMirror 时就该是 missing。
+     */
+    const gradeMirrorScene = new URLSearchParams(location.search).get('gm') === '1';
+    /**
      * 设置 →「生成 → 并发生成数」的取证场景（?conc=1，v1.90）。
      * 这一项以前是灰的「设计稿」；现在真的接上了 1–3 步进器 + 本机 localStorage，
      * 这里在真浏览器里量：打开设置 → 切生成 → 点步进器 → 读写真的变了（截图 = 交付图）。
@@ -3094,7 +3322,7 @@ const HOST_PAGE = `<!doctype html>
       };
     };
     const walkSettings = async () => {
-      if (!settingsScene && !effectsScene && !channelsScene && !dataDirScene && !concScene) return;
+      if (!settingsScene && !effectsScene && !channelsScene && !dataDirScene && !concScene && !gradeMirrorScene) return;
       await wait(1500);
       window.dispatchEvent(new CustomEvent('fisherai:open-settings'));
       await wait(1400);
@@ -3169,6 +3397,42 @@ const HOST_PAGE = `<!doctype html>
           width: box ? Math.round(box.width) : 0,
           height: box ? Math.round(box.height) : 0,
           text: panelEl ? String(panelEl.innerText || '').replace(/\\s+/g, ' ').slice(0, 240) : '',
+        };
+        return;
+      }
+      if (gradeMirrorScene) {
+        // v1.130 参考仿色：切到「CLI 工具」分区，等 GradeMirror 面板出现
+        nav('cli');
+        await until(() => root.querySelector('[data-fisherai-settings-grademirror]'), 14000);
+        await wait(900);
+        const panelEl = root.querySelector('[data-fisherai-settings-grademirror]');
+        if (panelEl) panelEl.scrollIntoView({ block: 'center' });
+        await wait(600);
+        const box = panelEl ? panelEl.getBoundingClientRect() : null;
+        const gmHas = (selector) => !!root.querySelector(selector);
+        settingsProbe.gradeMirrorShot = {
+          panel: !!panelEl,
+          state: panelEl ? panelEl.getAttribute('data-fisherai-settings-grademirror') : null,
+          stateText: (function () {
+            const row = root.querySelector('[data-fisherai-settings-grademirror-state]');
+            return row ? String(row.innerText || '').replace(/\\s+/g, ' ').slice(0, 200) : '';
+          })(),
+          pathInput: gmHas('[data-fisherai-settings-grademirror-path]'),
+          detectButton: gmHas('[data-fisherai-settings-grademirror-detect]'),
+          probeButton: gmHas('[data-fisherai-settings-grademirror-probe]'),
+          modeButtons: root.querySelectorAll('[data-fisherai-settings-grademirror-mode]').length,
+          backendButtons: root.querySelectorAll('[data-fisherai-settings-grademirror-backend]').length,
+          alphaInput: gmHas('[data-fisherai-settings-grademirror-alpha]'),
+          timeoutInput: gmHas('[data-fisherai-settings-grademirror-timeout]'),
+          width: box ? Math.round(box.width) : 0,
+          height: box ? Math.round(box.height) : 0,
+          top: box ? Math.round(box.top) : 0,
+          buttons: Array.prototype.slice
+            .call(panelEl ? panelEl.querySelectorAll('button') : [])
+            .map(function (node) {
+              return String(node.textContent || '').trim();
+            }),
+          text: panelEl ? String(panelEl.innerText || '').replace(/\\s+/g, ' ').slice(0, 300) : '',
         };
         return;
       }
@@ -7219,6 +7483,163 @@ const HOST_PAGE = `<!doctype html>
     };
 
     /**
+     * LUT 图库（v1.138，?xcompositor=lut）：用户 2026-12-13
+     * 「这个lut图库可以放在中间下方的属性里边里。然后做一个管理lut的功能，删除，分组啥的。
+     *  还有现在只能靠图像名字来分辨谁仿谁。我分不清，做成小卡片的形式。」
+     *
+     * 种子 = 图层文档（源层 + LUT 调整层 all-red）→ 打开合成器右栏直接是 LUT 属性；
+     * 库里 4 支表，其中「暖调」带仿色侧车（参考图），「冷调」已在「胶片」组。
+     * 所以这一场能读到真像素：点 identity 回中灰、点 all-red 回纯红，
+     * 同时钉住「内联图库 / 小卡片 / 分组 chip / 管理控件」四件事。
+     */
+    const compositorLutScene =
+      new URLSearchParams(location.search).get('xcompositor') === 'lut';
+    const compositorLutSteps = {
+      opened: false,
+      panel: false,
+      inline: false,
+      countLabel: '',
+      cards: 0,
+      thumbs: 0,
+      selected: 0,
+      badges: 0,
+      refs: 0,
+      chips: '',
+      manageControls: 0,
+      groupChipsAfter: '',
+      redPixel: null,
+      grayPixel: null,
+      redAgainPixel: null,
+      error: '',
+      done: false,
+    };
+    const buildCompositorLutScene = async () => {
+      if (!compositorLutScene) return;
+      try {
+        applyDshDesktopEmulation();
+        await until(() => document.querySelector('[data-fisherai-open-compositor]'), 20000);
+        await wait(400);
+        document
+          .querySelector('[data-fisherai-open-compositor]')
+          .dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+        await until(() => document.querySelector('.cg-root'), 8000);
+        await wait(900);
+        const root = document.querySelector('.cg-root');
+        compositorLutSteps.opened = true;
+
+        const sample = () => {
+          const canvas = root.querySelector('.cg-preview-canvas');
+          const gl = canvas?.getContext('webgl2');
+          if (!canvas || !gl) return null;
+          const pixel = new Uint8Array(4);
+          gl.readPixels(
+            Math.round(canvas.width / 2),
+            Math.round(canvas.height / 2),
+            1,
+            1,
+            gl.RGBA,
+            gl.UNSIGNED_BYTE,
+            pixel,
+          );
+          return [pixel[0], pixel[1], pixel[2]];
+        };
+        let pixel = sample();
+        for (let attempt = 0; attempt < 20 && !(pixel && pixel[0] > 200); attempt += 1) {
+          await wait(250);
+          pixel = sample();
+        }
+        compositorLutSteps.redPixel = pixel;
+
+        for (let attempt = 0; attempt < 40; attempt += 1) {
+          if (root.querySelector('[data-fisherai-lut-count]')?.textContent === '4 支') break;
+          await wait(100);
+        }
+        const panel = root.querySelector('[data-fisherai-lut-panel]');
+        compositorLutSteps.panel = !!panel;
+        compositorLutSteps.inline =
+          !!panel && !!panel.closest('[data-fisherai-props="adjust"]') && !root.querySelector('.cg-lut-panel');
+        compositorLutSteps.countLabel = root.querySelector('[data-fisherai-lut-count]')?.textContent ?? '';
+        const cards = panel ? [...panel.querySelectorAll('[data-fisherai-lut-card]')] : [];
+        compositorLutSteps.cards = cards.length;
+        compositorLutSteps.selected = panel ? panel.querySelectorAll('.cg-lut-selected').length : 0;
+        compositorLutSteps.badges = panel ? panel.querySelectorAll('.cg-lut-badge').length : 0;
+        compositorLutSteps.refs = panel ? panel.querySelectorAll('[data-fisherai-lut-ref]').length : 0;
+        compositorLutSteps.chips = panel
+          ? [...panel.querySelectorAll('.cg-lut-chip[data-lut-filter]')]
+              .map((element) => element.textContent)
+              .join(',')
+          : '';
+        for (let attempt = 0; attempt < 40; attempt += 1) {
+          const ready = cards.filter((card) => {
+            const thumb = card.querySelector('.cg-lut-thumb');
+            return String(thumb?.style?.backgroundImage ?? '').indexOf('data:image/png') >= 0;
+          }).length;
+          compositorLutSteps.thumbs = ready;
+          if (ready >= cards.length && ready > 0) break;
+          await wait(200);
+        }
+
+        // 点卡片真套用：identity → 中灰；all-red → 纯红
+        const identityCard = cards.find(
+          (card) => card.querySelector('.cg-lut-name')?.textContent === 'Identity',
+        );
+        identityCard
+          ?.querySelector('[data-fisherai-lut-apply]')
+          ?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+        await wait(700);
+        compositorLutSteps.grayPixel = sample();
+        const redCard = cards.find(
+          (card) => card.querySelector('.cg-lut-name')?.textContent === 'All Red',
+        );
+        redCard
+          ?.querySelector('[data-fisherai-lut-apply]')
+          ?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+        await wait(700);
+        compositorLutSteps.redAgainPixel = sample();
+
+        // 管理态：每张卡片出现分组下拉；把 Identity 放进「胶片」，chip 计数跟走
+        root
+          .querySelector('[data-fisherai-lut-manage]')
+          ?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+        await wait(120);
+        const managePanel = root.querySelector(
+          '[data-fisherai-props="adjust"] [data-fisherai-lut-panel]',
+        );
+        compositorLutSteps.manageControls = managePanel
+          ? managePanel.querySelectorAll('[data-fisherai-lut-group-select]').length
+          : 0;
+        const identityAgain = managePanel
+          ? [...managePanel.querySelectorAll('[data-fisherai-lut-card]')].find(
+              (card) => card.querySelector('.cg-lut-name')?.textContent === 'Identity',
+            )
+          : null;
+        const select = identityAgain?.querySelector('[data-fisherai-lut-group-select]');
+        const filmOption = select
+          ? [...select.options].find((option) => option.textContent === '胶片')
+          : null;
+        if (select && filmOption) {
+          select.value = filmOption.value;
+          select.dispatchEvent(new Event('change', { bubbles: true }));
+          await wait(500);
+        }
+        const afterPanel = root.querySelector(
+          '[data-fisherai-props="adjust"] [data-fisherai-lut-panel]',
+        );
+        compositorLutSteps.groupChipsAfter = afterPanel
+          ? [...afterPanel.querySelectorAll('.cg-lut-chip[data-lut-filter]')]
+              .map((element) => element.textContent)
+              .join(',')
+          : '';
+        // 截图停在「管理态 + 归好组」这一屏
+        await wait(300);
+      } catch (error) {
+        compositorLutSteps.error = String((error && error.stack) || error);
+      }
+      compositorLutSteps.done = true;
+    };
+
+
+    /**
      * α 遮罩口（v1.106，?xcompositor=alpha）：用户 2026-11-22
      * 「加上阿尔法透明输出端口。输出来的是遮罩图」。
      *
@@ -7765,7 +8186,67 @@ const HOST_PAGE = `<!doctype html>
       }
       pagesSteps.done = true;
     };
+    /**
+     * 仿色节点场景（?xmatch=1|click，v1.131）。
+     *
+     * 用户 2026-12-12：「仿色节点单独作为一个节点出现，不要和合成器抢位置」。
+     * 两场：
+     *   - 「xmatch=shot」：只出交付图 —— 画布上一格独立的仿色卡（两张输入缩略图 + 「仿色」按钮），
+     *     卡片上**没有**「合成器」按钮；
+     *   - 「xmatch=click」：真点「仿色」，证明浏览器桥真的把请求递到 host（本机没装 CLI 时
+     *     卡上要给出可读原因，而不是什么都不发生）。
+     */
+    const colorMatchMode = new URLSearchParams(location.search).get('xmatch');
+    const colorMatchScene = colorMatchMode === 'shot' || colorMatchMode === 'click';
+    const colorMatchSteps = {
+      mode: colorMatchMode || '',
+      done: false,
+      error: '',
+      card: false,
+      title: '',
+      runButton: false,
+      compositorButton: false,
+      slotImages: 0,
+      hint: '',
+      buttonLabel: '',
+      message: '',
+    };
+    const buildColorMatchScene = async () => {
+      if (!colorMatchScene) return;
+      try {
+        await until(() => document.querySelector('[data-node-id="match-node"]'), 20000);
+        await wait(600);
+        const card = document.querySelector('[data-node-id="match-node"]');
+        colorMatchSteps.card = !!card;
+        colorMatchSteps.title = String(card?.querySelector('[data-af-node-title]')?.textContent || '').trim();
+        colorMatchSteps.runButton = !!card?.querySelector('[data-fisherai-run-match]');
+        colorMatchSteps.compositorButton = !!card?.querySelector('[data-fisherai-open-compositor]');
+        colorMatchSteps.slotImages = card?.querySelectorAll('[data-fisherai-color-match] img').length ?? 0;
+        colorMatchSteps.hint = String(card?.querySelector('[data-fisherai-color-match]')?.innerText || '')
+          .replace(/\s+/g, ' ')
+          .trim()
+          .slice(0, 120);
+        if (colorMatchMode === 'click') {
+          card
+            ?.querySelector('[data-fisherai-run-match]')
+            ?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+          // 点下去会 POST /grademirror/fit：本机没装 CLI 时立刻回 503，装了就是「已交给 GradeMirror…」
+          await wait(1600);
+          const after = document.querySelector('[data-node-id="match-node"]');
+          colorMatchSteps.buttonLabel = String(
+            after?.querySelector('[data-fisherai-run-match]')?.textContent || '',
+          ).trim();
+          colorMatchSteps.message = String(
+            after?.querySelector('[data-fisherai-match-status]')?.textContent || '',
+          ).trim();
+        }
+      } catch (error) {
+        colorMatchSteps.error = String((error && error.stack) || error);
+      }
+      colorMatchSteps.done = true;
+    };
     void buildPagesScene();
+    void buildColorMatchScene();
     void buildNodeSearchNode();
     void buildWorkflowNode();
     void runPortDragScene();
@@ -7793,6 +8274,7 @@ const HOST_PAGE = `<!doctype html>
     void buildCompositorLayersScene();
     void buildCompositorAlphaScene();
     void buildCompositorMaskScene();
+    void buildCompositorLutScene();
   </script>
 </body>
 </html>`;
@@ -8222,6 +8704,13 @@ const SCENES = [
   // 扩图缩放的交付图（v1.127）：只开面板、把滑块停在 50%，截图就是「缩放长什么样」
   ['outpaint-zoom-panel', `${ORIGIN}/?resume=${outpaintProjectId}&xoutpaint=zoom-panel`, `?resume=${outpaintProjectId}&xoutpaint=zoom-panel`,
     (probe) => probe.outpaint?.done === true, 26000],
+  /**
+   * LUT 图库内联（v1.138）：用户要求图库搬进「中间下方的属性」、做成小卡片、
+   * 加删除/分组管理，并能分辨「谁仿谁」。种子 = 图层文档 + 4 支表 + 一个分组；
+   * 场景真点卡片改像素、切管理态归组，截图落 docs/shots/compositor-lut-inline.png。
+   */
+  ['compositor-lut-inline', `${ORIGIN}/?resume=${lutSceneProjectId}&xcompositor=lut`, `?resume=${lutSceneProjectId}&xcompositor=lut`,
+    (probe) => probe.compositorLut?.done === true, 34000],
   // 尺寸（v1.38）：nova 版对话框真开、2x → 640×480、保存后画布上那张新图真是 640×480
   ['resize', `${ORIGIN}/?resume=${resizeProjectId}&xresize=1`, `?resume=${resizeProjectId}&xresize=1`,
     (probe) => probe.resize?.done === true, 26000],
@@ -8250,6 +8739,13 @@ const SCENES = [
   ['data-dir', `${ORIGIN}/?resume=${projectId}&settings=1&ddir=1`, `?resume=${projectId}&settings=1&ddir=1`,
     (probe) => probe.settings?.dataDirShot?.panel === true, 24000],
   /**
+   * 参考仿色（v1.130）：设置 →「服务与通道」里的 GradeMirror 指路面板。
+   * 场景：开设置 → 切服务 → 等面板挂上 → 滚到可见 → 停在这一屏（截图 = 交付图）；
+   * 读数带上面板状态（found / missing）与路径输入、四个按钮、两个数字框的可见性。
+   */
+  ['grademirror-settings', `${ORIGIN}/?resume=${projectId}&settings=1&gm=1`, `?resume=${projectId}&settings=1&gm=1`,
+    (probe) => probe.settings?.gradeMirrorShot?.panel === true, 24000],
+  /**
    * 切刀（v1.49）：用户「像blender一样按住ctrl加鼠标右键切换到切刀工具，划过的线会断开连接」。
    * 场景：真派发 Ctrl + 右键拖拽划过 A→C → 只断开这一条（B→C 还在）→ 第二刀停在拖拽中当交付图。
    */
@@ -8267,64 +8763,22 @@ const SCENES = [
   ['reroute', `${ORIGIN}/?resume=${rerouteProjectId}&xreroute=1`, `?resume=${rerouteProjectId}&xreroute=1`,
     (probe) => probe.reroute?.done === true, 20000],
   /**
-   * 调色面板（v1.72）：打开合成器 → 预览缩放/平移 → Shift+A 建节点（跟随鼠标、参数在卡片里）
-   * → Shift+右键**压在连线上**合出转接点（主画布不多节点）。截图停在合成器里当交付图。
+   * v1.134：调色面板从节点图改成了「PS 式图层 + 滑块」，下面这 11 场都是按旧节点画布写的
+   * （按 .cg-node 找卡片、拖端口、Shift+A 建节点、Shift+右键合线），已随节点画布一起下线。
+   * 待重录的场次：compositor / compositor-panel / compositor-parade / compositor-vectorscope /
+   * compositor-wheels / compositor-mix / compositor-factor / compositor-layers /
+   * compositor-alpha / compositor-mask / compositor-lut。
+   * 现在图层面板的交互由 test-canvas-compositor / test-canvas-compositor-input 两套回归守着；
+   * 要真机截图时按 `?xcompositor=layer` 另写一场（图层列表 + 加调整层 + 拖滑块 + 蒙版）。
    */
-  ['compositor', `${ORIGIN}/?resume=${compositorProjectId}&xcompositor=1`, `?resume=${compositorProjectId}&xcompositor=1`,
-    (probe) => probe.compositor?.done === true, 34000],
   /**
-   * 调色面板新工具（v1.73）：曲线编辑器 + 示波器 + 全宽滑块的交付图。
-   * 只开面板、加两个节点，不做应用（截图停在合成器里）。
-   * v1.74 起这条再拆两份：`&scope=parade` / `&scope=vectorscope` 各自出一张
-   * 「达芬奇同款示波器」的交付图（波形图是缺省那一张）。
+   * 仿色独立节点（v1.131）：用户 2026-12-12「仿色节点单独作为一个节点出现，
+   * 不要和合成器抢位置」。两场：交付图（卡片长什么样）+ 真点一下（桥真的递到 host）。
    */
-  ['compositor-panel', `${ORIGIN}/?resume=${compositorPanelProjectId}&xcompositor=panel`, `?resume=${compositorPanelProjectId}&xcompositor=panel`,
-    (probe) => probe.compositorPanel?.done === true, 28000],
-  ['compositor-parade', `${ORIGIN}/?resume=${compositorPanelProjectId}&xcompositor=panel&scope=parade`, `?resume=${compositorPanelProjectId}&xcompositor=panel&scope=parade`,
-    (probe) => probe.compositorPanel?.done === true, 28000],
-  ['compositor-vectorscope', `${ORIGIN}/?resume=${compositorPanelProjectId}&xcompositor=panel&scope=vectorscope`, `?resume=${compositorPanelProjectId}&xcompositor=panel&scope=vectorscope`,
-    (probe) => probe.compositorPanel?.done === true, 28000],
-  /**
-   * 四轮调色（v1.75）：用户 2026-10-29 给的参照图是 Blender Color Balance
-   * （暗部 / 中灰 / 亮部 / 偏移 四个色轮）。只开合成器、建一个色彩平衡节点、
-   * 拖一下偏移轮的白点，截图就是交付图；像素断言在 verify 段里读预览画布。
-   */
-  ['compositor-wheels', `${ORIGIN}/?resume=${compositorPanelProjectId}&xcompositor=wheels`, `?resume=${compositorPanelProjectId}&xcompositor=wheels`,
-    (probe) => probe.compositorWheels?.done === true, 28000],
-  /**
-   * 混合节点（v1.79）：用户 2026-10-30 报「混合节点应该有三个输入通道，a b 和系数」
-   * +「下拉选项的ui还没有做好，现在是纯白的」。这一场建一个混合节点、打开模式下拉，
-   * 截图就是「三个输入口 + 深色自绘下拉」的交付图。
-   */
-  ['compositor-mix', `${ORIGIN}/?resume=${compositorPanelProjectId}&xcompositor=mix`, `?resume=${compositorPanelProjectId}&xcompositor=mix`,
-    (probe) => probe.compositorMix?.done === true, 28000],
-  /**
-   * 混合节点系数口径（v1.96）：用户 2026-11-12 定的 0=A / 1=B。
-   * 两张相反的椭圆遮罩当 A/B，读预览像素验证默认 1 显示 B、拨到 0 显示 A。
-   */
-  ['compositor-factor', `${ORIGIN}/?resume=${compositorPanelProjectId}&xcompositor=factor`, `?resume=${compositorPanelProjectId}&xcompositor=factor`,
-    (probe) => probe.compositorFactor?.done === true, 32000],
-  /**
-   * 图层文档（v1.101）：用户 2026-11-21「接入调色节点后它的图层混合方式不对，顺序也不对，
-   * 我想要走的是通过混合节点的方式来混合，并且保留正确的位置」。
-   * 打开合成器直接读像素：绿块在自己的位置、红块半透明叠在上面、空白处还是底图。
-   */
-  ['compositor-layers', `${ORIGIN}/?resume=${layerDocProjectId}&xcompositor=layers`, `?resume=${layerDocProjectId}&xcompositor=layers`,
-    (probe) => probe.compositorLayers?.done === true, 32000],
-  /**
-   * α 遮罩口（v1.106）：用户 2026-11-22「加上阿尔法透明输出端口。输出来的是遮罩图」。
-   * 半透明素材上把 α 口拖到预览，读像素：红色原图 → 灰色遮罩。
-   */
-  ['compositor-alpha', `${ORIGIN}/?resume=${alphaChanProjectId}&xcompositor=alpha`, `?resume=${alphaChanProjectId}&xcompositor=alpha`,
-    (probe) => probe.compositorAlpha?.done === true, 32000],
-  /**
-   * 遮罩（v1.94）：用户 2026-11-11「在调色面板做绘制功能。我需要遮罩功能，
-   * 但是要用混合节点来实现，接入黑白遮罩图像来实现。参考 blender 的遮罩操作方式」。
-   * 场景：建「遮罩」→ 开编辑大画布 → 点四个控制点围出一块 → 完成（卡片预览有白块）
-   * → Shift+点击接到预览（中心亮/角落暗 = 遮罩真的参与求值）→ 再开绘制层当交付图。
-   */
-  ['compositor-mask', `${ORIGIN}/?resume=${compositorPanelProjectId}&xcompositor=mask`, `?resume=${compositorPanelProjectId}&xcompositor=mask`,
-    (probe) => probe.compositorMask?.done === true, 30000],
+  ['color-match', `${ORIGIN}/?resume=${colorMatchProjectId}&xmatch=shot`, `?resume=${colorMatchProjectId}&xmatch=shot`,
+    (probe) => probe.colorMatch?.done === true, 20000],
+  ['color-match-click', `${ORIGIN}/?resume=${colorMatchProjectId}&xmatch=click`, `?resume=${colorMatchProjectId}&xmatch=click`,
+    (probe) => probe.colorMatch?.done === true, 22000],
 ];
 const onlyScenes = String(process.env.BROWSER_ONLY ?? '')
   .split(',')
@@ -10291,6 +10745,56 @@ for (const [label, url, probeKey, probeReady, budgetMs, scale] of onlyScenes.len
    * 「系数默认是1也就是白色时输出的是b端口。系数为0也就是黑色的时候输出的是a端口」。
    * 两张相反的椭圆遮罩当 A/B，读预览像素看默认 1 显示 B、拨到 0 显示 A。
    */
+  /**
+   * LUT 图库（v1.138，?xcompositor=lut）：用户 2026-12-13 要求把图库从右下浮层搬进
+   * 「中间下方的属性」、做成小卡片、加删除/分组管理，并且能分辨「谁仿谁」。
+   * 真机取证：内联位置、4 张卡片、缩略图是真渲的、仿色卡带参考小图、点卡片改像素、
+   * 管理态分组下拉可用、归组后 chip 计数跟走。截图停在管理态。
+   */
+  if (label === 'compositor-lut-inline') {
+    const report = (name, good, extra = '') => {
+      if (!good) browserFailures += 1;
+      console.log(`[browser] ${good ? 'PASS' : 'FAIL'}  ${label}: ${name}${extra ? `  [${extra}]` : ''}`);
+    };
+    const scene = probe.compositorLut ?? {};
+    report('LUT 图库场景跑完了（没有半途报错）', scene.done === true && !scene.error,
+      String(scene.error ?? '').slice(0, 300));
+    report('合成器打开后，图库直接内联在「调整层属性」栏里（不是 .cg-lut-panel 浮层）',
+      scene.opened === true && scene.panel === true && scene.inline === true,
+      `opened=${scene.opened} panel=${scene.panel} inline=${scene.inline}`);
+    report('容量读数是 4 支、卡片正好 4 张',
+      scene.countLabel === '4 支' && Number(scene.cards) === 4,
+      `count=${scene.countLabel} cards=${scene.cards}`);
+    report('4 张缩略图都用当前画面渲出来了（data:image/png，不是占位字）',
+      Number(scene.thumbs) === 4, `thumbs=${scene.thumbs}`);
+    report('当前套用的那支卡片高亮',
+      Number(scene.selected) === 1, String(scene.selected));
+    report('仿色生成的卡片带「仿色」角标 + 参考小图（能看出谁仿谁）',
+      Number(scene.badges) === 1 && Number(scene.refs) === 1,
+      `badges=${scene.badges} refs=${scene.refs}`);
+    report('分组 chip = 全部 4 / 未分组 3 / 胶片 1',
+      scene.chips === '全部 4,未分组 3,胶片 1', String(scene.chips));
+    if (scene.redPixel) {
+      report('点卡片真套用：Identity → 画面回中灰（≈120）',
+        scene.grayPixel &&
+          Math.abs(Number(scene.grayPixel[0]) - 120) <= 25 &&
+          Math.abs(Number(scene.grayPixel[0]) - Number(scene.grayPixel[1])) <= 8,
+        JSON.stringify(scene.grayPixel));
+      report('再点 All Red → 画面回纯红（表在 GL 里真的生效）',
+        scene.redAgainPixel &&
+          Number(scene.redAgainPixel[0]) > 200 &&
+          Number(scene.redAgainPixel[1]) < 60 &&
+          Number(scene.redAgainPixel[2]) < 60,
+        JSON.stringify(scene.redAgainPixel));
+    } else {
+      console.log(`[browser] SKIP  ${label}: 这个 headless 环境读不到预览像素`);
+    }
+    report('「管理」后每张卡片都有分组下拉',
+      Number(scene.manageControls) === 4, String(scene.manageControls));
+    report('用卡片下拉归组后 chip 计数跟走（未分组 2 / 胶片 2）',
+      scene.groupChipsAfter === '全部 4,未分组 2,胶片 2', String(scene.groupChipsAfter));
+  }
+
   if (label === 'compositor-factor') {
     const report = (name, good, extra = '') => {
       if (!good) browserFailures += 1;
@@ -10452,6 +10956,41 @@ for (const [label, url, probeKey, probeReady, budgetMs, scale] of onlyScenes.len
     }
     report('再进一次遮罩模式，形状与画笔从数据块读回来（截图 = 交付图）',
       scene.reopened === true);
+  }
+
+  /**
+   * 仿色独立节点（?xmatch=1，v1.131）：用户「仿色节点单独作为一个节点出现，不要和合成器抢位置」。
+   * 断言：卡片在画布上、标题「仿色」、有「仿色」按钮、没有「合成器」按钮、两张输入缩略图都在；
+   * 点「仿色」真的递给 host（本机没装 CLI 时卡上要给出可读原因）。截图 = 交付图。
+   */
+  if (label === 'color-match' || label === 'color-match-click') {
+    const report = (name, good, extra = '') => {
+      if (!good) browserFailures += 1;
+      console.log(`[browser] ${good ? 'PASS' : 'FAIL'}  ${label}: ${name}${extra ? `  [${extra}]` : ''}`);
+    };
+    const scene = probe.colorMatch ?? {};
+    report('仿色场景跑完了（没有半途报错）', scene.done === true && !scene.error,
+      String(scene.error ?? '').slice(0, 300));
+    report('画布上有一格独立的仿色节点卡片', scene.card === true);
+    report('卡片标题是「仿色」', /仿色/.test(String(scene.title ?? '')), String(scene.title ?? ''));
+    report('卡片上有「仿色」按钮、没有「合成器」按钮（不跟调色抢位置）',
+      scene.runButton === true && scene.compositorButton === false,
+      `run=${scene.runButton} compositor=${scene.compositorButton}`);
+    report('两个输入口的缩略图都画出来了（第 1 张原片、第 2 张参考）',
+      Number(scene.slotImages) === 2, `imgs=${scene.slotImages}`);
+    report('连满两张时卡上提示「点仿色出图」', /点/.test(String(scene.hint ?? '')) && /仿色/.test(String(scene.hint ?? '')),
+      String(scene.hint ?? ''));
+    if (label === 'color-match-click') {
+      report('点「仿色」真的递到 host：卡上给回执或可读原因（不是什么都不发生）',
+        String(scene.message ?? '').length > 0, `button=${scene.buttonLabel} message=${scene.message}`);
+      // v1.132：用户 2026-12-12 点下去看到「projectId / sourceUrl / referenceUrl 三个都要给」——
+      // 原因是搜索面板建的节点没带 projectId；节点现在会从输入素材 URL 里认项目。
+      report('点「仿色」不再报「三个都要给」（节点没存 projectId 也能跑）',
+        !/三个都要给/.test(String(scene.message ?? '')), String(scene.message ?? ''));
+    } else {
+      report('交付图那一场没有点过（卡片是干净的两口 + 提示，不带状态条）',
+        !String(scene.message ?? '').length, String(scene.message ?? ''));
+    }
   }
 
   /**

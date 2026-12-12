@@ -25,6 +25,7 @@ export const nodeTypes = {
   IMAGE_COMPOSITE: 'Image Composite',
   COMFYUI: 'ComfyUI',
   COLOR_GRADE: 'Color Grade',
+  COLOR_MATCH: 'Color Match',
   JUNCTION: 'Junction',
 };
 export const nodeStatuses = {
@@ -256,6 +257,7 @@ export function nodeMediaKind(value: CanvasNode | string): MediaKind {
       'Image Compare',
       'Image Composite',
       'Color Grade',
+      'Color Match',
       'Junction',
       'ComfyUI',
     ].includes(type)
@@ -332,10 +334,12 @@ export function validateConnection(
     return false;
   const kind = nodeMediaKind(source);
   const parents = (target.parentIds || []).filter((id) => id !== source.id);
-  if (['Image Compare', 'Image Composite', 'Color Grade'].includes(target.type))
+  // v1.131：仿色（Color Match）和图片对比一样只收两张图：第 1 张原片、第 2 张参考。
+  if (['Image Compare', 'Image Composite', 'Color Grade', 'Color Match'].includes(target.type))
     return (
       kind === 'image' &&
-      parents.filter(Boolean).length < (target.type === 'Image Compare' ? 2 : 10)
+      parents.filter(Boolean).length <
+        (target.type === 'Image Compare' || target.type === 'Color Match' ? 2 : 10)
     );
   if (target.type === 'ComfyUI') {
     if (target.kind === 'workflow')

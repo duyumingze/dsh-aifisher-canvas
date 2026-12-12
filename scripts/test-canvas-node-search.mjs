@@ -70,6 +70,7 @@ console.log(JSON.stringify({
     工作流: ranked('工作流'),
     音pin: ranked('音pin'),
     调色: ranked('调色'),
+    仿色: ranked('仿色'),
     超分: ranked('超分'),
     不存在xyz: ranked('不存在xyz'),
     空: ranked(''),
@@ -106,8 +107,8 @@ if (probe.status !== 0) {
 const pure = JSON.parse(probe.stdout.trim().split('\n').pop());
 
 check(
-  '候选目录含 10 种画布节点类型（v1.70 调色 / v1.71 转接 / v1.100 视频超分）',
-  pure.catalog.filter((item) => item.id.startsWith('type:')).length === 10,
+  '候选目录含 11 种画布节点类型（v1.70 调色 / v1.71 转接 / v1.100 视频超分 / v1.131 仿色）',
+  pure.catalog.filter((item) => item.id.startsWith('type:')).length === 11,
   String(pure.catalog.filter((item) => item.id.startsWith('type:')).length),
 );
 check(
@@ -129,6 +130,16 @@ check(
   '搜「调色」第一名是调色节点（Color Grade）',
   pure.queries.调色[0] === 'type:Color Grade',
   JSON.stringify(pure.queries.调色.slice(0, 3)),
+);
+check(
+  '候选目录里有「仿色」（Color Match，v1.131 独立节点）',
+  pure.catalog.some((item) => item.id === 'type:Color Match' && item.type === 'Color Match'),
+  JSON.stringify(pure.catalog.filter((item) => item.id.startsWith('type:')).map((item) => item.id)),
+);
+check(
+  '搜「仿色」第一名是仿色节点（Color Match），且调色仍是独立一条',
+  pure.queries.仿色[0] === 'type:Color Match' && pure.queries.调色[0] === 'type:Color Grade',
+  JSON.stringify({ 仿色: pure.queries.仿色.slice(0, 3), 调色: pure.queries.调色.slice(0, 3) }),
 );
 check(
   '候选目录不含「上传图片/视频/音频」（它们是连接产物，上游菜单也不给凭空新建）',
@@ -520,6 +531,13 @@ check('未打开时页面上没有搜索面板', !panel());
     '放下的位置会存盘（移动过程中不丢更新）',
     Boolean(savedAfterDrop),
     JSON.stringify({ x: savedAfterDrop?.x, y: savedAfterDrop?.y }),
+  );
+  // v1.132：搜索面板建的节点也要带当前项目 id（以前是 undefined，仿色这类需要项目的节点
+  // 会报「projectId / sourceUrl / referenceUrl 三个都要给」）。
+  check(
+    '搜索面板建的节点带着 projectId 存盘',
+    savedAfterDrop?.projectId === PROJECT_ID,
+    String(savedAfterDrop?.projectId),
   );
 }
 

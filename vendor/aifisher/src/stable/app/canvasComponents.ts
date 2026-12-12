@@ -167,6 +167,7 @@ export const Node = React.memo(
       'Image Composite': CompositeNode,
   'Color Grade': ColorGradeNode,
   'Junction': JunctionNode,
+  'Color Match': ColorMatchNode,
       Workflow: WorkflowGenerator,
       MiniMax: MiniMaxNode,
       LegacyWorkflow: LegacyWorkflowNode,
@@ -327,6 +328,9 @@ export const ColorGradeNode = bind(Dialogs.CanvasColorGradeNode)(() => [
   { Frame: NodeFrame, Header: NodeHeader, Empty: Icons.Layers },
 ]);
 export const JunctionNode = bind(Dialogs.CanvasJunctionNode)(() => [
+  { Frame: NodeFrame, Header: NodeHeader, Empty: Icons.Layers },
+]);
+export const ColorMatchNode = bind(Dialogs.CanvasColorMatchNode)(() => [
   { Frame: NodeFrame, Header: NodeHeader, Empty: Icons.Layers },
 ]);
 export const WorkflowGenerator = bind(Workflow.CanvasWorkflowGenerator)(() => [NodeFrame]);

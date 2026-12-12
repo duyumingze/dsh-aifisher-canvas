@@ -134,7 +134,8 @@ locks 定妆/定版节点（生成出图）
 改动 schema 时升 `schema` 版本（`canvas-shots/v2`），并同步：
 `docs/skill-canvas-adapter-storyboard.md`、`docs/skill-canvas-adapter-assets.md`、
 `docs/skill-canvas-adapter-worldbuilding.md`、`docs/skill-canvas-adapter-image-studio.md`、
-`scripts/build-canvas-skills.mjs`。
+`scripts/build-canvas-skills.mjs`；若本机还挂着**私有外挂技能**（`--manifest` 清单里的），它们自带的契约副本
+也要一起改——外挂技能的正文不在本仓库，这里不列路径。
 
 ## 10. 已知的接入方
 

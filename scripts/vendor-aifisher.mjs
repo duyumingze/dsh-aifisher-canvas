@@ -1043,6 +1043,9 @@ const NODE_CREATE_BRIDGE_CODE = [
   `  // dsh-aifisher-canvas 追加：节点搜索面板（Shift+A）的「按类型建节点」出口。`,
   `  // 只在挂载时装一次监听器，runtime/store 走 ref 读最新值 —— 依赖数组写它们会让`,
   `  // effect 每次渲染都重装（中间有一小段没监听器的空档，事件正好落在里面就静默丢失）。`,
+  `  // v1.132：建节点时把「当前项目 id」带上 —— 以前传的是 undefined，搜索面板建出来的`,
+  `  // 节点没有 projectId（仿色这类需要项目的节点点了就报「三个都要给」，用户 2026-12-12 撞到）。`,
+  `  // 这个 hook 够不着 workflowId，项目 id 由 canvasApplication 挂到 window 上（见 3.11 段）。`,
   `  const nodeCreateRef = hooks.useRef({ runtime, getNodes, setNodes, setSelected: setSelectedNodeIds });`,
   `  nodeCreateRef.current = { runtime, getNodes, setNodes, setSelected: setSelectedNodeIds };`,
   `  hooks.useEffect(`,
@@ -1086,9 +1089,16 @@ export function attachCanvasNodeCreateBridge(
       const point = detail.point;
       if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return;
       const { runtime, setNodes, setSelected } = current();
+      /**
+       * v1.132：搜索面板建的节点也要带当前项目 id（canvasApplication 挂的全局）。
+       * 拿不到就保持 undefined —— 与以前完全一致，不会把节点建坏。
+       */
+      const projectId =
+        (window as unknown as { __FISHERAI_CANVAS_PROJECT_ID__?: string })
+          .__FISHERAI_CANVAS_PROJECT_ID__ || undefined;
       (window as { __DSH_NODE_CREATE_CALLS__?: number }).__DSH_NODE_CREATE_CALLS__ =
         ((window as { __DSH_NODE_CREATE_CALLS__?: number }).__DSH_NODE_CREATE_CALLS__ ?? 0) + 1;
-      let node = createCanvasNode(runtime, detail.type, { x: point.x, y: point.y }, undefined);
+      let node = createCanvasNode(runtime, detail.type, { x: point.x, y: point.y }, projectId);
       if (detail.comfyMode && node.type === 'ComfyUI') {
         const updated = updateCanvasNode([node], node.id, { comfyMode: detail.comfyMode }, runtime);
         if (updated[0]) node = updated[0];
@@ -4235,7 +4245,7 @@ export function CanvasColorGradeNode(
             React.createElement(
               'div',
               { className: 'text-[10px] text-[var(--af-text-muted)]' },
-              images.length ? '双击打开合成器' : '把图像连进来',
+              images.length ? '双击打开合成器 · 两张可仿色' : '把图像连进来',
             ),
           ),
       React.createElement(
@@ -4519,7 +4529,14 @@ const REROUTE_BRIDGE = `  // ---------------------------------------------------
  * 放在 canvasApplication 而不在 src/client：只有这一层够得着 createAgentNode /
  * configureAgentNode / connectAgentNodes（vendor 与装配层是两份模块实例）。
  */
-const GRADE_RESULT_BRIDGE = `  // ---------------------------------------------------------------- dsh-aifisher-canvas v1.73
+const GRADE_RESULT_BRIDGE = `  // ---------------------------------------------------------------- dsh-aifisher-canvas v1.132
+  // 当前项目 id 挂到 window：节点搜索面板那条建节点桥（canvasNodeState 里的 hook）够不着
+  // workflowId，以前它建的节点没有 projectId —— 仿色/调色这类需要项目的节点点了就报缺参数。
+  React.useEffect(() => {
+    (window as unknown as { __FISHERAI_CANVAS_PROJECT_ID__?: string }).__FISHERAI_CANVAS_PROJECT_ID__ =
+      workflowId || '';
+  }, [workflowId]);
+  // ---------------------------------------------------------------- dsh-aifisher-canvas v1.73
   // 调色结果落位：应用调色后，在调色节点右边新增一张成品图并连上。
   React.useEffect(() => {
     const holder = window as unknown as {
@@ -4739,6 +4756,370 @@ export const JunctionNode = bind(Dialogs.CanvasJunctionNode)(() => [
   );
 }
 
+// ---------------------------------------------------------------- 3.21) 仿色节点（Color Match，v1.131）
+
+/**
+ * 用户 2026-12-12 原话：「仿色节点单独作为一个节点出现，不要和合成器抢位置」。
+ *
+ * 所以参考仿色（GradeMirror 外挂 CLI）从「调色节点卡上的第二个按钮」改成**独立节点类型**：
+ *   - 调色卡片只剩「合成器」一个按钮（回到 v1.129 的干净形态）；
+ *   - 仿色有自己的一格卡：两个输入口（1 原片 / 2 参考），跑完把结果写回**本节点**的
+ *     resultUrl —— 卡片显示成品，下游也能直接把它当图像来源（nodeMediaKind = image），
+ *     不再额外往画布上落一张「仿色结果」图。
+ *
+ * 与视频超分（v1.100）的取舍不同：超分落成普通 Video 节点是因为生成链路/批次审批/历史
+ * 都按 Video 分流；仿色是纯本地 CLI 操作，不经过生成管线，所以可以像 Image Compare /
+ * Image Composite / Color Grade 那样做一个真类型。注册点照它们那一套复制（11 处锚点）。
+ *
+ * 依赖顺序：本段必须排在 3.10（调色）与 3.11（转接）之后 —— 锚点用的是它们改完的样子。
+ */
+const COLOR_MATCH_NODE_COMPONENT = `
+/**
+ * 仿色节点（dsh-aifisher-canvas v1.131）—— 独立成节点，不占调色（合成器）卡片的位置。
+ * 只认前两个输入口：第 1 张=原片，第 2 张=调色参考；点了交给本机 GradeMirror CLI 算。
+ * 结果直接写回本节点的 resultUrl：卡片显示成品，下游把它当图像来源用。
+ */
+export function CanvasColorMatchNode(
+  React: Runtime,
+  props: Props,
+  { Frame, Header, Empty }: Components,
+) {
+  const images = imagesOf(props.connectedImageNodes, 2);
+  const data = props.data as NodeData & {
+    resultUrl?: string;
+    projectId?: string;
+    matchState?: string;
+    matchMessage?: string;
+  };
+  const resultUrl = typeof data.resultUrl === 'string' ? data.resultUrl : '';
+  const matchState = typeof data.matchState === 'string' ? data.matchState : '';
+  const matchMessage = typeof data.matchMessage === 'string' ? data.matchMessage : '';
+  const update = props.onUpdate as
+    | ((id: string, patch: Record<string, unknown>) => void)
+    | undefined;
+  /**
+   * v1.132：旧节点的 projectId 可能是空的（搜索面板建的节点以前不带项目 id），
+   * host 侧 /grademirror/fit 需要它 —— 从上游素材 URL 里认项目
+   * （形如 /api/aifisher/canvas/media/<projectId>/images/...），这样不用重建节点。
+   */
+  const projectOf = (node?: { url?: string }) => {
+    const url = node?.url || '';
+    const marker = '/media/';
+    const at = url.indexOf(marker);
+    if (at < 0) return undefined;
+    const rest = url.slice(at + marker.length);
+    const end = rest.indexOf('/');
+    const id = end < 0 ? rest : rest.slice(0, end);
+    return id || undefined;
+  };
+  const projectId =
+    (typeof data.projectId === 'string' && data.projectId) ||
+    projectOf(images[0]) ||
+    projectOf(images[1]);
+  const ready = images.length >= 2;
+  const runMatch = (event: { stopPropagation(): void }) => {
+    event.stopPropagation();
+    if (!ready) {
+      update?.(data.id, {
+        matchState: 'error',
+        matchMessage: '先连两张图：第 1 张原片、第 2 张参考',
+      });
+      return;
+    }
+    const bridge = (window as unknown as {
+      __FISHERAI_GRADEMIRROR__?: { run(options: Record<string, unknown>): void };
+    }).__FISHERAI_GRADEMIRROR__;
+    if (!bridge?.run) {
+      update?.(data.id, { matchState: 'error', matchMessage: '本页没加载仿色桥，刷新画布页再试' });
+      return;
+    }
+    update?.(data.id, { matchState: 'running', matchMessage: '已交给 GradeMirror…' });
+    bridge.run({
+      nodeId: data.id,
+      projectId,
+      sourceUrl: images[0].url,
+      referenceUrl: images[1].url,
+      onState: ({ message }: { message: string }) => {
+        update?.(data.id, { matchState: 'running', matchMessage: message });
+      },
+      onDone: ({ url, elapsedMs }: { url: string; elapsedMs?: number }) => {
+        const seconds = elapsedMs ? Math.round(elapsedMs / 1000) : 0;
+        update?.(data.id, {
+          resultUrl: url,
+          resultUrls: [url],
+          status: 'success',
+          matchState: 'done',
+          matchMessage: seconds ? '仿色完成 · ' + seconds + 's' : '仿色完成',
+        });
+      },
+      onError: ({ message }: { message: string }) => {
+        update?.(data.id, { matchState: 'error', matchMessage: message });
+      },
+    });
+  };
+  const slot = (label: string, index: number) =>
+    React.createElement(
+      'div',
+      { key: label, className: 'flex flex-col items-center gap-1' },
+      React.createElement(
+        'div',
+        {
+          title: label + '（第 ' + (index + 1) + ' 个输入口）',
+          className:
+            'flex h-9 w-9 items-center justify-center overflow-hidden rounded border border-[var(--af-border-control)] bg-[var(--af-surface-raised)] text-[9px] text-[var(--af-text-muted)]',
+        },
+        images[index]?.url
+          ? React.createElement('img', {
+              src: images[index].url,
+              alt: label,
+              draggable: false,
+              className: 'h-full w-full object-cover pointer-events-none',
+            })
+          : index + 1,
+      ),
+      React.createElement(
+        'span',
+        { className: 'text-[9px] text-[var(--af-text-muted)]' },
+        label,
+      ),
+    );
+  return React.createElement(
+    Frame,
+    frameProps(props),
+    React.createElement(Header, headerProps(props)),
+    React.createElement(
+      'div',
+      {
+        'data-fisherai-color-match': 'true',
+        className:
+          'relative w-full h-full rounded-lg overflow-hidden bg-[var(--af-surface)] ' +
+          (ready ? 'cursor-pointer' : 'cursor-default'),
+      },
+      resultUrl
+        ? React.createElement(
+            'div',
+            {
+              'data-af-media-chrome': 'true',
+              className:
+                'absolute inset-0 rounded-lg overflow-hidden bg-[var(--af-media-bg)] shadow-xl',
+            },
+            React.createElement('img', {
+              src: resultUrl,
+              alt: '仿色结果',
+              className: 'w-full h-full object-cover pointer-events-none',
+              draggable: false,
+            }),
+          )
+        : React.createElement(
+            'div',
+            {
+              className:
+                'w-full h-full bg-[var(--af-surface)] flex flex-col items-center justify-center gap-2',
+            },
+            React.createElement(
+              'div',
+              { className: 'text-[var(--af-text-muted)]' },
+              React.createElement(Empty, { size: 32 }),
+            ),
+            React.createElement(
+              'div',
+              { className: 'flex items-center gap-1.5' },
+              slot('原片', 0),
+              slot('参考', 1),
+            ),
+            React.createElement(
+              'div',
+              { className: 'text-[10px] text-[var(--af-text-muted)]' },
+              ready ? '点「仿色」出图' : '连两张图：1 原片、2 参考',
+            ),
+          ),
+      React.createElement(
+        'button',
+        {
+          type: 'button',
+          'data-fisherai-run-match': 'true',
+          title: '参考仿色（GradeMirror）：第 1 个输入当原片，第 2 个当调色参考',
+          className:
+            'absolute right-2 top-2 z-10 h-7 px-2 rounded-md text-[10px] font-bold bg-black/55 text-white hover:bg-black/75 backdrop-blur-sm disabled:opacity-40',
+          disabled: matchState === 'running',
+          onPointerDown: (event: { stopPropagation(): void }) => event.stopPropagation(),
+          onClick: runMatch,
+        },
+        matchState === 'running' ? '仿色中…' : '仿色',
+      ),
+      matchMessage
+        ? React.createElement(
+            'div',
+            {
+              'data-fisherai-match-status': 'true',
+              className:
+                'absolute left-2 bottom-2 z-10 max-w-[calc(100%-16px)] rounded bg-black/60 px-2 py-1 text-[10px] leading-tight text-white/90 backdrop-blur-sm',
+            },
+            matchMessage,
+          )
+        : null,
+    ),
+  );
+}
+`;
+
+const COLOR_MATCH_PATCHES = [
+  {
+    file: 'src/stable/dialogs/canvasDialogs.ts',
+    from: "export { CanvasCompareNode, CanvasCompositeNode, CanvasColorGradeNode, CanvasJunctionNode } from '../nodes/canvasImageNodes';",
+    to: "export { CanvasCompareNode, CanvasCompositeNode, CanvasColorGradeNode, CanvasJunctionNode, CanvasColorMatchNode } from '../nodes/canvasImageNodes';",
+    why: '对话框导出仿色组件',
+  },
+  {
+    file: 'src/stable/app/canvasComponents.ts',
+    from: `export const JunctionNode = bind(Dialogs.CanvasJunctionNode)(() => [
+  { Frame: NodeFrame, Header: NodeHeader, Empty: Icons.Layers },
+]);`,
+    to: `export const JunctionNode = bind(Dialogs.CanvasJunctionNode)(() => [
+  { Frame: NodeFrame, Header: NodeHeader, Empty: Icons.Layers },
+]);
+export const ColorMatchNode = bind(Dialogs.CanvasColorMatchNode)(() => [
+  { Frame: NodeFrame, Header: NodeHeader, Empty: Icons.Layers },
+]);`,
+    why: '绑定仿色组件',
+  },
+  {
+    file: 'src/stable/app/canvasComponents.ts',
+    from: "  'Junction': JunctionNode,",
+    to: "  'Junction': JunctionNode,\n  'Color Match': ColorMatchNode,",
+    why: 'type → 仿色组件映射',
+  },
+  {
+    file: 'src/stable/canvas/canvasConnections.ts',
+    from: "  'Color Grade',\n  'Junction',\n  'ComfyUI',",
+    to: "  'Color Grade',\n  'Junction',\n  'Color Match',\n  'ComfyUI',",
+    why: '图像来源白名单（下游能把仿色结果当图像用）',
+  },
+  {
+    file: 'src/stable/canvas/canvasConnections.ts',
+    from: `  } else if (!parentIds.includes(options.parentId)) {
+    parentIds.push(options.parentId);
+  }`,
+    to: `  } else if (child.type === 'Color Match' && !parentIds.includes(options.parentId)) {
+    // 仿色只有两个槽：满了就顶掉第二张（参考），原片永远留在第 1 位。
+    const nextParentIds =
+      parentIds.length < 2 ? [...parentIds, options.parentId] : [parentIds[0], options.parentId];
+    parentIds.splice(0, parentIds.length, ...nextParentIds);
+  } else if (!parentIds.includes(options.parentId)) {
+    parentIds.push(options.parentId);
+  }`,
+    why: '仿色只收两张图（第 1 张原片、第 2 张参考）',
+  },
+  {
+    file: 'src/stable/nodes/canvasNodeFrame.tsx',
+    from: "  'Color Grade': '调色',\n  'Junction': '转接',",
+    to: "  'Color Grade': '调色',\n  'Junction': '转接',\n  'Color Match': '仿色',",
+    why: '节点标题',
+  },
+  {
+    file: 'src/stable/nodes/nodeFramework.ts',
+    from: `  {
+    type: 'comfyui',`,
+    to: `  {
+    type: 'color-match',
+    category: 'tool',
+    inputs: [{ id: 'images', media: ['image'], required: true, multiple: true, maximum: 2 }],
+    outputs: [{ id: 'image', media: ['image'], multiple: true }],
+    initialStatus: 'idle',
+  },
+  {
+    type: 'comfyui',`,
+    why: '节点框架定义（两个图像口）',
+  },
+  {
+    file: 'src/stable/nodes/nodeFramework.ts',
+    from: "  'Color Grade': 'color-grade',\n  'Junction': 'junction',",
+    to: "  'Color Grade': 'color-grade',\n  'Junction': 'junction',\n  'Color Match': 'color-match',",
+    why: '节点框架类型别名',
+  },
+  {
+    file: 'src/stable/media/mediaNodeSizing.ts',
+    from: "  'Color Grade',\n]);",
+    to: "  'Color Grade',\n  'Color Match',\n]);",
+    why: '可缩放节点类型',
+  },
+  {
+    file: 'src/stable/canvas/canvasAssetInsertion.ts',
+    from: "  'Color Grade',\n  'ComfyUI',",
+    to: "  'Color Grade',\n  'Color Match',\n  'ComfyUI',",
+    why: '拖素材可建节点',
+  },
+  {
+    file: 'src/stable/nodes/canvasNodeOperations.ts',
+    from: "  if ((target.type === 'Image Composite' || target.type === 'Color Grade') && (target.parentIds?.length ?? 0) >= 10) return nodes;",
+    to: "  if (target.type === 'Color Match' && (target.parentIds?.length ?? 0) >= 2) return nodes;\n  if ((target.type === 'Image Composite' || target.type === 'Color Grade') && (target.parentIds?.length ?? 0) >= 10) return nodes;",
+    why: '输入上限 2 张',
+  },
+  {
+    file: 'src/stable/nodes/canvasNodeOperations.ts',
+    from: "          (created.type === 'Image Composite' || created.type === 'Color Grade') &&",
+    to: "          (created.type === 'Image Composite' ||\n            created.type === 'Color Grade' ||\n            created.type === 'Color Match') &&",
+    why: '建节点时继承上游宽高比',
+  },
+  {
+    file: 'src/stable/dialogs/canvasContextMenu.tsx',
+    from: `            {item(
+              {
+                label: '调色',
+                icon: 'composite',
+                action: () => props.onSelectType('Color Grade'),
+              },
+              true,
+            )}`,
+    to: `            {item(
+              {
+                label: '调色',
+                icon: 'composite',
+                action: () => props.onSelectType('Color Grade'),
+              },
+              true,
+            )}
+            {item(
+              {
+                label: '仿色',
+                icon: 'compare',
+                action: () => props.onSelectType('Color Match'),
+              },
+              true,
+            )}`,
+    why: '右键菜单「添加节点」',
+  },
+];
+
+{
+  const problems = [];
+  for (const patch of COLOR_MATCH_PATCHES) {
+    const target = path.join(VENDOR, patch.file);
+    if (!fs.existsSync(target)) {
+      problems.push(`${patch.file}（文件不存在）`);
+      continue;
+    }
+    const original = fs.readFileSync(target, 'utf8');
+    const hits = original.split(patch.from).length - 1;
+    if (hits !== 1) {
+      problems.push(`${patch.file}: ${patch.why} —— 锚点命中 ${hits} 次（预期 1 次）`);
+      continue;
+    }
+    fs.writeFileSync(target, original.split(patch.from).join(patch.to));
+  }
+  if (problems.length > 0) {
+    throw new Error(`[vendor] 仿色节点补丁没对齐（上游可能改了写法，请核对）：\n  - ${problems.join('\n  - ')}`);
+  }
+  const componentTarget = path.join(VENDOR, 'src/stable/nodes/canvasImageNodes.tsx');
+  if (!fs.existsSync(componentTarget)) {
+    throw new Error('[vendor] 仿色节点组件没找到落点：src/stable/nodes/canvasImageNodes.tsx');
+  }
+  fs.appendFileSync(componentTarget, COLOR_MATCH_NODE_COMPONENT);
+  console.log(
+    `[vendor] 仿色节点：${COLOR_MATCH_PATCHES.length} 处锚点 + 组件追加（Color Match）`,
+  );
+}
+
 // ---------------------------------------------------------------- 4) 生成样式模块
 
 /**
@@ -4951,9 +5332,10 @@ const MARKDOWN_TEXT_PATCHES = [
   },
   {
     file: 'src/stable/nodes/canvasNodeState.ts',
-    from: '      let node = createCanvasNode(runtime, detail.type, { x: point.x, y: point.y }, undefined);',
+    // v1.132：建节点那一行现在会带上当前项目 id（projectId），锚点跟着改。
+    from: '      let node = createCanvasNode(runtime, detail.type, { x: point.x, y: point.y }, projectId);',
     to:
-      '      let node = createCanvasNode(runtime, detail.type, { x: point.x, y: point.y }, undefined);\n' +
+      '      let node = createCanvasNode(runtime, detail.type, { x: point.x, y: point.y }, projectId);\n' +
       '      // dsh-aifisher-canvas v1.87：拖入 .md/.txt 时把正文一起写进去（同一个 updateCanvasNode，\n' +
       '      // 与节点里手改走同一条路）。镜像文本与富文档的一致性由调用方的\n' +
       '      // createTextDocumentPatch 保证 —— 这里只负责贴上去。\n' +

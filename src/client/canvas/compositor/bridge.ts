@@ -11,13 +11,18 @@
  *      不 import src 的模块 —— 上游 vendor 若哪天被单独打包也不会断。
  */
 
-import type { CompositorGraph, CompositorInputImage } from './graph';
+import type { CompositorInputImage } from './graph';
 import { closeCompositorEditor, compositorReport, isCompositorOpen, openCompositorEditor } from './editor';
 import { PLUGIN_VERSION } from '../../../pluginVersion';
 
 export interface CompositorNodeSavePayload {
   resultUrl: string;
-  graph: CompositorGraph;
+  /**
+   * 面板存回来的东西。v1.134 起是**图层文档**（`{version:2, layers:[...]}`），
+   * 以前是节点图（`{nodes, edges}`）——两者都原样塞进节点的 `compositorGraph` 字段，
+   * 面板打开时自己认格式（老节点图会被 `layersFromGraph` 展开成图层）。
+   */
+  graph: unknown;
 }
 
 export interface OpenCompositorNodeOptions {
@@ -119,7 +124,7 @@ export function installCompositorBridge(): { dispose: () => void } {
   // v1.97.3：版本号改读 src/pluginVersion.ts（构建时从 package.json 内联），不再手抄。
   try {
     console.info(
-      `[dsh-aifisher-canvas] v${PLUGIN_VERSION} · 调色合成器已就绪（顶栏已让出系统标题栏；Shift+A 可打字搜节点；混合节点 A/B/系数，系数 0=出 A、1=出 B；遮罩在预览左上角切「遮罩」直接画；合成器里的按键不再漏给主画布）`,
+      `[dsh-aifisher-canvas] v${PLUGIN_VERSION} · 调色面板已就绪（图层+滑块：右边点层、左边拖滑块；「+ 调整层」加效果，调整层只影响它下面的层；每层可加蒙版，在预览左上角切「遮罩」直接画；预览里滚轮缩放、拖动平移、双击复位）`,
     );
   } catch {
     // 控制台不可用不影响功能

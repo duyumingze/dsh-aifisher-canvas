@@ -1075,6 +1075,9 @@ html.afg-page-open [data-fisherai-project-dashboard="true"] {
   outline: none;
 }
 .afs-input:focus { border-color: var(--afg-mint-line); box-shadow: 0 0 0 2px rgba(94, 234, 212, .12); }
+/* v1.130：路径这类长文本要真的放得下（默认 .afs-input 只有内容宽），数字框则要收窄 */
+.afs-input-wide { width: 320px; min-width: 200px; flex: 1 1 200px; }
+.afs-num { width: 72px; max-width: 72px; text-align: center; }
 
 .afs-theme-opt {
   display: inline-flex;

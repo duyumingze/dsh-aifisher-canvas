@@ -32,6 +32,8 @@ import {
 } from './graph';
 import { buildCurveLut, curvesAreIdentity, type CurveParams } from './curves';
 import { colorBalanceShaderBody } from './colorBalance';
+import { identityCube, type LutCube } from './lutCube';
+import { loadLutCube } from './lutClient';
 import type { ScopeImage } from './scopes';
 
 const MAX_PARAMS = 16;
@@ -95,11 +97,13 @@ const PARAM_ORDER: Partial<Record<CompositorKind, string[]>> = {
   exposure: ['exposure'],
   gamma: ['gamma'],
   hueSaturation: ['hue', 'saturation', 'lightness'],
+  // LUT（v1.132）：强度是唯一进 u_p 的数字（lutId 是字符串，靠纹理绑定传）
+  lut3d: ['lutStrength'],
   vignette: ['amount', 'softness', 'roundness'],
   grain: ['amount'],
   sharpen: ['amount'],
   blur: ['radius'],
-  transform: ['translateX', 'translateY', 'scale', 'rotation'],
+  transform: ['translateX', 'translateY', 'scale', 'rotation', 'coords'],
   // 放置（v1.101）：x / y / 宽 / 高 都是**归一化**的（0..1，相对文档画布，y 为左下原点）
   place: ['placeX', 'placeY', 'placeWidth', 'placeHeight'],
   mix: ['factor'],
@@ -188,6 +192,16 @@ const EFFECT_BODIES: Partial<Record<CompositorKind, string>> = {
     vec3 c = srgbToLinear(texel.rgb) * exp2(u_p[0]);
     fragColor = vec4(linearToSrgb(c), texel.a);
   `,
+  // LUT（v1.132）：`.cube` 的语义是「显示域信号进、显示域信号出」（PS / 达芬奇 / Resolve
+  // 都这么用），所以**不**转线性，直接拿 8bit 编码值查 3D 表（三线性过滤交给 GPU）。
+  // 强度 k：mix(原值, LUT 结果, k)，k>1 时是外插（参照插件演示里的 120%）。
+  lut3d: `
+    vec4 texel = texture(u_tex, v_uv);
+    vec3 s = clamp(texel.rgb, 0.0, 1.0);
+    vec3 mapped = texture(u_lut3d, s).rgb;
+    vec3 outC = s + (mapped - s) * u_p[0];
+    fragColor = vec4(clamp(outC, 0.0, 1.0), texel.a);
+  `,
   gamma: `
     vec4 texel = texture(u_tex, v_uv);
     vec3 c = srgbToLinear(texel.rgb);
@@ -244,7 +258,17 @@ const EFFECT_BODIES: Partial<Record<CompositorKind, string>> = {
     vec2 uv = v_uv - 0.5;
     float a = -u_p[3] * 0.0174532925;
     uv = mat2(cos(a), sin(a), -sin(a), cos(a)) * uv;
-    uv = uv / max(0.01, u_p[2]) + 0.5 - vec2(u_p[0], -u_p[1]);
+    // 平移：global 沿画面轴；local 沿图层自己旋转后的轴（Blender 的 Local）。
+    // u_p[4] 是 coords 的布尔位（engine.paramFloats 把 'local' 写成 1）。
+    // 符号（v1.137 修）：translate 走「画面 y 向上」口径（和 place / 指针 / 参数面板一致），
+    // 采样位置是 v - shift，所以 shift 直接用 +translate。以前写成 -u_p[1]，
+    // 结果预览里按 G 往上拖、画面反而往下走（用户 2026-12-13 报「上下是反着的」）。
+    vec2 shift = vec2(u_p[0], u_p[1]);
+    if (u_p[4] > 0.5) {
+      float b = u_p[3] * 0.0174532925;
+      shift = mat2(cos(b), sin(b), -sin(b), cos(b)) * shift;
+    }
+    uv = uv / max(0.01, u_p[2]) + 0.5 - shift;
     vec4 texel = (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) ? vec4(0.0) : texture(u_tex, uv);
     fragColor = texel;
   `,
@@ -356,6 +380,8 @@ interface ProgramBundle {
   uTex2: WebGLUniformLocation | null;
   uTex3: WebGLUniformLocation | null;
   uLut: WebGLUniformLocation | null;
+  /** 3D LUT（v1.132）：只有 LUT 节点的 program 才声明它。 */
+  uLut3d: WebGLUniformLocation | null;
   uTexel: WebGLUniformLocation | null;
   uParams: WebGLUniformLocation | null;
 }
@@ -428,6 +454,17 @@ export class CompositorEngine {
   private black: WebGLTexture | null = null;
   /** 曲线 LUT：key = 四组控制点，最多留 12 张（拖滑块时每条曲线一张，够用）。 */
   private curveLuts = new Map<string, WebGLTexture>();
+  /**
+   * LUT 库的 3D 纹理（v1.132）：key = 库里的文件名（节点参数 params.lutId 存的就是它）。
+   * 一支 33³ 表约 143KB 显存（RGBA8），65³ 约 1.1MB，按需加载、不预取整库。
+   */
+  private lut3dTextures = new Map<string, { texture: WebGLTexture; loading: boolean }>();
+  /** 正在拉的 LUT（避免每帧都 fetch 一次）。 */
+  private pendingLuts = new Set<string>();
+  /** 恒等 3D 表：没选 LUT / 还在下载时绑它（原样输出）。 */
+  private identityLut: WebGLTexture | null = null;
+  /** 输入图的 decode promise（缩略图画廊要等它到位才能渲染，不然拿到占位纹理）。 */
+  private inputPromises = new Map<number, Promise<void>>();
   /** 示波器降采样目标（固定 RGBA8，readPixels 读 UNSIGNED_BYTE 才是合法组合）。 */
   private scopeTarget: RenderTarget | null = null;
   private version = 0;
@@ -516,13 +553,20 @@ export class CompositorEngine {
     this.targets.clear();
   }
 
-  private compile(body: string, dual: boolean, lut = false, tri = false): ProgramBundle {
+  private compile(
+    body: string,
+    dual: boolean,
+    lut = false,
+    tri = false,
+    lut3d = false,
+  ): ProgramBundle {
     const gl = this.gl;
     const source =
       FRAGMENT_HEADER +
       (dual ? 'uniform sampler2D u_tex2;\n' : '') +
       (tri ? 'uniform sampler2D u_tex3;\n' : '') +
       (lut ? 'uniform sampler2D u_lut;\n' : '') +
+      (lut3d ? 'precision highp sampler3D;\nuniform sampler3D u_lut3d;\n' : '') +
       'void main() {' +
       body +
       '}';
@@ -555,6 +599,7 @@ export class CompositorEngine {
       uTex2: gl.getUniformLocation(program, 'u_tex2'),
       uTex3: gl.getUniformLocation(program, 'u_tex3'),
       uLut: gl.getUniformLocation(program, 'u_lut'),
+      uLut3d: gl.getUniformLocation(program, 'u_lut3d'),
       uTexel: gl.getUniformLocation(program, 'u_texel'),
       uParams: gl.getUniformLocation(program, 'u_p'),
     };
@@ -564,11 +609,12 @@ export class CompositorEngine {
     const dual = !!DUAL_BODIES[kind];
     const tri = TRIPLE_INPUTS.has(kind);
     const lut = kind === 'curves';
-    const cacheKey = `${kind}:${tri ? 'tri' : dual ? 'dual' : 'single'}${lut ? ':lut' : ''}`;
+    const lut3d = kind === 'lut3d';
+    const cacheKey = `${kind}:${tri ? 'tri' : dual ? 'dual' : 'single'}${lut ? ':lut' : ''}${lut3d ? ':lut3d' : ''}`;
     const cached = this.programs.get(cacheKey);
     if (cached) return cached;
     const body = DUAL_BODIES[kind] ?? EFFECT_BODIES[kind] ?? 'vec4 t = texture(u_tex, v_uv); fragColor = t;';
-    const bundle = this.compile(body, dual, lut, tri);
+    const bundle = this.compile(body, dual, lut, tri, lut3d);
     this.programs.set(cacheKey, bundle);
     return bundle;
   }
@@ -702,6 +748,129 @@ export class CompositorEngine {
     return texture;
   }
 
+  /**
+   * 3D 表上传（v1.132）：RGBA8 + 三线性过滤。
+   *
+   * 3D 纹理不建 mipmap：LUT 查表永远在原始层，MIN_FILTER 只要不是 *_MIPMAP_* 就合法，
+   * 所以直接给 LINEAR 即可（GPU 自带三线性插值，shader 里不需要手写 8 次采样）。
+   */
+  private uploadCube(cube: LutCube): WebGLTexture {
+    const gl = this.gl;
+    const texture = gl.createTexture();
+    if (!texture) throw new CompositorEngineError('LUT 纹理创建失败。');
+    const size = Math.max(2, Math.round(cube.size));
+    gl.bindTexture(gl.TEXTURE_3D, texture);
+    // uploadImage 会把 UNPACK_FLIP_Y 设成 1（图片要翻 Y），3D 表不能翻（翻了 B 轴就反了）
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.texImage3D(
+      gl.TEXTURE_3D,
+      0,
+      gl.RGBA8,
+      size,
+      size,
+      size,
+      0,
+      gl.RGBA,
+      gl.UNSIGNED_BYTE,
+      cube.data,
+    );
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_R, gl.CLAMP_TO_EDGE);
+    gl.bindTexture(gl.TEXTURE_3D, null);
+    return texture;
+  }
+
+  /** 恒等 3D 表（2³）：没选 LUT / 还在下载 / 读失败都绑它，效果等于原样输出。 */
+  private identityLutTexture(): WebGLTexture {
+    if (this.identityLut) return this.identityLut;
+    this.identityLut = this.uploadCube(identityCube(2));
+    return this.identityLut;
+  }
+
+  /**
+   * LUT 节点当前该绑哪张 3D 纹理。
+   * 第一次见到某个 id 时先给恒等表并起一次异步加载 —— 和输入图「先占位、载入完重画」
+   * 是同一套做法，所以拖滑块时不会因为没加载完而闪黑。
+   */
+  private lutTextureFor(node: CompositorNode): WebGLTexture {
+    const params = paramsOf(node);
+    const id = typeof params.lutId === 'string' ? params.lutId.trim() : '';
+    if (!id) return this.identityLutTexture();
+    const cached = this.lut3dTextures.get(id);
+    if (cached) {
+      if (cached.loading) this.startLutLoad(id);
+      return cached.texture;
+    }
+    this.lut3dTextures.set(id, { texture: this.identityLutTexture(), loading: true });
+    this.startLutLoad(id);
+    return this.identityLutTexture();
+  }
+
+  private startLutLoad(id: string): void {
+    if (this.pendingLuts.has(id)) return;
+    this.pendingLuts.add(id);
+    void loadLutCube(id).then((cube) => {
+      this.pendingLuts.delete(id);
+      if (this.disposed) return;
+      if (!cube) {
+        // 读不出来就停在恒等表，别每帧重试；图库面板里点「刷新」会 resetLutCache 再来一次
+        this.lut3dTextures.set(id, { texture: this.identityLutTexture(), loading: false });
+        this.lastError = `LUT 读不出来：${id}`;
+        this.onInvalidate?.();
+        return;
+      }
+      const texture = this.uploadCube(cube);
+      const previous = this.lut3dTextures.get(id);
+      if (previous && previous.texture !== this.identityLut) this.gl.deleteTexture(previous.texture);
+      this.lut3dTextures.set(id, { texture, loading: false });
+      this.targets.clear();
+      this.onInvalidate?.();
+    });
+  }
+
+  /**
+   * 把一支 LUT 直接加载进这个引擎（缩略图画廊用：一张图 × 整库，必须先拿到纹理再求值）。
+   * 返回 false = 这支读不出来。
+   */
+  async primeLut(id: string): Promise<boolean> {
+    if (this.disposed) return false;
+    const cached = this.lut3dTextures.get(id);
+    if (cached && !cached.loading) return true;
+    const cube = await loadLutCube(id);
+    if (!cube || this.disposed) return false;
+    const texture = this.uploadCube(cube);
+    const previous = this.lut3dTextures.get(id);
+    if (previous && previous.texture !== this.identityLut) this.gl.deleteTexture(previous.texture);
+    this.lut3dTextures.set(id, { texture, loading: false });
+    return true;
+  }
+
+  /** 等所有输入口 decode 完（缩略图画廊在离屏引擎里先调它，否则会渲染到占位透明纹理）。 */
+  async primeInputs(): Promise<void> {
+    const pending: Promise<void>[] = [];
+    for (let port = 0; port < this.slots.length; port += 1) {
+      if (!this.slots[port]?.url) continue;
+      this.ensureInput(port);
+      const promise = this.inputPromises.get(port);
+      if (promise) pending.push(promise);
+    }
+    await Promise.all(pending);
+  }
+
+  /** 丢掉所有 3D 表的显存缓存（图库刷新/导入/删除后调）。 */
+  resetLutCache(): void {
+    for (const entry of this.lut3dTextures.values()) {
+      if (entry.texture !== this.identityLut) this.gl.deleteTexture(entry.texture);
+    }
+    this.lut3dTextures.clear();
+    this.pendingLuts.clear();
+    this.targets.clear();
+  }
+
   /** 输入节点第 port 个输出口的纹理（同一 URL 只上传一次，异步加载）。 */
   private ensureInput(port: number): WebGLTexture | null {
     const image = this.slots[port];
@@ -717,6 +886,13 @@ export class CompositorEngine {
     const element = new Image();
     element.crossOrigin = 'anonymous';
     element.decoding = 'async';
+    let settle: () => void = () => undefined;
+    this.inputPromises.set(
+      port,
+      new Promise<void>((resolve) => {
+        settle = resolve;
+      }),
+    );
     element.onload = () => {
       if (this.disposed) return;
       try {
@@ -738,11 +914,14 @@ export class CompositorEngine {
       } catch (error) {
         this.lastError = error instanceof Error ? error.message : String(error);
         this.onInvalidate?.();
+      } finally {
+        settle();
       }
     };
     element.onerror = () => {
       this.lastError = `图片加载失败：${image.url.slice(0, 120)}`;
       this.onInvalidate?.();
+      settle();
     };
     element.src = image.url;
     return placeholder;
@@ -891,6 +1070,8 @@ export class CompositorEngine {
       const value = params[name];
       if (typeof value === 'number') values[index] = value;
       else if (typeof value === 'boolean') values[index] = value ? 1 : 0;
+      // 枚举型参数（如变换层的 coords: global/local）按 0/1 进 u_p
+      else if (name === 'coords') values[index] = value === 'local' ? 1 : 0;
     });
     // mix 的模式占第 2 槽（顺序表里只有 factor）
     if (node.kind === 'mix') {
@@ -981,6 +1162,12 @@ export class CompositorEngine {
       gl.activeTexture(gl.TEXTURE2);
       gl.bindTexture(gl.TEXTURE_2D, this.curveLutFor(node));
       gl.uniform1i(bundle.uLut, 2);
+    }
+    // 3D LUT（v1.132）：和曲线共用纹理单元 2，但绑的是 TEXTURE_3D（同一节点不会两种都有）
+    if (bundle.uLut3d) {
+      gl.activeTexture(gl.TEXTURE2);
+      gl.bindTexture(gl.TEXTURE_3D, this.lutTextureFor(node));
+      gl.uniform1i(bundle.uLut3d, 2);
     }
     if (bundle.uTexel) gl.uniform2f(bundle.uTexel, 1 / this.width, 1 / this.height);
     if (bundle.uParams) gl.uniform1fv(bundle.uParams, this.paramFloats(node));
@@ -1158,6 +1345,13 @@ export class CompositorEngine {
       this.black = null;
     }
     for (const lut of this.curveLuts.values()) gl.deleteTexture(lut);
+    for (const entry of this.lut3dTextures.values()) {
+      if (entry.texture !== this.identityLut) gl.deleteTexture(entry.texture);
+    }
+    if (this.identityLut) {
+      gl.deleteTexture(this.identityLut);
+      this.identityLut = null;
+    }
     if (this.scopeTarget) {
       gl.deleteFramebuffer(this.scopeTarget.framebuffer);
       gl.deleteTexture(this.scopeTarget.texture);
@@ -1170,6 +1364,9 @@ export class CompositorEngine {
     this.alphas.clear();
     this.masks.clear();
     this.curveLuts.clear();
+    this.lut3dTextures.clear();
+    this.pendingLuts.clear();
+    this.inputPromises.clear();
   }
 }
 

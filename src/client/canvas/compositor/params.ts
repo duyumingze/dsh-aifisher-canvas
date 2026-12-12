@@ -41,6 +41,9 @@ export const PARAM_META: Record<string, ParamMeta> = {
   saturation: { label: '饱和度', min: -100, max: 100, step: 1, scale: 100, unit: '%', digits: 0 },
   lightness: { label: '明度', min: -100, max: 100, step: 1, scale: 100, unit: '%', digits: 0 },
   amount: { label: '强度', min: 0, max: 100, step: 1, scale: 100, unit: '%', digits: 0 },
+  // LUT 节点的强度（v1.132）：0–200%。100% = 全量套用；>100% 是参照插件
+  // Retouch4me Color Match 演示里那种「过冲」（原片与 LUT 结果按 k=1.2 外插）。
+  lutStrength: { label: '强度', min: 0, max: 200, step: 1, scale: 100, unit: '%', digits: 0 },
   softness: { label: '柔和', min: 0, max: 100, step: 1, scale: 100, unit: '%', digits: 0 },
   roundness: { label: '圆度', min: 0, max: 100, step: 1, scale: 100, unit: '%', digits: 0 },
   radius: { label: '半径', min: 0, max: 64, step: 1, digits: 0 },
@@ -51,8 +54,10 @@ export const PARAM_META: Record<string, ParamMeta> = {
   height: { label: '高度', min: 5, max: 100, step: 1, scale: 100, unit: '%', digits: 0 },
   angle: { label: '角度', min: 0, max: 360, step: 1, unit: '°', digits: 0 },
   offset: { label: '偏移', min: -50, max: 50, step: 1, scale: 100, unit: '%', digits: 0 },
-  translateX: { label: 'X', min: -50, max: 50, step: 1, scale: 100, unit: '%', digits: 0 },
-  translateY: { label: 'Y', min: -50, max: 50, step: 1, scale: 100, unit: '%', digits: 0 },
+  // 变换层的平移（v1.135）：按画面宽/高的百分比给，±100% = 整幅移出取景框。
+  // 以前是 ±50%，用户 2026-12-13 报「移动到最左边还有一半漏出来」——-50% 只能推半个画面。
+  translateX: { label: 'X', min: -100, max: 100, step: 1, scale: 100, unit: '%', digits: 0 },
+  translateY: { label: 'Y', min: -100, max: 100, step: 1, scale: 100, unit: '%', digits: 0 },
   // 放置节点（v1.101）：存储值是**归一化**的文档坐标（0..1），界面按百分比显示。
   // 与 width/height（那是遮罩尺寸）分开命名，免得滑块的 min/max 互相牵制。
   placeX: { label: 'X', min: 0, max: 100, step: 0.5, scale: 100, unit: '%', digits: 1 },

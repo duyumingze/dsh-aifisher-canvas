@@ -355,6 +355,21 @@ export {
   slotsHaveLayers,
   targetIsRawInput,
 } from './compositor/graph';
+/**
+ * v1.134：调色面板的图层模型（用户 2026-12-12：「改成像 ps 这种图层+滑块」）。
+ * 图层 → 节点图的翻译、默认图层栈、老节点图的迁移都在这一层；回归直接验这些纯函数。
+ */
+export {
+  ADJUST_KINDS,
+  adjustDefaults,
+  buildGraph,
+  createAdjustLayer,
+  defaultLayers,
+  isAdjustKind,
+  layersFromGraph,
+  moveLayer,
+  normalizeLayerDocument,
+} from './compositor/layers';
 // v1.101：图层文档（图层拆分的结果）在画布侧的形态与工具 —— 几何归一、扁平合成图。
 export {
   downloadLayerStackPsd,
@@ -401,6 +416,21 @@ export {
 } from './compositor/scopes';
 export { PARAM_META, formatParam, toDisplay, toRaw } from './compositor/params';
 /**
+ * v1.132：`.cube` 3D LUT 的解析/采样（纯函数，jsdom 与 node 都能直接验）。
+ * 缩略图画廊、拟 LUT、引擎里的 3D 纹理都建立在它上面，所以口子开在产物里。
+ */
+export {
+  MAX_LUT_SIZE,
+  MIN_LUT_SIZE,
+  applyCube,
+  cubeToText,
+  identityCube,
+  parseCubeText,
+  resampleCube,
+  sampleCubeGrid,
+} from './compositor/lutCube';
+export type { LutCube } from './compositor/lutCube';
+/**
  * v1.75：四轮调色（暗部/中灰/亮部/偏移）的纯数学与显示口径。
  * 色轮圆点 ↔ 三通道的换算在 jsdom 里直接验，不必真开 WebGL。
  */
@@ -426,9 +456,11 @@ export {
   INPUT_PORT_BADGES,
   INPUT_PORT_LABELS,
   NODE_LAYOUT_GAP,
+  NODE_SPECS,
   inputPortBadge,
   inputPortLabel,
   resolveNodeOverlaps,
+  specOf,
 } from './compositor/graph';
 export type { NodeLayoutSize } from './compositor/graph';
 export { creatableNodeCount, fuzzyScore, nodeMatchScore, searchNodeKinds } from './compositor/nodeSearch';

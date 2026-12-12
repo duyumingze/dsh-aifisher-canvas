@@ -30,6 +30,7 @@ export type CompositorKind =
   | 'brightnessContrast'
   | 'exposure'
   | 'gamma'
+  | 'lut3d'
   | 'mix'
   | 'alphaOver'
   | 'blur'
@@ -281,6 +282,25 @@ export const NODE_SPECS: Record<CompositorKind, CompositorNodeSpec> = {
   },
   exposure: { label: '曝光', category: '颜色', inputs: 1, outputs: 1, defaults: { exposure: 0 } },
   gamma: { label: 'Gamma', category: '颜色', inputs: 1, outputs: 1, defaults: { gamma: 1 } },
+  /**
+   * LUT（v1.132，用户 2026-12-12 发了 Retouch4me Color Match 的页面：「你看看这个」）。
+   *
+   * 它值钱的是三件事：用**自己的画面**渲染整库缩略图、点一下就套、强度可调（含 >100% 过冲）。
+   * 这三件事的共同前提是 3D LUT（`.cube` 通用格式，PS / 达芬奇 / Resolve 互认），
+   * 而此前合成器里只有曲线自带的一维表、没有 3D 表，跨镜头统一色调只能手抄节点图。
+   *
+   * 参数：
+   *   lutId       —— 库里哪一支（文件名）；空串 = 不套（原样输出）
+   *   lutStrength —— 混合强度 0..2（界面 0–200%）：1 = 全量、1.2 = 过冲、0 = 原图
+   * 语义上它和「曲线」同级：只改颜色，不动分辨率/透明度。
+   */
+  lut3d: {
+    label: 'LUT',
+    category: '颜色',
+    inputs: 1,
+    outputs: 1,
+    defaults: { lutId: '', lutStrength: 1 },
+  },
 
   // 混合 = Blender 的 Mix 节点：A / B 两路图像 + 一个**系数**输入口。
   // 口径照 Blender（用户 2026-11-12）：
@@ -312,7 +332,9 @@ export const NODE_SPECS: Record<CompositorKind, CompositorNodeSpec> = {
     category: '滤镜',
     inputs: 1,
     outputs: 1,
-    defaults: { translateX: 0, translateY: 0, scale: 1, rotation: 0 },
+    // coords（v1.135）：global = 平移沿画面方向；local = 平移沿图层自己旋转后的轴
+    // （Blender 的 Transform Orientation: Global / Local）。快捷键 `.` 切换。
+    defaults: { translateX: 0, translateY: 0, scale: 1, rotation: 0, coords: 'global' },
   },
 
   ellipseMask: {

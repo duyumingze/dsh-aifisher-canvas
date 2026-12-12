@@ -4,13 +4,13 @@
  * 为什么不再复用画布的 `--af-*` 变量：合成器是盖在画布上面的独立图层，
  * 画布换主题/换肤时它不该跟着抖；这里自带一套中性色，只借用同一套字号与圆角尺度。
  *
- * 几何常量（NODE_WIDTH / PORT_SIZE / 标题栏高度 / 网格步长）必须和 editor.ts 里的常量对齐 ——
- * 连线按这些常量算坐标，不读 DOM 布局。
+ * v1.134 起调色面板是**图层 + 滑块**（用户 2026-12-12：「改成像 ps 这种图层+滑块这种操作
+ * 方式会不会更好？」）：节点画布那一套（.cg-stage / .cg-node / .cg-port / .cg-edge /
+ * 框选 / 切刀 / 转接点 / 缩放读数）的样式已整段删除，换成 .cg-body = 左「参数区」+ 右「图层栈」。
+ * 保留下来的是预览、示波器、滑块/下拉/色轮/曲线、遮罩工具栏、LUT 图库。
  *
- * 关于「放大就糊」：节点里不放任何位图。色轮是 conic + radial 梯度、曲线是 SVG、
+ * 关于「放大就糊」：参数区里不放任何位图。色轮是 conic + radial 梯度、曲线是 SVG、
  * 文字是 DOM 文本，所以 `transform: scale()` 只是重新栅格化，不是拉伸一张旧图。
- * `.cg-world` 的 will-change 只在缩放/拖动期间由 editor.ts 临时加上（.cg-scaling），
- * 抬手即撤 —— 常驻会把整层固化成位图，那才是之前发虚的真凶。
  */
 
 export const COMPOSITOR_STYLE = `
@@ -409,202 +409,401 @@ export const COMPOSITOR_STYLE = `
 .cg-scope-grip-y:hover::after,
 .cg-scopes-resizing .cg-scope-grip-y::after { background: rgba(94, 234, 212, .75); }
 
-/* ---------------- 节点画布 ---------------- */
-.cg-stage {
-  position: relative;
-  flex: 1 1 auto;
-  overflow: hidden;
-  cursor: default;
-  background-color: transparent;
-  /* 两层点阵：updateGrid() 会按缩放喂两组 size/position —— 只留一层的话第二组会被忽略 */
-  background-image:
-    radial-gradient(circle at 1px 1px, rgba(255, 255, 255, .075) 1px, transparent 0),
-    radial-gradient(circle at 1px 1px, rgba(255, 255, 255, .045) 1px, transparent 0);
-  background-repeat: repeat;
-  border-top: 1px solid rgba(255, 255, 255, .06);
-}
-.cg-stage.cg-space { cursor: grab; }
-.cg-stage.cg-panning { cursor: grabbing; }
-.cg-stage.cg-merging { cursor: crosshair; }
-/* Ctrl+右键划过 = 断开：和主画布切刀同一套红色，一眼区分「这是切、不是合」 */
-.cg-stage.cg-cutting { cursor: crosshair; }
-.cg-merge-stroke {
-  fill: none;
-  stroke: rgba(255, 255, 255, .95);
-  stroke-width: 1.6;
-  stroke-dasharray: 7 5;
-  stroke-linecap: round;
-  pointer-events: none;
-}
-.cg-merge-hint {
-  fill: none;
-  stroke: #5eead4;
-  stroke-width: 2.4;
-  stroke-linecap: round;
-  filter: drop-shadow(0 0 5px rgba(94, 234, 212, .55));
-  pointer-events: none;
-}
-.cg-cut-hint {
-  fill: none;
-  stroke: #ff4d5a;
-  stroke-width: 2.4;
-  stroke-linecap: round;
-  filter: drop-shadow(0 0 5px rgba(255, 77, 90, .55));
-  pointer-events: none;
-}
-/* 节点层：默认不留 will-change（常驻会把整层固化成位图，缩放就发虚）。
-   缩放/拖动期间 editor.ts 临时加 .cg-scaling，抬手即撤，让 Chrome 按新 DPI 重栅格化。 */
-.cg-world {
-  position: absolute;
-  left: 0;
-  top: 0;
-  transform-origin: 0 0;
-}
-.cg-world.cg-scaling { will-change: transform; }
-.cg-edges {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  overflow: visible;
-  pointer-events: none;
-}
-.cg-edge {
-  fill: none;
-  stroke: #4fd8c4;
-  stroke-width: 1.8;
-  stroke-linecap: round;
-  filter: drop-shadow(0 0 6px rgba(94, 234, 212, .18));
-}
-.cg-edge.cg-edge-sel {
-  stroke: #eaf6ff;
-  stroke-width: 2.1;
-  filter: drop-shadow(0 0 8px rgba(160, 240, 255, .5));
-}
-.cg-edge.cg-edge-active { stroke: #a7fff1; stroke-width: 2; }
-.cg-edge-hit {
-  fill: none;
-  stroke: transparent;
-  stroke-width: 16;
-  pointer-events: stroke;
-  cursor: pointer;
-}
-.cg-edge-hit:hover { stroke: rgba(94, 234, 212, .14); }
 
-.cg-node {
-  position: absolute;
-  width: 224px;
-  border-radius: 13px;
-  background: linear-gradient(180deg, #1a1f27, #151a21);
-  border: 1px solid rgba(255, 255, 255, .09);
-  box-shadow: 0 18px 40px rgba(0, 0, 0, .5), inset 0 1px 0 rgba(255, 255, 255, .07);
-}
-.cg-node.cg-selected {
-  box-shadow:
-    0 0 0 1.5px rgba(94, 234, 212, .8),
-    0 0 30px rgba(94, 234, 212, .18),
-    0 18px 40px rgba(0, 0, 0, .55);
-}
-/* 转接点：Blender Reroute 那种小圆点（34×34），不是卡片 */
-.cg-node.cg-node-compact { width: 34px; height: 34px; border-radius: 50%; }
-.cg-node.cg-node-compact .cg-node-head {
-  height: 34px;
-  padding: 0;
-  justify-content: center;
-  border-bottom: none;
-  border-radius: 50%;
-  background: linear-gradient(180deg, #232a34, #171c24);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .09);
-}
-.cg-node.cg-node-compact .cg-node-title,
-.cg-node.cg-node-compact .cg-node-kind { display: none; }
-.cg-node.cg-node-compact .cg-dot {
-  width: 7px;
-  height: 7px;
-  background: #eaf6ff;
-  box-shadow: 0 0 12px rgba(180, 240, 255, .75);
-}
-.cg-node-head {
+/* ---------------- 下半截：左参数 / 右图层（v1.134 PS 式） ---------------- */
+.cg-body {
   position: relative;
   display: flex;
+  flex: 1 1 auto;
+  min-height: 170px;
+  border-top: 1px solid rgba(255, 255, 255, .07);
+  background: rgba(11, 14, 19, .55);
+}
+
+/* ---- 左下：两栏（左窄=图层属性 / 右宽=调整层属性，v1.137） ---- */
+.cg-inspector {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: row;
+  align-items: stretch;
+  gap: 0;
+  padding: 0;
+  overflow: hidden;
+}
+.cg-props {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  padding: 10px 12px 12px;
+  overflow: hidden;
+}
+/* 左窄：图层自己的属性（不透明度 / 混合模式 / 蒙版 / 位置） */
+.cg-props-layer {
+  flex: 0 0 244px;
+  width: 244px;
+  border-right: 1px solid rgba(255, 255, 255, .07);
+  background: rgba(255, 255, 255, .012);
+}
+/* 右宽：调整层的滑块 / 色轮 / 曲线 / LUT */
+.cg-props-adjust {
+  flex: 1 1 auto;
+  min-width: 260px;
+  padding-left: 14px;
+}
+.cg-props-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex: 0 0 auto;
+  margin-bottom: 8px;
+  min-height: 18px;
+}
+.cg-props-head-adjust .cg-inspector-title { font-size: 13px; }
+.cg-props-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding-right: 4px;
+}
+.cg-props-empty { color: #6f7887; font-size: 11.5px; padding: 10px 2px; line-height: 1.6; }
+.cg-props-note {
+  margin: 0 0 8px;
+  color: #6f7887;
+  font-size: 10px;
+  line-height: 1.6;
+}
+.cg-props-body .cg-wheels { margin-top: 4px; }
+.cg-adjust-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 8px;
+}
+.cg-adjust-chip {
+  height: 22px;
+  max-width: 160px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, .1);
+  background: rgba(255, 255, 255, .04);
+  color: #a9b4c1;
+  font: inherit;
+  font-size: 10.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.cg-adjust-chip:hover { border-color: rgba(94, 234, 212, .4); color: #e8f6f4; }
+.cg-adjust-chip.cg-active {
+  border-color: rgba(94, 234, 212, .55);
+  background: rgba(94, 234, 212, .16);
+  color: #b7fff4;
+}
+.cg-adjust-chip-add { border-style: dashed; color: #7f8a97; }
+.cg-inspector-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex: 0 0 auto;
+  margin-bottom: 8px;
+}
+.cg-inspector-title { font-size: 12.5px; font-weight: 600; color: #eef3f9; }
+.cg-inspector-kind { font-size: 10px; color: #7c8695; letter-spacing: .4px; }
+.cg-inspector-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding-right: 4px;
+}
+.cg-inspector-empty { color: #6f7887; font-size: 11.5px; padding: 10px 2px; }
+.cg-inspector-note { margin-top: 8px; color: #7c8695; font-size: 10.5px; line-height: 1.6; }
+.cg-inspector-body .cg-wheels { margin-top: 4px; }
+.cg-blend-select { flex: 1 1 auto; min-width: 0; }
+
+/* ---- 右：图层栈 ---- */
+.cg-layers {
+  flex: 0 0 268px;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-left: 1px solid rgba(255, 255, 255, .07);
+  background: rgba(9, 12, 16, .35);
+}
+.cg-layers-head {
+  display: flex;
   align-items: center;
-  gap: 7px;
-  height: 34px;
-  padding: 0 11px;
-  border-radius: 12px 12px 0 0;
-  color: #f2f5fa;
-  font-size: 12px;
-  font-weight: 600;
-  cursor: move;
-  background: linear-gradient(180deg, rgba(255, 255, 255, .055), rgba(255, 255, 255, .01));
-}
-.cg-node-head::after {
-  content: '';
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: 1px;
-  background: rgba(255, 255, 255, .07);
-}
-/* 分类色：不再铺满标题栏，收成一颗小圆点（--cg-cat 由 editor.ts 按节点种类写进内联样式） */
-.cg-node-head .cg-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--cg-cat, #6b7686);
-  box-shadow: 0 0 9px 0 var(--cg-cat, #6b7686);
+  gap: 8px;
+  padding: 10px 10px 8px;
   flex: 0 0 auto;
 }
-.cg-node-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.cg-node-kind {
-  margin-left: auto;
-  font-size: 9px;
-  font-weight: 500;
-  letter-spacing: .4px;
-  color: #79828f;
-}
-.cg-node-body {
-  padding: 9px 10px 10px;
-  min-height: 28px;
-  color: #98a1b0;
+.cg-layers-title {
+  flex: 1 1 auto;
   font-size: 11px;
+  letter-spacing: .6px;
+  color: #8f9aa8;
+}
+.cg-layer-list { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 0 6px 6px; }
+.cg-layers-foot {
+  flex: 0 0 auto;
+  padding: 6px 10px 9px;
+  color: #5f6875;
+  font-size: 9.5px;
+  line-height: 1.5;
+}
+.cg-layer {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 4px 0 6px;
+  margin-bottom: 3px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  color: #cfd8e3;
+  font-size: 11.5px;
+  cursor: pointer;
+  user-select: none;
+}
+.cg-layer:hover { background: rgba(255, 255, 255, .045); }
+.cg-layer.cg-active {
+  background: rgba(94, 234, 212, .12);
+  border-color: rgba(94, 234, 212, .42);
+  color: #fff;
+}
+.cg-layer.cg-dragging { opacity: .45; }
+/* 调整层：缩进显示在它所属的源层下面（v1.135 每层独立调整），左边一条竖线表示从属 */
+.cg-layer.cg-layer-adjust {
+  height: 28px;
+  margin-left: 16px;
+  border-left: 1px solid rgba(255, 255, 255, .09);
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  background: rgba(255, 255, 255, .018);
+}
+.cg-layer.cg-layer-adjust .cg-layer-dot { width: 6px; height: 6px; }
+.cg-layer.cg-layer-adjust .cg-layer-name { font-size: 11px; color: #c3ccd8; }
+.cg-layer-eye {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
   background: transparent;
-  border-radius: 0 0 12px 12px;
+  color: #8ff3e2;
+  font: inherit;
+  font-size: 9px;
+  line-height: 1;
+  cursor: pointer;
 }
-.cg-node-body .cg-thumb {
-  width: 100%;
-  height: 96px;
-  object-fit: cover;
-  border-radius: 9px;
-  border: 1px solid rgba(255, 255, 255, .09);
-  display: block;
-  background: #0a0c11;
+.cg-layer-eye:hover { background: rgba(94, 234, 212, .14); }
+.cg-layer-eye.cg-off { color: #5a6472; }
+.cg-layer-dot {
+  flex: 0 0 auto;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px rgba(0, 0, 0, .3);
 }
-/* 用户 2026-11-22：「接入调色节点之后这里输入的图间距大一点」：6 → 14。
-   行距与 editor.ts 的 ROW_GAP 是同一个数字（拉高/换顺序的行高换算也用它）。 */
-.cg-node-body .cg-thumb + .cg-thumb { margin-top: 14px; }
-/* 缩略图可拖着换顺序：抓手光标 + 拖动中的半透明 + 落点位置的一条高亮线 */
-.cg-node-body .cg-thumb { cursor: grab; }
-.cg-node-body .cg-thumb-dragging { opacity: .55; cursor: grabbing; }
-.cg-node-body .cg-thumb-drop { box-shadow: inset 0 0 0 2px rgba(94, 234, 212, .75); }
-.cg-node-body .cg-empty { color: #7c8592; font-size: 10.5px; }
+.cg-layer-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cg-layer-op { flex: 0 0 auto; color: #7f8a97; font-size: 10px; font-variant-numeric: tabular-nums; }
+.cg-layer-chip {
+  flex: 0 0 auto;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid rgba(216, 122, 154, .55);
+  background: rgba(216, 122, 154, .16);
+  color: #f4c6d4;
+  font: inherit;
+  font-size: 9px;
+  line-height: 14px;
+  cursor: pointer;
+}
+.cg-layer-chip:hover { border-color: rgba(244, 198, 212, .8); color: #fff; }
+.cg-layer-del {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: #6b7484;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+}
+.cg-layer-del:hover { background: rgba(255, 120, 120, .16); color: #ffc9c9; }
 
-/* 输入节点右下角的行高把手（拖动改缩略图高度，双击复位） */
-.cg-node-grip {
-  position: absolute;
-  right: 3px;
-  bottom: 3px;
-  width: 14px;
-  height: 14px;
-  border-radius: 3px;
-  cursor: ns-resize;
-  opacity: .5;
-  background:
-    linear-gradient(135deg, transparent 46%, rgba(255, 255, 255, .55) 46%, rgba(255, 255, 255, .55) 54%, transparent 54%),
-    linear-gradient(135deg, transparent 72%, rgba(255, 255, 255, .35) 72%, rgba(255, 255, 255, .35) 80%, transparent 80%);
+/* ---- 组（文件夹）行 + 组内缩进（v1.137）---- */
+.cg-folder {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 4px 0 2px;
+  margin: 2px 0 3px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, .06);
+  background: rgba(255, 255, 255, .04);
+  color: #b9c3d0;
+  font-size: 10.5px;
+  cursor: default;
+  user-select: none;
 }
-.cg-node-grip:hover { opacity: 1; }
+.cg-folder.cg-folder-empty { opacity: .6; border-style: dashed; }
+.cg-folder-chevron {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: #8ff3e2;
+  font: inherit;
+  font-size: 9px;
+  line-height: 1;
+  cursor: pointer;
+}
+.cg-folder-chevron:hover { background: rgba(94, 234, 212, .14); }
+.cg-folder-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  letter-spacing: .2px;
+}
+.cg-folder-rename {
+  width: 100%;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: 4px;
+  border: 1px solid rgba(94, 234, 212, .45);
+  background: #0c1016;
+  color: #eaf4f2;
+  font: inherit;
+  font-size: 10.5px;
+}
+.cg-folder-count {
+  flex: 0 0 auto;
+  min-width: 14px;
+  text-align: center;
+  color: #7f8a97;
+  font-size: 9.5px;
+  font-variant-numeric: tabular-nums;
+}
+.cg-folder-ungroup {
+  flex: 0 0 auto;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, .12);
+  background: transparent;
+  color: #8d97a5;
+  font: inherit;
+  font-size: 9px;
+  cursor: pointer;
+}
+.cg-folder-ungroup:hover { border-color: rgba(94, 234, 212, .45); color: #d9fffa; }
+/* 组里第一层缩进一格、调整层再缩一格，用竖线表示父子级 */
+.cg-layer.cg-indent-1 { margin-left: 10px; }
+.cg-layer.cg-indent-2 { margin-left: 24px; }
+
+/* ---- 图层栈收纳（v1.137）：收起来只留一条 36px 竖标签 ---- */
+.cg-icon-btn { width: 26px; padding: 0; justify-content: center; }
+.cg-layers-rail { display: none; }
+.cg-layers.cg-collapsed {
+  flex: 0 0 38px;
+  width: 38px;
+  align-items: center;
+  cursor: default;
+}
+.cg-layers.cg-collapsed > .cg-layers-head,
+.cg-layers.cg-collapsed > .cg-layer-list,
+.cg-layers.cg-collapsed > .cg-layers-foot { display: none; }
+.cg-layers.cg-collapsed > .cg-layers-rail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 0;
+  height: 100%;
+}
+.cg-rail-expand {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, .12);
+  background: rgba(255, 255, 255, .05);
+  color: #cfd8e3;
+  font: inherit;
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+}
+.cg-rail-expand:hover { border-color: rgba(94, 234, 212, .5); color: #fff; }
+.cg-layers-rail-label {
+  writing-mode: vertical-rl;
+  letter-spacing: 1.5px;
+  font-size: 10px;
+  color: #7f8a97;
+  white-space: nowrap;
+}
+
+/* ---- 蒙版小卡片（参数区里，v1.137：不再是一条占满宽度的大图）---- */
+.cg-mask-card-wrap { margin: 10px 0 6px; }
+.cg-mask-card {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, .08);
+  background: rgba(255, 255, 255, .03);
+}
+.cg-mask-card.cg-has { border-color: rgba(216, 122, 154, .38); background: rgba(216, 122, 154, .07); }
+.cg-mask-card-thumb {
+  flex: 0 0 auto;
+  width: 72px;
+  height: 42px;
+  padding: 0;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, .1);
+  background-color: #05070a;
+  background-position: center;
+  background-repeat: no-repeat;
+  background-size: contain;
+  cursor: pointer;
+}
+.cg-mask-card-thumb:hover { border-color: rgba(94, 234, 212, .45); }
+.cg-mask-card-thumb.cg-empty {
+  background-image: repeating-linear-gradient(45deg, rgba(255, 255, 255, .05) 0 4px, transparent 4px 8px);
+}
+.cg-mask-card-main {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+.cg-mask-card-title {
+  font-size: 10.5px;
+  color: #9aa5b3;
+  letter-spacing: .2px;
+}
+.cg-mask-card.cg-has .cg-mask-card-title { color: #f0c9d7; }
+.cg-mask-card-actions { display: flex; gap: 4px; flex-wrap: wrap; }
+.cg-mask-card-actions .cg-mini-btn { height: 20px; font-size: 10px; padding: 0 7px; }
+
+/* 加层菜单：和自绘下拉同一个玻璃底（v1.135 改成两列网格，见下方 .cg-add-menu 规则） */
+.cg-menu-dot { flex: 0 0 auto; width: 7px; height: 7px; border-radius: 50%; }
 
 /* ---------------- 节点体内的参数控件（参数直接长在节点上，没有右侧面板） ---------------- */
 .cg-param {
@@ -976,151 +1175,6 @@ export const COMPOSITOR_STYLE = `
   vector-effect: non-scaling-stroke;
 }
 .cg-curve-point:hover { fill: #5eead4; }
-
-.cg-port {
-  position: absolute;
-  width: 12px;
-  height: 12px;
-  border-radius: 50%;
-  border: 2px solid #6b7686;
-  background: #0d1118;
-  cursor: crosshair;
-  z-index: 2;
-  box-shadow: 0 0 0 3px rgba(0, 0, 0, .28);
-  transition: border-color .08s ease, background .08s ease, box-shadow .08s ease;
-}
-/* 端口看着只有 12px，命中区给到 28px：用户报「连线判定太小、经常接不上」。 */
-.cg-port::after {
-  content: '';
-  position: absolute;
-  inset: -8px;
-  border-radius: 50%;
-}
-.cg-port.cg-in { left: -6px; }
-.cg-port.cg-out { right: -6px; }
-/* α 口（v1.106）：同一张图的第二路输出 —— 黑白遮罩。虚线边 + 口外一颗 α 小字，
-   和彩色口一眼分得开；接上后同样填成实心。 */
-.cg-port.cg-alpha {
-  border-style: dashed;
-  border-color: #9aa6b6;
-  background: #11161d;
-}
-.cg-port-tag {
-  position: absolute;
-  right: 15px;
-  top: 50%;
-  transform: translateY(-50%);
-  padding: 0 3px;
-  border-radius: 3px;
-  border: 1px solid rgba(255, 255, 255, .1);
-  background: rgba(13, 17, 24, .88);
-  color: #cfd7e2;
-  font-size: 8px;
-  line-height: 1.4;
-  pointer-events: none;
-}
-/* 多输入口外挂的小标（混合节点的 A / B / 系数）：悬停提示不够直观，直接挂在口左侧。
-   深色小药丸 + 描边，压在连线上也读得清；不接鼠标事件，口子的 28px 命中区不受影响。 */
-.cg-port-badge {
-  position: absolute;
-  right: 15px;
-  top: 50%;
-  transform: translateY(-50%);
-  padding: 1px 4px;
-  border-radius: 4px;
-  border: 1px solid rgba(255, 255, 255, .1);
-  background: rgba(13, 17, 24, .88);
-  color: #cfd7e2;
-  font-size: 9px;
-  line-height: 1.35;
-  letter-spacing: .3px;
-  white-space: nowrap;
-  pointer-events: none;
-}
-.cg-port:hover { border-color: #a7fff1; background: #123a36; }
-.cg-port.cg-linked { border-color: #a7fff1; background: #5eead4; box-shadow: 0 0 10px rgba(94, 234, 212, .5); }
-.cg-port.cg-linked:hover { background: #b9fff5; border-color: #ddfffa; }
-.cg-stage.cg-linking .cg-port.cg-in { border-color: #8fd0ff; box-shadow: 0 0 0 2px rgba(143, 208, 255, .15); }
-/* 拖线时指针悬在节点上：把整张卡片的输入口点亮，松手就接第一个空口 */
-.cg-node.cg-snap-target .cg-port.cg-in {
-  border-color: #a7fff1;
-  background: #123a36;
-  box-shadow: 0 0 0 4px rgba(94, 234, 212, .22);
-}
-/* 拖节点压住的连线：变蓝加粗，松手就串进去 */
-.cg-edge.cg-edge-splice {
-  stroke: #8fd0ff;
-  stroke-width: 2.8;
-  filter: drop-shadow(0 0 5px rgba(143, 208, 255, .55));
-}
-
-.cg-marquee {
-  position: absolute;
-  border: 1px solid rgba(94, 234, 212, .8);
-  background: rgba(94, 234, 212, .1);
-  border-radius: 4px;
-  pointer-events: none;
-}
-
-/* 快捷键提示条（右侧属性面板拆掉后，这条接替它承担「怎么操作」） */
-.cg-hintbar {
-  position: absolute;
-  left: 14px;
-  right: 150px;
-  bottom: 11px;
-  color: #69727f;
-  font-size: 10px;
-  line-height: 1.5;
-  pointer-events: none;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-/* 画布右下角缩放读数：− 100% + ⤢（和顶栏的「适应视图」同一个动作，顺手可点） */
-.cg-zoom {
-  position: absolute;
-  right: 14px;
-  bottom: 10px;
-  display: flex;
-  align-items: center;
-  gap: 1px;
-  height: 26px;
-  padding: 0 4px;
-  border-radius: 9px;
-  background: rgba(14, 18, 24, .82);
-  border: 1px solid rgba(255, 255, 255, .1);
-  box-shadow: 0 10px 26px rgba(0, 0, 0, .4);
-  backdrop-filter: blur(14px);
-  color: #b9c3d1;
-  font-size: 10.5px;
-}
-.cg-zoom button {
-  width: 19px;
-  height: 19px;
-  padding: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  font-size: 12px;
-  line-height: 1;
-  cursor: pointer;
-}
-.cg-zoom button:hover { background: rgba(94, 234, 212, .14); color: #9cf5e6; }
-.cg-zoom-value {
-  min-width: 40px;
-  text-align: center;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  letter-spacing: .2px;
-  color: #eef3f9;
-}
-
 .cg-menu {
   position: fixed;
   z-index: 2147482100;
@@ -1142,17 +1196,82 @@ export const COMPOSITOR_STYLE = `
   color: #6f7887;
 }
 .cg-menu-item {
+  appearance: none;
+  -webkit-appearance: none;
   display: flex;
   align-items: center;
   gap: 8px;
+  width: 100%;
   padding: 6px 8px;
+  border: 1px solid transparent;
   border-radius: 7px;
+  background: transparent;
   color: #d3dae4;
+  font: inherit;
   font-size: 11.5px;
+  text-align: left;
   cursor: pointer;
 }
-.cg-menu-item:hover { background: rgba(94, 234, 212, .12); color: #fff; }
+.cg-menu-item:hover { background: rgba(94, 234, 212, .12); border-color: rgba(94, 234, 212, .22); color: #fff; }
 .cg-menu-item.cg-active { background: rgba(94, 234, 212, .18); color: #fff; }
+
+/* ---- 加层菜单（v1.135）：两列网格 + 分组色点 + 底部说明 ----
+   用户 2026-12-13 反馈：13 项排成一列，在竖屏里顶出屏幕，且每项还是浏览器默认
+   button 的灰底圆角。这里只作用于 .cg-add-menu，不动 Shift+A 的遮罩搜索菜单。 */
+.cg-add-menu {
+  width: 300px;
+  padding: 8px;
+  border-radius: 14px;
+}
+.cg-add-menu .cg-menu-section {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 6px 5px;
+  font-size: 10px;
+  letter-spacing: 1px;
+  text-transform: none;
+  color: #7d8797;
+}
+/* 分组标题右侧一条渐隐细线，把「颜色 / 滤镜」两段分开 */
+.cg-add-menu .cg-menu-section::after {
+  content: '';
+  flex: 1 1 auto;
+  height: 1px;
+  background: linear-gradient(90deg, rgba(255, 255, 255, .1), rgba(255, 255, 255, 0));
+}
+.cg-menu-section-dot {
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px rgba(0, 0, 0, .35);
+}
+.cg-menu-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2px;
+}
+.cg-add-menu .cg-menu-item {
+  height: 30px;
+  gap: 7px;
+  padding: 0 8px;
+}
+.cg-add-menu .cg-menu-item:active { background: rgba(94, 234, 212, .18); }
+.cg-menu-item-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cg-menu-foot {
+  margin-top: 6px;
+  padding: 7px 6px 2px;
+  border-top: 1px solid rgba(255, 255, 255, .07);
+  color: #5f6875;
+  font-size: 10px;
+  line-height: 1.4;
+}
 /* 搜索时右侧那行分类小字（"颜色" / "滤镜"），帮人一眼看出结果属于哪一类 */
 .cg-menu-hint {
   margin-left: auto;
@@ -1204,131 +1323,6 @@ export const COMPOSITOR_STYLE = `
 }
 .cg-toast.cg-show { opacity: 1; }
 .cg-toast.cg-error { border-color: rgba(255, 120, 120, .45); color: #ffd0d0; }
-
-/* ---- Blender 的 G 抓取移动：整个画布换成移动光标，节点跟着指针走 ---------- */
-.cg-stage.cg-grabbing,
-.cg-stage.cg-grabbing .cg-node { cursor: move; }
-.cg-stage.cg-grabbing .cg-node-head { cursor: move; }
-
-/**
- * 锁轴辅助线（用户 2026-11-12：「按 g 之后按 xy 没有锁轴」）。
- *
- * 锁上一个轴时，从起手点拉一条贯穿画布的线并把轴名写在线上 —— 有没有锁住、
- * 锁的是哪个轴，一眼就看得见，不用去猜「是不是没生效」。
- * 颜色对齐 Blender 的坐标轴：X 偏红、Y 偏绿。
- *
- * 元素本身就是整块 stage（inset:0），只靠 transform 挪到起手点的行 / 列上；
- * 这样横竖两条线都不用重新算长度。
- */
-.cg-axis-guide {
-  position: absolute;
-  inset: 0;
-  z-index: 6;
-  pointer-events: none;
-  color: #f0a0a0;
-  font: 600 10px/1 inherit;
-  letter-spacing: .3px;
-  text-shadow: 0 1px 4px rgba(0, 0, 0, .85);
-}
-.cg-axis-guide[hidden] { display: none; }
-.cg-axis-guide::before {
-  content: "";
-  position: absolute;
-  background: currentColor;
-  opacity: .5;
-}
-.cg-axis-guide-x::before {
-  left: 0;
-  right: 0;
-  top: 0;
-  height: 1px;
-  transform: translateY(-.5px);
-}
-.cg-axis-guide-y::before {
-  top: 0;
-  bottom: 0;
-  left: 0;
-  width: 1px;
-  transform: translateX(-.5px);
-}
-.cg-axis-guide-x { padding: 0 0 0 10px; color: #f0a0a0; }
-.cg-axis-guide-y {
-  padding: 0;
-  color: #9fe6a8;
-  display: flex;
-  align-items: flex-start;
-}
-.cg-axis-guide-y span,
-.cg-axis-guide-x span {
-  position: absolute;
-  padding: 2px 6px;
-  border-radius: 4px;
-  background: rgba(9, 12, 16, .78);
-  border: 1px solid rgba(255, 255, 255, .1);
-  white-space: nowrap;
-}
-.cg-axis-guide-x span { left: 10px; top: -9px; }
-.cg-axis-guide-y span { left: 8px; top: -9px; }
-
-/* ---- 手绘蒙版节点：卡片里一块黑白预览 + 三个动作 ------------------------- */
-.cg-mask-preview {
-  position: relative;
-  width: 100%;
-  aspect-ratio: 16 / 9;
-  margin: 2px 0 6px;
-  border-radius: 6px;
-  border: 1px solid rgba(255, 255, 255, .1);
-  background-color: #05070a;
-  background-image:
-    linear-gradient(45deg, rgba(255, 255, 255, .035) 25%, transparent 25%,
-      transparent 75%, rgba(255, 255, 255, .035) 75%),
-    linear-gradient(45deg, rgba(255, 255, 255, .035) 25%, transparent 25%,
-      transparent 75%, rgba(255, 255, 255, .035) 75%);
-  background-size: 16px 16px;
-  background-position: 0 0, 8px 8px;
-  overflow: hidden;
-  cursor: crosshair;
-}
-.cg-mask-preview img {
-  width: 100%;
-  height: 100%;
-  object-fit: fill;
-  display: block;
-  pointer-events: none;
-}
-.cg-mask-preview-empty {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: #6b7484;
-  font-size: 10px;
-  letter-spacing: .3px;
-}
-.cg-mask-actions {
-  display: flex;
-  gap: 4px;
-  margin-bottom: 4px;
-}
-.cg-mask-actions button {
-  flex: 1 1 0;
-  height: 22px;
-  padding: 0 6px;
-  border-radius: 5px;
-  border: 1px solid rgba(255, 255, 255, .12);
-  background: rgba(255, 255, 255, .05);
-  color: #cfd8e3;
-  font: inherit;
-  font-size: 10.5px;
-  cursor: pointer;
-}
-.cg-mask-actions button:hover {
-  border-color: rgba(94, 234, 212, .5);
-  background: rgba(94, 234, 212, .12);
-  color: #fff;
-}
-
 /* ---- 预览里的遮罩工具栏（v1.95：点「编辑」不再跳页，直接在左上角预览里画） --- */
 .cg-mask-hud {
   position: absolute;
@@ -1422,6 +1416,19 @@ export const COMPOSITOR_STYLE = `
   white-space: nowrap;
 }
 .cg-maskbar-field.cg-dim { opacity: .45; }
+/* Alt+S 羽化编辑模式：这一格亮起来（左键确认 / 右键取消） */
+.cg-maskbar-field.cg-feather-editing {
+  padding: 1px 6px;
+  border-radius: 6px;
+  border: 1px solid rgba(94, 234, 212, .55);
+  background: rgba(94, 234, 212, .14);
+  color: #b7fff4;
+  animation: cg-feather-pulse 1.4s ease-in-out infinite;
+}
+@keyframes cg-feather-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(94, 234, 212, .0); }
+  50% { box-shadow: 0 0 0 3px rgba(94, 234, 212, .12); }
+}
 .cg-maskbar-field input[type='range'] {
   width: 74px;
   accent-color: #5eead4;
@@ -1437,4 +1444,254 @@ export const COMPOSITOR_STYLE = `
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+/* ---- LUT 调整层的内联图库（v1.138） ---------------------------------- */
+/* 这一排小按钮还用在图层栈/其他卡片上，尺寸保持原样 */
+.cg-param-actions { display: flex; gap: 4px; margin-top: 2px; }
+.cg-btn-small {
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 5px;
+  font: inherit;
+  font-size: 10.5px;
+}
+.cg-param-actions .cg-btn { flex: 1 1 auto; }
+
+/**
+ * 图库不再是右下角浮层：整块直接长在「LUT 调整层」的属性里（用户 2026-12-13
+ * 「这个lut图库可以放在中间下方的属性里边里」），所以这里只需要一份窄栏里
+ * 能排得下的小卡片样式，不用定位、不用 z-index。
+ */
+.cg-lut-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 10px;
+  padding: 8px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, .08);
+  background: rgba(255, 255, 255, .025);
+}
+.cg-lut-section-head { display: flex; align-items: baseline; gap: 6px; }
+.cg-lut-section-title { font-size: 11.5px; font-weight: 600; color: #e7eef5; }
+.cg-lut-count { font-size: 10px; color: #7f8a97; }
+.cg-lut-tools { display: flex; flex-wrap: wrap; gap: 4px; }
+.cg-lut-tools .cg-btn { flex: 0 0 auto; height: 20px; padding: 0 7px; font-size: 10px; }
+.cg-lut-tools .cg-btn.cg-active {
+  border-color: rgba(94, 234, 212, .55);
+  background: rgba(94, 234, 212, .16);
+  color: #b7fff4;
+}
+.cg-lut-groups { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.cg-lut-group-item { display: inline-flex; align-items: center; gap: 1px; }
+.cg-lut-chip {
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, .1);
+  background: rgba(255, 255, 255, .04);
+  color: #a9b4c1;
+  font: inherit;
+  font-size: 10px;
+  cursor: pointer;
+}
+.cg-lut-chip:hover { border-color: rgba(94, 234, 212, .4); color: #e8f6f4; }
+.cg-lut-chip.cg-active {
+  border-color: rgba(94, 234, 212, .55);
+  background: rgba(94, 234, 212, .16);
+  color: #b7fff4;
+}
+.cg-lut-chip-add { border-style: dashed; color: #7f8a97; }
+.cg-lut-chip-op {
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, .1);
+  background: rgba(255, 255, 255, .04);
+  color: #8e99a7;
+  font: inherit;
+  font-size: 9px;
+  line-height: 1;
+  cursor: pointer;
+}
+.cg-lut-chip-op:hover { border-color: rgba(94, 234, 212, .45); color: #e8f6f4; }
+.cg-lut-chip-op.cg-danger { border-color: rgba(255, 120, 120, .6); color: #ffb4b4; }
+.cg-lut-group-input,
+.cg-lut-name-input {
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 5px;
+  border: 1px solid rgba(94, 234, 212, .5);
+  background: rgba(10, 14, 18, .95);
+  color: #e8f6f4;
+  font: inherit;
+  font-size: 10px;
+  outline: none;
+}
+.cg-lut-group-input { width: 92px; }
+.cg-lut-name-input { width: 100%; min-width: 0; }
+.cg-lut-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(108px, 1fr));
+  gap: 6px;
+}
+.cg-lut-empty {
+  grid-column: 1 / -1;
+  color: #7f8a97;
+  font-size: 10px;
+  line-height: 1.5;
+  padding: 10px 6px;
+  text-align: center;
+}
+.cg-lut-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  padding: 3px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, .09);
+  background: rgba(255, 255, 255, .03);
+}
+.cg-lut-card:hover { border-color: rgba(94, 234, 212, .45); background: rgba(94, 234, 212, .07); }
+.cg-lut-card.cg-lut-selected {
+  border-color: rgba(94, 234, 212, .8);
+  box-shadow: 0 0 0 1px rgba(94, 234, 212, .35) inset;
+}
+.cg-lut-apply {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+.cg-lut-thumb {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 4px;
+  overflow: hidden;
+  background-color: rgba(0, 0, 0, .45);
+  background-size: cover;
+  background-position: center;
+}
+.cg-lut-thumb-placeholder { font-size: 9px; color: #6d7784; }
+.cg-lut-badge {
+  position: absolute;
+  left: 3px;
+  top: 3px;
+  padding: 0 4px;
+  border-radius: 3px;
+  font-size: 8.5px;
+  line-height: 13px;
+  color: #b7fff4;
+  background: rgba(10, 15, 18, .72);
+  border: 1px solid rgba(94, 234, 212, .4);
+}
+/* 参考小图：仿色生成的表才有的「谁仿谁」证据（用户「只能靠图像名字来分辨谁仿谁」） */
+.cg-lut-ref {
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  width: 34%;
+  aspect-ratio: 1 / 1;
+  border-radius: 3px;
+  border: 1px solid rgba(255, 255, 255, .6);
+  background-size: cover;
+  background-position: center;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, .55);
+}
+.cg-lut-ref i {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 1px 0 0;
+  border-radius: 0 0 2px 2px;
+  font-style: normal;
+  font-size: 7.5px;
+  line-height: 9px;
+  text-align: center;
+  color: #d7e0ea;
+  background: rgba(10, 13, 17, .72);
+  white-space: nowrap;
+}
+.cg-lut-mark {
+  position: absolute;
+  right: 3px;
+  top: 3px;
+  padding: 0 4px;
+  border-radius: 3px;
+  font-size: 8.5px;
+  line-height: 13px;
+  color: #08110f;
+  background: rgba(94, 234, 212, .9);
+}
+.cg-lut-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  padding: 0 1px;
+}
+.cg-lut-name { font-size: 10px; color: #c6d1dd; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cg-lut-sub { font-size: 8.5px; color: #7f8a97; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cg-lut-card-tools { display: flex; align-items: center; gap: 3px; }
+.cg-lut-card-tools .cg-mini-btn { flex: 0 0 auto; height: 18px; padding: 0 4px; font-size: 9px; }
+.cg-mini-btn.cg-danger { border-color: rgba(255, 120, 120, .65); color: #ffb4b4; }
+.cg-lut-card-group {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 18px;
+  padding: 0 2px;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, .12);
+  background: rgba(12, 15, 19, .9);
+  color: #c6d1dd;
+  font: inherit;
+  font-size: 9px;
+}
+.cg-lut-status { min-height: 12px; font-size: 10px; color: #8b95a3; line-height: 1.35; }
+.cg-lut-status.cg-error { color: #ffb4b4; }
+.cg-lut-fit {
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, .07);
+  background: rgba(255, 255, 255, .03);
+}
+.cg-lut-fit-summary {
+  padding: 5px 7px;
+  font-size: 10px;
+  color: #9aa6b4;
+  cursor: pointer;
+  list-style: none;
+}
+.cg-lut-fit-summary::-webkit-details-marker { display: none; }
+.cg-lut-fit-summary::before { content: '▸ '; color: #5eead4; }
+.cg-lut-fit[open] .cg-lut-fit-summary::before { content: '▾ '; }
+.cg-lut-fit-body { display: flex; flex-direction: column; gap: 4px; padding: 0 7px 7px; }
+.cg-lut-slot-row { display: flex; align-items: center; gap: 4px; }
+.cg-lut-option-row { display: flex; align-items: center; gap: 4px; }
+.cg-lut-arrow { color: #7f8a97; font-size: 11px; }
+.cg-lut-select {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 21px;
+  padding: 0 4px;
+  border-radius: 5px;
+  border: 1px solid rgba(255, 255, 255, .12);
+  background: rgba(12, 15, 19, .9);
+  color: #d7e0ea;
+  font: inherit;
+  font-size: 10px;
+}
+.cg-lut-select.cg-lut-size { flex: 0 0 54px; }
+.cg-lut-select.cg-lut-method { flex: 1 1 100px; }
+.cg-lut-select:disabled { opacity: .5; }
+.cg-lut-foot { font-size: 9px; color: #6d7784; line-height: 1.4; }
 `;

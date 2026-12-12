@@ -110,9 +110,16 @@ export function attachCanvasNodeCreateBridge(
         }
       }
       const { runtime, setNodes, setSelected } = current();
+      /**
+       * v1.132：搜索面板建的节点也要带当前项目 id（canvasApplication 挂的全局）。
+       * 拿不到就保持 undefined —— 与以前完全一致，不会把节点建坏。
+       */
+      const projectId =
+        (window as unknown as { __FISHERAI_CANVAS_PROJECT_ID__?: string })
+          .__FISHERAI_CANVAS_PROJECT_ID__ || undefined;
       (window as { __DSH_NODE_CREATE_CALLS__?: number }).__DSH_NODE_CREATE_CALLS__ =
         ((window as { __DSH_NODE_CREATE_CALLS__?: number }).__DSH_NODE_CREATE_CALLS__ ?? 0) + 1;
-      let node = createCanvasNode(runtime, detail.type, { x: point.x, y: point.y }, undefined);
+      let node = createCanvasNode(runtime, detail.type, { x: point.x, y: point.y }, projectId);
       // dsh-aifisher-canvas v1.87：拖入 .md/.txt 时把正文一起写进去（同一个 updateCanvasNode，
       // 与节点里手改走同一条路）。镜像文本与富文档的一致性由调用方的
       // createTextDocumentPatch 保证 —— 这里只负责贴上去。
@@ -521,6 +528,9 @@ export function useCanvasNodes(hooks: Hooks, runtime: StateRuntime) {
   // dsh-aifisher-canvas 追加：节点搜索面板（Shift+A）的「按类型建节点」出口。
   // 只在挂载时装一次监听器，runtime/store 走 ref 读最新值 —— 依赖数组写它们会让
   // effect 每次渲染都重装（中间有一小段没监听器的空档，事件正好落在里面就静默丢失）。
+  // v1.132：建节点时把「当前项目 id」带上 —— 以前传的是 undefined，搜索面板建出来的
+  // 节点没有 projectId（仿色这类需要项目的节点点了就报「三个都要给」，用户 2026-12-12 撞到）。
+  // 这个 hook 够不着 workflowId，项目 id 由 canvasApplication 挂到 window 上（见 3.11 段）。
   const nodeCreateRef = hooks.useRef({ runtime, getNodes, setNodes, setSelected: setSelectedNodeIds });
   nodeCreateRef.current = { runtime, getNodes, setNodes, setSelected: setSelectedNodeIds };
   hooks.useEffect(

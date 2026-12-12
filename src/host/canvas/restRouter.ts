@@ -26,6 +26,10 @@ import { handleProjectsApi, projectsStatus } from './projectsRouter';
 import { handleMediaDownloadApi, mediaDownloadStatus } from './mediaDownloadRouter';
 import { handleLocalRuntimeApi } from './localRuntimeRouter';
 import { handlePromptApi, promptStatus } from './promptRouter';
+import { handleGradeMirrorApi } from './gradeMirrorRouter';
+import { handleLutApi } from './lutRouter';
+import { lutLibraryStatus } from './lutLibrary';
+import { gradeMirrorDiagnostics } from './gradeMirror';
 import { handleProjectArchiveApi, projectArchiveStatus } from './projectArchiveRouter';
 import { dataDirStatus } from './dataDir';
 import { handleDataDirApi } from './dataDirRouter';
@@ -166,6 +170,10 @@ export async function handleCanvasApi(
       // 自配 OpenAI 通道（v1.11）：几条通道、各几条模型、配没配密钥（不回密钥）
       cloudChannels: channelDiagnostics(await readCloudChannels(dirname(store.filePath))),
       prompts: await promptStatus(dirname(store.filePath)),
+      // 参考仿色（v1.130）：GradeMirror 外挂 CLI —— 有没有作业在跑 / 上次为什么失败
+      gradeMirror: gradeMirrorDiagnostics(),
+      // LUT 库（v1.132）：目录在哪、建出来没有（画布 LUT 节点下拉为空时先看这里）
+      luts: lutLibraryStatus(dirname(store.filePath)),
       archive: projectArchiveStatus(),
       // 项目库（v1.84）：接口清单（页面打不开项目列表时先看这里）
       projects: projectsStatus(),
@@ -699,6 +707,57 @@ export async function handleCanvasApi(
       });
       return;
     }
+  }
+
+  // ---- 参考仿色（v1.130）：GradeMirror 外挂 CLI ----
+  // 语义是「把本机素材喂给外部进程、把导出的 PNG 收回素材库」，所以必须有 mediaStore；
+  // 单独一段而不是塞进媒体链接里：它起的是长任务，错误码也要自成一套（GRADEMIRROR_*）。
+  if (extras.mediaStore) {
+    try {
+      if (
+        await handleGradeMirrorApi({
+          req,
+          res,
+          parts,
+          deps: { dataDir: dirname(store.filePath), mediaStore: extras.mediaStore },
+        })
+      )
+        return;
+    } catch (error) {
+      if (!res.headersSent) {
+        sendJson(res, 500, {
+          error: error instanceof Error ? error.message : '仿色处理失败',
+          code: 'GRADEMIRROR_FAILED',
+        });
+      }
+      return;
+    }
+  }
+
+  // ---- LUT 库（v1.132）：`luts/*.cube` 的增删查 + 一对图拟一支 ----
+  // 放在仿色后面：两者是同一个需求的两种粒度（逐对学局部 vs 拟一支全场表），
+  // 错误码各自一套（LUT_*），都别塞进媒体链路里。
+  try {
+    if (
+      await handleLutApi({
+        req,
+        res,
+        parts,
+        deps: {
+          dataDir: dirname(store.filePath),
+          ...(extras.mediaStore ? { mediaStore: extras.mediaStore } : {}),
+        },
+      })
+    )
+      return;
+  } catch (error) {
+    if (!res.headersSent) {
+      sendJson(res, 500, {
+        error: error instanceof Error ? error.message : 'LUT 处理失败',
+        code: 'LUT_FAILED',
+      });
+    }
+    return;
   }
 
   // ---- 画布右侧对话面板（v1.9）：助手草稿 / 模型清单 / 对话历史 / 流式回合 ----

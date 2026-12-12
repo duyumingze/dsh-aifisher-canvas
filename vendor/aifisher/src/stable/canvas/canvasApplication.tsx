@@ -1509,6 +1509,13 @@ export function CanvasApplication(React: Runtime, dependencies: Dependencies) {
       if (holder.__FISHERAI_CANVAS_REROUTE__ === bridge) holder.__FISHERAI_CANVAS_REROUTE__ = undefined;
     };
   }, [createAgentNode, getNodes, setNodes, setSelectedNodeIds, workflowId]);
+  // ---------------------------------------------------------------- dsh-aifisher-canvas v1.132
+  // 当前项目 id 挂到 window：节点搜索面板那条建节点桥（canvasNodeState 里的 hook）够不着
+  // workflowId，以前它建的节点没有 projectId —— 仿色/调色这类需要项目的节点点了就报缺参数。
+  React.useEffect(() => {
+    (window as unknown as { __FISHERAI_CANVAS_PROJECT_ID__?: string }).__FISHERAI_CANVAS_PROJECT_ID__ =
+      workflowId || '';
+  }, [workflowId]);
   // ---------------------------------------------------------------- dsh-aifisher-canvas v1.73
   // 调色结果落位：应用调色后，在调色节点右边新增一张成品图并连上。
   React.useEffect(() => {

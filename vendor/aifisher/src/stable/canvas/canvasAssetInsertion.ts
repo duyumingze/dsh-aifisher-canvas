@@ -56,6 +56,7 @@ const supportedTypes = new Set([
   'Image Compare',
   'Image Composite',
   'Color Grade',
+  'Color Match',
   'ComfyUI',
 ]);
 

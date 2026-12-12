@@ -378,6 +378,14 @@ export function CanvasContextMenu(
               },
               true,
             )}
+            {item(
+              {
+                label: '仿色',
+                icon: 'compare',
+                action: () => props.onSelectType('Color Match'),
+              },
+              true,
+            )}
           </>
         )}
       </div>

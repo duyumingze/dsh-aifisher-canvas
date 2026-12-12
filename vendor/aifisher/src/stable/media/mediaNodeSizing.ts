@@ -10,6 +10,7 @@ const RESIZABLE_MEDIA_TYPES = new Set([
   'Image Compare',
   'Image Composite',
   'Color Grade',
+  'Color Match',
 ]);
 
 export interface AdaptiveMediaNode {

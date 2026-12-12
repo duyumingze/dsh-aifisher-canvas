@@ -384,15 +384,18 @@ export function createMaskEditor(options: MaskEditorOptions): MaskEditor {
       button.classList.toggle('cg-active', id === tool);
     }
     brushLabel.textContent = `笔刷 ${Math.round(brushSize * 100)}%`;
-    featherLabel.textContent = `羽化 ${(feather * 100).toFixed(1)}%`;
+    featherLabel.textContent = featherDrag
+      ? `羽化 ${(feather * 100).toFixed(1)}% ✎`
+      : `羽化 ${(feather * 100).toFixed(1)}%`;
     featherInput.value = String(clamp(feather * 100, 0, 10));
     brushField.classList.toggle('cg-dim', tool !== 'brush');
-    hint.textContent =
-      tool === 'brush'
-        ? '左键画前景色（白=加入）· 右键擦（黑）· [ ] 改笔刷大小 · Shift+A 加形状 · Esc 返回预览'
+    hint.textContent = featherDrag
+      ? '羽化编辑：移动鼠标调羽化（离蒙版中心越远越大）· 左键确认 · 右键 / Esc 取消'
+      : tool === 'brush'
+        ? '左键画前景色（白=加入）· 右键擦（黑）· [ ] 改笔刷大小 · Alt+S 羽化 · Shift+A 加形状'
         : tool === 'circle' || tool === 'box'
-          ? `拖出${tool === 'circle' ? '圆形' : '方形'}区域 · 点一下 = 默认大小 · Shift+A 搜索加形状`
-          : '左键加点 / 拖控制点 · Shift+点加选 · A 全选 G 移动 R 旋转 S 缩放（X/Y 锁轴）· X 删点 E 挤出 M 合并 F 闭合 · Shift+A 加形状';
+          ? `拖出${tool === 'circle' ? '圆形' : '方形'}区域 · 点一下 = 默认大小 · Alt+S 羽化 · Shift+A 搜索加形状`
+          : '左键加点 / 拖控制点 · A 全选 G 移动 R 旋转 S 缩放（X/Y 锁轴）· Alt+S 羽化 · X 删点 E 挤出 M 合并 F 闭合';
   };
 
   const setTool = (next: MaskTool): void => {
@@ -408,6 +411,8 @@ export function createMaskEditor(options: MaskEditorOptions): MaskEditor {
     dragPoint = -1;
     stroke = null;
     shapeDrag = null;
+    // 羽化编辑也要收掉（切工具 / 换遮罩 / 退出时别留着半截模式）
+    if (featherDrag) finishFeatherDrag(true);
   };
 
   /* ---------------- 坐标换算 ---------------- */
@@ -965,6 +970,55 @@ export function createMaskEditor(options: MaskEditorOptions): MaskEditor {
     return { x: sumX / indices.length, y: sumY / indices.length };
   };
 
+  /**
+   * 羽化编辑模式（v1.135 起，v1.137 改成交互模式）。
+   *
+   * 用户 2026-12-13：「alt+s+鼠标移动快速编辑羽化值要改一下，是按 alt+s 后进入编辑羽化模式，
+   * 然后点击鼠标左键确定或右键取消编辑羽化。」
+   * 所以：Alt+S 只是**进入**这个模式（不再靠松开 S/Alt 结束），移动鼠标按「离蒙版中心点的距离差」
+   * 连续改羽化值，左键确认写回、右键（或 Esc）取消并还原到进入前的值。
+   */
+  let featherDrag: {
+    center: MaskPoint;
+    startDist: number;
+    startFeather: number;
+  } | null = null;
+
+  const startFeatherDrag = (): void => {
+    if (featherDrag) {
+      options.toast('羽化编辑已经开着：移动鼠标调值 · 左键确认 · 右键取消');
+      return;
+    }
+    const frame = size();
+    const center = selectedCenter();
+    const pointer = lastPointer ?? { x: frame.width / 2, y: frame.height / 2 };
+    featherDrag = {
+      center,
+      startDist: Math.hypot(pointer.x - center.x, pointer.y - center.y),
+      startFeather: feather,
+    };
+    featherField.classList.add('cg-feather-editing');
+    options.toast(
+      `羽化编辑 ${(feather * 100).toFixed(1)}% · 移动鼠标（离中心越远越大）· 左键确认 · 右键取消`,
+    );
+  };
+
+  const finishFeatherDrag = (cancel: boolean): void => {
+    if (!featherDrag) return;
+    const start = featherDrag.startFeather;
+    featherDrag = null;
+    featherField.classList.remove('cg-feather-editing');
+    if (cancel) {
+      feather = start;
+      syncLabels();
+      render();
+      options.toast(`已取消羽化编辑（回到 ${(feather * 100).toFixed(1)}%）`);
+      return;
+    }
+    commitMask(false);
+    options.toast(`羽化 ${(feather * 100).toFixed(1)}%`);
+  };
+
   const applyTransform = (pointer: MaskPoint): void => {
     if (!transform) return;
     const frame = size();
@@ -1113,15 +1167,24 @@ export function createMaskEditor(options: MaskEditorOptions): MaskEditor {
     lastPointer = toFrame(event);
     const point = lastPointer;
 
+    if (featherDrag) {
+      // 羽化拖动中：左键 = 确认（这一下不加点）
+      finishFeatherDrag(event.button === 2);
+      return;
+    }
+
     if (transform) {
-      // 变换中左键 = 确认（这一下不再加点）
+      // 变换中左键 = 确认（这一下不再加点）；右键 = 取消并复原到变换前（用户 2026-12-13）
       if (event.button === 0) {
         transform = null;
         commitMask(false);
         render();
       } else {
+        const shape = shapes[activeShape];
+        if (shape) shape.points = transform.startPoints.map((item) => ({ ...item }));
         transform = null;
         render();
+        options.toast('已取消变换（控制点复原）');
       }
       return;
     }
@@ -1200,6 +1263,27 @@ export function createMaskEditor(options: MaskEditorOptions): MaskEditor {
     if (!active) return;
     lastClient = { x: event.clientX, y: event.clientY };
     lastPointer = toFrame(event);
+    if (featherDrag) {
+      // Alt+S：鼠标到中心点的距离差换算成羽化（整幅宽 = +10%）
+      event.stopPropagation();
+      const frame = size();
+      const distance = Math.hypot(
+        lastPointer.x - featherDrag.center.x,
+        lastPointer.y - featherDrag.center.y,
+      );
+      const next = clamp(
+        featherDrag.startFeather +
+          ((distance - featherDrag.startDist) / Math.max(1, frame.width)) * 0.1,
+        0,
+        0.1,
+      );
+      if (Math.abs(next - feather) > 1e-5) {
+        feather = next;
+        syncLabels();
+        render();
+      }
+      return;
+    }
     if (stroke) {
       event.stopPropagation();
       moveStroke(lastPointer);
@@ -1308,11 +1392,21 @@ export function createMaskEditor(options: MaskEditorOptions): MaskEditor {
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
+      if (featherDrag) {
+        finishFeatherDrag(true);
+        return true;
+      }
       if (tool !== 'select') {
         setTool('select');
         return true;
       }
       options.exit();
+      return true;
+    }
+    if (featherDrag && event.key === 'Enter') {
+      event.preventDefault();
+      event.stopPropagation();
+      finishFeatherDrag(false);
       return true;
     }
     if (event.ctrlKey || event.metaKey || event.altKey) {
@@ -1321,6 +1415,13 @@ export function createMaskEditor(options: MaskEditorOptions): MaskEditor {
         event.stopPropagation();
         selected = [];
         render();
+        return true;
+      }
+      // Alt+S：按住移动鼠标调羽化（用户 2026-12-13 要的手感）
+      if (key === 's' && event.altKey) {
+        event.preventDefault();
+        event.stopPropagation();
+        startFeatherDrag();
         return true;
       }
       return false;
@@ -1463,6 +1564,7 @@ export function createMaskEditor(options: MaskEditorOptions): MaskEditor {
   const deactivate = (): void => {
     if (!active) return;
     // 还没松手的动作先收尾（不然切回预览后形状/笔画会丢一半）
+    if (featherDrag) finishFeatherDrag(true);
     if (dragPoint >= 0) {
       dragPoint = -1;
       commitMask(false);
@@ -1514,6 +1616,7 @@ export function createMaskEditor(options: MaskEditorOptions): MaskEditor {
       strokes,
       paintReady,
       feather,
+      featherEditing: !!featherDrag,
       brushSize,
       foreground,
       background,

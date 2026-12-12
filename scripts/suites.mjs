@@ -71,6 +71,8 @@ export const SUITES = [
   },
   { file: 'scripts/test-canvas-reroute.mjs', note: 'v1.71 Shift+右键划选合并' },
   { file: 'scripts/test-canvas-outpaint.mjs' },
+  { file: 'scripts/test-grademirror.mjs', note: 'v1.130 参考仿色：GradeMirror 外挂 CLI 路由链路（假 CLI 跑真链路）' },
+  { file: 'scripts/test-canvas-lut.mjs', note: 'v1.132 LUT 库 + v1.138 分组/改名：.cube 解析/定义域/1D 展开 + luts 路由 + 一对图拟表' },
   { file: 'scripts/test-canvas-last-model.mjs' },
   { file: 'scripts/test-project-archive.mjs' },
   { file: 'scripts/test-canvas-data-dir.mjs' },
