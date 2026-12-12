@@ -357,3 +357,73 @@ export function modelHintReport(): { installed: boolean; rules: number } {
     rules: MODEL_HINT_RULES.length,
   };
 }
+
+// ================================================================ 参数说明（v1.128，2026-12-12）
+/**
+ * 节点高级参数区里的「这些参数怎么填」。
+ *
+ * 用户原话（2026-12-12）：**「mj 不是有一个风格码吗？现在我看不懂什么意思。在画布插件
+ * ui 里添加一个说明。」** —— MJ 节点展开「更多参数」后是 `风格码 sref / 风格权重 sw /
+ * 贴近原始风格 raw / 美化强度 s / 种子 seed` 五个纯技术字段，界面上除了名字一个字都没有。
+ *
+ * 落地方式同模型说明：数据在这儿（产品知识、要随实测长期维护），vendor 补丁 3.19 通过
+ * 全局桥 `__FISHERAI_PARAM_HELP__(keys)` 取一段说明，插在高级参数区下方。
+ * 传 **keys** 而不是模型名：同名模型在不同通道上高级参数可能不同，只有确实声明了
+ * `mj_sref` 的模型才给说明，其余返回 ''（界面不画那一块）。
+ */
+export const PARAM_HELP_BRIDGE = '__FISHERAI_PARAM_HELP__';
+
+const MJ_PARAM_HELP =
+  '风格码 sref 填 Midjourney 的风格编号：纯数字，如 1675633177，多个用空格分隔，留空不用。'
+  + '它决定笔触、配色和整体调性，不决定画面里画什么。'
+  + 'sw 越大越贴近风格码（0 = 不写，上游默认 100），raw 让它更贴你的提示词，'
+  + 's 越大越艺术化，seed 填固定值便于对照、留空随机。'
+  + '数字码可从 srefs.co 一类风格码库挑。';
+
+/** keys = 当前模型声明的高级参数键；只有带 `mj_sref` 的模型才返回说明。 */
+export function paramHelpFor(keys: readonly string[] | null | undefined): string {
+  if (!Array.isArray(keys) || !keys.includes('mj_sref')) return '';
+  return MJ_PARAM_HELP;
+}
+
+/**
+ * 把参数说明挂到全局，供 vendor 补丁 3.19（canvasNodeControls 的高级参数区）调用。
+ * 与模型说明同样的 window / globalThis 双挂与幂等约定。
+ */
+export function installCanvasParamHelp(): { dispose: () => void } {
+  const targets: Array<Record<string, unknown>> = [];
+  const push = (target: unknown) => {
+    if (!target || typeof target !== 'object') return;
+    const holder = target as Record<string, unknown>;
+    if (!targets.includes(holder)) targets.push(holder);
+  };
+  if (typeof window !== 'undefined') push(window);
+  push(globalThis);
+  const installed: Array<[Record<string, unknown>, (keys: readonly string[]) => string]> = [];
+  const bridge = (keys: readonly string[]) => paramHelpFor(keys);
+  for (const holder of targets) {
+    if (typeof holder[PARAM_HELP_BRIDGE] === 'function') continue;
+    holder[PARAM_HELP_BRIDGE] = bridge;
+    installed.push([holder, bridge]);
+  }
+  return {
+    dispose() {
+      for (const [holder, fn] of installed.splice(0)) {
+        if (holder[PARAM_HELP_BRIDGE] === fn) delete holder[PARAM_HELP_BRIDGE];
+      }
+    },
+  };
+}
+
+/** 诊断/回归用：桥在不在、示例说明非空。 */
+export function paramHelpReport(): { installed: boolean; sample: string } {
+  const holders = [typeof window !== 'undefined' ? window : null, globalThis];
+  return {
+    installed: holders.some(
+      (holder) =>
+        Boolean(holder) &&
+        typeof (holder as unknown as Record<string, unknown>)[PARAM_HELP_BRIDGE] === 'function',
+    ),
+    sample: paramHelpFor(['mode', 'mj_sref']),
+  };
+}

@@ -388,6 +388,64 @@ console.log('\n=== 参考图：先 /files/upload 换公网直链，再放进 ima
 }
 
 // ---------------------------------------------------------------------------
+console.log('\n=== 结构化风格参数：拼 --xx 尾缀，空值不产出，手写重复跳过 ===');
+{
+  const styled = await generate({
+    projectId: 'proj-mj',
+    nodeId: 'n-mj-style',
+    prompt: 'ink bamboo forest',
+    imageModel: `${CHANNEL_LABEL} · ${MODEL_ID}`,
+    mj_sref: '1675633177',
+    mj_sw: 300,
+    mj_style_raw: true,
+    mj_s: 150,
+    mj_seed: 42,
+  });
+  check('带风格参数那次出图成功', styled.status === 200, `${styled.status} ${styled.body.slice(0, 120)}`);
+  const styledPrompt = lastSubmit()?.body?.prompt ?? '';
+  check('sref / sw / style raw / s / seed 拼进 prompt 尾部',
+    /--sref 1675633177/.test(styledPrompt) &&
+      /--sw 300/.test(styledPrompt) &&
+      /--style raw/.test(styledPrompt) &&
+      /--s 150/.test(styledPrompt) &&
+      /--seed 42/.test(styledPrompt),
+    styledPrompt.slice(0, 160));
+
+  const plain = await generate({
+    projectId: 'proj-mj',
+    prompt: 'ink bamboo forest',
+    imageModel: `${CHANNEL_LABEL} · ${MODEL_ID}`,
+    mj_sw: 0,
+    mj_s: 0,
+    mj_style_raw: false,
+  });
+  const plainPrompt = lastSubmit()?.body?.prompt ?? '';
+  check('0 / false / 空串不产出任何风格尾缀',
+    !/--(sref|sw|style|s|seed)\b/.test(plainPrompt), plainPrompt.slice(0, 120));
+
+  const dedup = await generate({
+    projectId: 'proj-mj',
+    prompt: 'ink bamboo forest --s 200',
+    imageModel: `${CHANNEL_LABEL} · ${MODEL_ID}`,
+    mj_s: 600,
+  });
+  const dedupPrompt = lastSubmit()?.body?.prompt ?? '';
+  check('手写已带 --s 时，结构化 s 不重复追加',
+    (dedupPrompt.match(/--s\b/g) ?? []).length === 1, dedupPrompt.slice(0, 120));
+
+  const bad = await generate({
+    projectId: 'proj-mj',
+    prompt: 'ink bamboo forest',
+    imageModel: `${CHANNEL_LABEL} · ${MODEL_ID}`,
+    mj_sref: 'https://example.com/style.png',
+  });
+  const badBody = JSON.parse(bad.body);
+  check('非法风格码（URL）→ 422 CHANNEL_MJ_SREF_INVALID',
+    bad.status === 422 && badBody.code === 'CHANNEL_MJ_SREF_INVALID',
+    `${bad.status} ${badBody.code}`);
+}
+
+// ---------------------------------------------------------------------------
 console.log('\n=== 失败形状：FAILURE / MODAL / 非图像节点 ===');
 {
   const failed = await generate({

@@ -77,17 +77,92 @@ export function CanvasAdvancedSettings(
                 )}
               </div>
               {parameter.type === 'slider' ? (
-                <input
-                  type="range"
-                  aria-label={parameter.label}
-                  min={parameter.min}
-                  max={max}
-                  step={parameter.step || 1}
-                  value={controlValue(value)}
-                  disabled={busy}
-                  onChange={numeric}
-                  className="w-full h-1 bg-[var(--af-surface-raised)] rounded-full appearance-none cursor-pointer accent-blue-500"
-                />
+                (() => {
+                  // dsh-aifisher-canvas v1.128：自绘轨道 / 进度 / 拇指（原生 range 只当透明交互层）。
+                  const from = Number(parameter.min ?? 0);
+                  const to = Number(max ?? 100);
+                  const current = Number(controlValue(value));
+                  const ratio =
+                    Number.isFinite(current) && Number.isFinite(to) && to > from
+                      ? Math.min(1, Math.max(0, (current - from) / (to - from)))
+                      : 0;
+                  const percent = (ratio * 100).toFixed(2) + '%';
+                  const travel = (ratio * 12).toFixed(2) + 'px';
+                  return (
+                    <div
+                      data-fisherai-slider
+                      style={{
+                        position: 'relative',
+                        width: '100%',
+                        height: '18px',
+                        display: 'flex',
+                        alignItems: 'center',
+                        opacity: busy ? 0.55 : 1,
+                      }}
+                    >
+                      <div
+                        style={{
+                          position: 'absolute',
+                          left: 0,
+                          right: 0,
+                          top: '50%',
+                          height: '4px',
+                          transform: 'translateY(-50%)',
+                          borderRadius: '999px',
+                          background: 'var(--af-border-control, rgba(255, 255, 255, 0.13))',
+                        }}
+                      />
+                      <div
+                        data-fisherai-slider-fill
+                        style={{
+                          position: 'absolute',
+                          left: 0,
+                          top: '50%',
+                          height: '4px',
+                          // 进度条铺到拇指**中心**（拇指 12px：中心 = ratio*(轨道宽-12)+6），
+                          // 这样 0 和 100% 两端都不会让拇指"挂在轨道外面"。
+                          width: 'calc(' + percent + ' - ' + travel + ' + 6px)',
+                          transform: 'translateY(-50%)',
+                          borderRadius: '999px',
+                          background: 'var(--af-focus, #5eead4)',
+                        }}
+                      />
+                      <div
+                        data-fisherai-slider-thumb
+                        style={{
+                          position: 'absolute',
+                          top: '50%',
+                          left: 'calc(' + percent + ' - ' + travel + ')',
+                          width: '12px',
+                          height: '12px',
+                          transform: 'translateY(-50%)',
+                          borderRadius: '999px',
+                          background: 'var(--af-focus, #5eead4)',
+                          boxShadow: '0 0 0 2px var(--af-surface, #15181f)',
+                        }}
+                      />
+                      <input
+                        type="range"
+                        aria-label={parameter.label}
+                        min={parameter.min}
+                        max={max}
+                        step={parameter.step || 1}
+                        value={controlValue(value)}
+                        disabled={busy}
+                        onChange={numeric}
+                        style={{
+                          position: 'absolute',
+                          inset: 0,
+                          width: '100%',
+                          height: '100%',
+                          margin: 0,
+                          opacity: 0,
+                          cursor: busy ? 'not-allowed' : 'pointer',
+                        }}
+                      />
+                    </div>
+                  );
+                })()
               ) : parameter.type === 'toggle' ? (
                 <button
                   type="button"
@@ -141,6 +216,35 @@ export function CanvasAdvancedSettings(
           );
         })}
       </div>
+      {(() => {
+        // dsh-aifisher-canvas v1.128：MJ 高级参数怎么填（表在 src/client/canvas/modelHints.ts）。
+        // 只有声明了 mj_sref 的模型才画；桥没装（或模型没这几个参数）就什么都不画。
+        const paramHelp = (globalThis as any).__FISHERAI_PARAM_HELP__?.(
+          (currentModel.advancedParams || []).map((parameter) => parameter.key),
+        );
+        if (typeof paramHelp !== 'string' || !paramHelp.trim()) return null;
+        if (isMidjourney && !showMore) return null;
+        return (
+          <div
+            data-fisherai-param-help
+            style={{
+              marginTop: '8px',
+              padding: '6px 8px',
+              borderRadius: '8px',
+              border: '1px solid rgba(94, 234, 212, 0.18)',
+              background: 'rgba(94, 234, 212, 0.06)',
+              color: 'var(--af-text-secondary)',
+              fontSize: '10px',
+              lineHeight: '15px',
+              whiteSpace: 'normal',
+              wordBreak: 'break-word',
+            }}
+          >
+            <span style={{ color: 'var(--af-text)', fontWeight: 700, marginRight: '4px' }}>参数说明</span>
+            {paramHelp.trim()}
+          </div>
+        );
+      })()}
       {isMidjourney &&
         currentModel.advancedParams &&
         currentModel.advancedParams.length > coreKeys.size && (

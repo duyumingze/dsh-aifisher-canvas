@@ -2268,8 +2268,10 @@ const LAST_MODEL_PATCHES = [
   },
   {
     file: 'src/stable/nodes/canvasNodeOperations.ts',
-    from: `  const updated = { ...original, ...patch };
-  if (updated.type === 'ComfyUI' && patch.comfyMode) {`,
+    // 锚点只取这一行：3.7a 的「扩图档位护栏（v1.126）」会紧接着它插入一段判断，
+    // 原来带 `if (updated.type === 'ComfyUI' …)` 那行的两行锚点在完整重生成时命中 0 次，
+    // 整条 vendor 流水线会直接抛错（2026-12-12 实测：`pnpm build` 卡在这一段）。
+    from: `  const updated = { ...original, ...patch };`,
     to: `  const updated = { ...original, ...patch };
   // dsh-aifisher-canvas（v1.40）：在节点上换模型就把这个模型记成「下一次新建节点的默认模型」。
   // 按字段名反推 kind 就够了（imageModel / videoModel / audioModel / textModel）。
@@ -2294,8 +2296,7 @@ const LAST_MODEL_PATCHES = [
         // 记忆层坏了不能拦住改模型
       }
     }
-  }
-  if (updated.type === 'ComfyUI' && patch.comfyMode) {`,
+  }`,
     why: '换模型时没有记账',
   },
   {
@@ -6329,6 +6330,52 @@ const MODEL_HINT_PATCHES = [
   console.log(`[vendor] 模型说明：${MODEL_HINT_PATCHES.length} 处（__FISHERAI_MODEL_HINT__ → 二级版本行）`);
 }
 
+// ---------------------------------------------------------------- 3.19) 参数说明（v1.128）
+/**
+ * 高级参数区里的「这些参数怎么填」。
+ *
+ * 用户原话（2026-12-12）：「mj 不是有一个风格码吗？现在我看不懂什么意思。在画布插件
+ * ui 里添加一个说明。」—— MJ 节点的高级参数（风格码 sref / 风格权重 sw / raw / s / seed）
+ * 界面上只有名字，没有一句话解释。
+ *
+ * 说明数据不在 vendor：画布侧 src/client/canvas/modelHints.ts 装桥
+ * `__FISHERAI_PARAM_HELP__(keys)`，这里只负责把返回值插到高级参数区下方。
+ * 桥没装、或该模型没声明 mj_sref 时返回 ''，这里就什么都不画（没有说明比说错强）。
+ */
+const PARAM_HELP_PATCHES = [
+  {
+    file: 'src/stable/nodes/canvasNodeControls.tsx',
+    from: "      {isMidjourney &&\n        currentModel.advancedParams &&\n        currentModel.advancedParams.length > coreKeys.size && (",
+    to: "      {(() => {\n        // dsh-aifisher-canvas v1.128：MJ 高级参数怎么填（表在 src/client/canvas/modelHints.ts）。\n        // 只有声明了 mj_sref 的模型才画；桥没装（或模型没这几个参数）就什么都不画。\n        const paramHelp = (globalThis as any).__FISHERAI_PARAM_HELP__?.(\n          (currentModel.advancedParams || []).map((parameter) => parameter.key),\n        );\n        if (typeof paramHelp !== 'string' || !paramHelp.trim()) return null;\n        if (isMidjourney && !showMore) return null;\n        return (\n          <div\n            data-fisherai-param-help\n            style={{\n              marginTop: '8px',\n              padding: '6px 8px',\n              borderRadius: '8px',\n              border: '1px solid rgba(94, 234, 212, 0.18)',\n              background: 'rgba(94, 234, 212, 0.06)',\n              color: 'var(--af-text-secondary)',\n              fontSize: '10px',\n              lineHeight: '15px',\n              whiteSpace: 'normal',\n              wordBreak: 'break-word',\n            }}\n          >\n            <span style={{ color: 'var(--af-text)', fontWeight: 700, marginRight: '4px' }}>参数说明</span>\n            {paramHelp.trim()}\n          </div>\n        );\n      })()}\n      {isMidjourney &&\n        currentModel.advancedParams &&\n        currentModel.advancedParams.length > coreKeys.size && (",
+    why: 'MJ 高级参数只有名字、没有说明（用户看不懂风格码）',
+  },
+];
+
+{
+  const problems = [];
+  for (const patch of PARAM_HELP_PATCHES) {
+    const target = path.join(VENDOR, patch.file);
+    if (!fs.existsSync(target)) {
+      problems.push(`${patch.file}（文件不存在）`);
+      continue;
+    }
+    const original = fs.readFileSync(target, 'utf8');
+    const hits = original.split(patch.from).length - 1;
+    if (hits !== 1) {
+      problems.push(`${patch.file}: ${patch.why} —— 锚点命中 ${hits} 次（预期 1 次）`);
+      continue;
+    }
+    fs.writeFileSync(target, original.split(patch.from).join(patch.to));
+  }
+  if (problems.length > 0) {
+    throw new Error(
+      `[vendor] 参数说明补丁没对齐（上游可能改了写法，请核对）：\n  - ${problems.join('\n  - ')}`,
+    );
+  }
+  console.log(`[vendor] 参数说明：${PARAM_HELP_PATCHES.length} 处（__FISHERAI_PARAM_HELP__ → 高级参数区）`);
+}
+
+
 // ---------------------------------------------------------------- 3.8ab) 组连线桥（v1.124）
 
 /**
@@ -6475,6 +6522,186 @@ const GROUP_LINK_APPLICATION_PATCHES = [
   }
   console.log(
     `[vendor] 节点组连线：${GROUP_LINK_APPLICATION_PATCHES.length} 处（组连线桥 → __FISHERAI_CANVAS_GROUP_LINK__）`,
+  );
+}
+
+// ---------------------------------------------------------------- 3.20) 滑块进度条 + MJ 默认保留 4 张（v1.128）
+
+/**
+ * 用户原话（2026-12-12）：**「现在看不见滑块的进度条，还有设置mj默认保留4张图」**。
+ *
+ * ① 滑杆：节点高级参数里的 `<input type="range">` 带 Tailwind `appearance-none` ——
+ *    vendor 想自己画轨道，但**从来没画过**。Chrome 在 `appearance: none` 下连原生轨道一起
+ *    关掉，只剩一个圆拇指；底色 `bg-[var(--af-surface-raised)]` 又与卡片底几乎同色，
+ *    于是「值走到哪了」完全看不出来（保留结果数 / 风格权重 sw / 美化强度 s……全是这样）。
+ *    做法：轨道、进度、拇指全部自己画，原生 input 只留一层**透明交互层**（拖拽 / 方向键 /
+ *    点轨道跳位都还走它，`aria-label` 与 `onChange` 原样保留）。
+ *
+ * ② 保留结果数默认 4：MJ 一个 Imagine 任务**固定返回 4 张候选**，`generateCount` 只决定
+ *    画布留几张（计费按任务，与张数无关）。以前默认 1，新节点每开一个都要手动拖一次，
+ *    留着另外三张没有任何代价。云通道那条在 `src/canvas-ui/canvas/CloudChannelModels.ts`
+ *    的 `buildMidjourneyParams`；vendor 里这条是内置的「Midjourney Imagine · API」。
+ *
+ * ③ 顺带补一个对齐缺口：新建节点时把模型声明的 `generateCount` 默认值**写进节点**。
+ *    界面滑杆显示的是参数表的 `default`，生成请求取的是 `node.generateCount`（缺省 1）——
+ *    两者只在「换模型」那条路上同步过（`mediaComposer.changeComposerModel`），新建节点这条
+ *    没有，于是「上一次用过 MJ」时新建的 MJ 节点会显示「保留结果数 4」却只留 1 张。
+ *    只对 `default > 1` 的模型写，其余模型行为一个字都不变。
+ */
+const SLIDER_AND_MJ_COUNT_PATCHES = [
+  {
+    file: 'src/stable/nodes/canvasNodeControls.tsx',
+    from: `              {parameter.type === 'slider' ? (
+                <input
+                  type="range"
+                  aria-label={parameter.label}
+                  min={parameter.min}
+                  max={max}
+                  step={parameter.step || 1}
+                  value={controlValue(value)}
+                  disabled={busy}
+                  onChange={numeric}
+                  className="w-full h-1 bg-[var(--af-surface-raised)] rounded-full appearance-none cursor-pointer accent-blue-500"
+                />`,
+    to: `              {parameter.type === 'slider' ? (
+                (() => {
+                  // dsh-aifisher-canvas v1.128：自绘轨道 / 进度 / 拇指（原生 range 只当透明交互层）。
+                  const from = Number(parameter.min ?? 0);
+                  const to = Number(max ?? 100);
+                  const current = Number(controlValue(value));
+                  const ratio =
+                    Number.isFinite(current) && Number.isFinite(to) && to > from
+                      ? Math.min(1, Math.max(0, (current - from) / (to - from)))
+                      : 0;
+                  const percent = (ratio * 100).toFixed(2) + '%';
+                  const travel = (ratio * 12).toFixed(2) + 'px';
+                  return (
+                    <div
+                      data-fisherai-slider
+                      style={{
+                        position: 'relative',
+                        width: '100%',
+                        height: '18px',
+                        display: 'flex',
+                        alignItems: 'center',
+                        opacity: busy ? 0.55 : 1,
+                      }}
+                    >
+                      <div
+                        style={{
+                          position: 'absolute',
+                          left: 0,
+                          right: 0,
+                          top: '50%',
+                          height: '4px',
+                          transform: 'translateY(-50%)',
+                          borderRadius: '999px',
+                          background: 'var(--af-border-control, rgba(255, 255, 255, 0.13))',
+                        }}
+                      />
+                      <div
+                        data-fisherai-slider-fill
+                        style={{
+                          position: 'absolute',
+                          left: 0,
+                          top: '50%',
+                          height: '4px',
+                          // 进度条铺到拇指**中心**（拇指 12px：中心 = ratio*(轨道宽-12)+6），
+                          // 这样 0 和 100% 两端都不会让拇指"挂在轨道外面"。
+                          width: 'calc(' + percent + ' - ' + travel + ' + 6px)',
+                          transform: 'translateY(-50%)',
+                          borderRadius: '999px',
+                          background: 'var(--af-focus, #5eead4)',
+                        }}
+                      />
+                      <div
+                        data-fisherai-slider-thumb
+                        style={{
+                          position: 'absolute',
+                          top: '50%',
+                          left: 'calc(' + percent + ' - ' + travel + ')',
+                          width: '12px',
+                          height: '12px',
+                          transform: 'translateY(-50%)',
+                          borderRadius: '999px',
+                          background: 'var(--af-focus, #5eead4)',
+                          boxShadow: '0 0 0 2px var(--af-surface, #15181f)',
+                        }}
+                      />
+                      <input
+                        type="range"
+                        aria-label={parameter.label}
+                        min={parameter.min}
+                        max={max}
+                        step={parameter.step || 1}
+                        value={controlValue(value)}
+                        disabled={busy}
+                        onChange={numeric}
+                        style={{
+                          position: 'absolute',
+                          inset: 0,
+                          width: '100%',
+                          height: '100%',
+                          margin: 0,
+                          opacity: 0,
+                          cursor: busy ? 'not-allowed' : 'pointer',
+                        }}
+                      />
+                    </div>
+                  );
+                })()`,
+    why: '滑杆只剩一个圆点、看不到值走到哪（用户看不见进度条）',
+  },
+  {
+    file: 'src/stable/nodes/canvasNodeOperations.ts',
+    from: `    if (upscaleRequested) Object.assign(node, { resolution: '1080p' });
+  }
+  return node;`,
+    to: `    if (upscaleRequested) Object.assign(node, { resolution: '1080p' });
+    // dsh-aifisher-canvas v1.128：模型声明的默认「生成数量」要真的落到节点上。
+    // 界面滑杆显示的是参数表里的 default，而生成请求取的是 node.generateCount（缺省 1）——
+    // 两者只在「换模型」那条路上同步过（mediaComposer.changeComposerModel），新建节点这条没有：
+    // 上一次用过 MJ 时新建的 MJ 节点会显示「保留结果数 4」却只留 1 张。
+    const defaultCount = selectedModel?.advancedParams?.find(
+      (parameter) => parameter.key === 'generateCount',
+    )?.default;
+    if (type === 'Image' && typeof defaultCount === 'number' && defaultCount > 1)
+      node.generateCount = defaultCount;
+  }
+  return node;`,
+    why: '新建节点的默认生成数量没写进节点（界面显示 4、请求只发 1）',
+  },
+  {
+    file: 'src/config/modelConfig.ts',
+    from: `            { key: 'generateCount', label: '保留结果数', type: 'slider', default: 1, min: 1, max: 4 },`,
+    to: `            { key: 'generateCount', label: '保留结果数', type: 'slider', default: 4, min: 1, max: 4 },`,
+    why: '内置 MJ 的「保留结果数」默认 1（一个任务固定回 4 张，默认全留下）',
+  },
+];
+
+{
+  const problems = [];
+  for (const patch of SLIDER_AND_MJ_COUNT_PATCHES) {
+    const target = path.join(VENDOR, patch.file);
+    if (!fs.existsSync(target)) {
+      problems.push(`${patch.file}（文件不存在）`);
+      continue;
+    }
+    const original = fs.readFileSync(target, 'utf8');
+    const hits = original.split(patch.from).length - 1;
+    if (hits !== 1) {
+      problems.push(`${patch.file}: ${patch.why} —— 锚点命中 ${hits} 次（预期 1 次）`);
+      continue;
+    }
+    fs.writeFileSync(target, original.split(patch.from).join(patch.to));
+  }
+  if (problems.length > 0) {
+    throw new Error(
+      `[vendor] 滑块进度条 / MJ 保留结果数补丁没对齐（上游可能改了写法，请核对）：\n  - ${problems.join('\n  - ')}`,
+    );
+  }
+  console.log(
+    `[vendor] 滑块进度条 + MJ 默认 4 张：${SLIDER_AND_MJ_COUNT_PATCHES.length} 处（自绘轨道 / 节点默认值 / 内置模型默认值）`,
   );
 }
 

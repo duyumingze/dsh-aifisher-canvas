@@ -6,6 +6,55 @@
 > 对不上的（v1.70–v1.76 调色面板迭代、v1.82–v1.83 整页扩图）按批次合并并保留日期，
 > 不再写「未发布」这种既不是版本也不是日期的标题。
 
+## v1.128.0 — 2026-12-12
+
+### 新：MJ 节点的高级参数（风格码 sref / 风格权重 sw / raw / 美化强度 s / 种子 seed）+「参数说明」
+
+用户原话（2026-12-12）：**「mj 不是有一个风格码吗？现在我看不懂什么意思。在画布插件 ui 里添加一个说明。」**
+
+1. 节点「更多参数」里新增 `风格码 sref`（纯数字，多码空格分隔）、`风格权重 sw`（0–1000）、
+   `贴近原始风格 raw`（开关）、`美化强度 s`（0–1000）、`种子 seed`（留位）。host 提交前把有值的
+   字段拼成 `--sref / --sw / --style raw / --s / --seed` 尾缀；`0 / 空串 / false` 一个都不产出，
+   用户手写已带同名旗标时跳过不重复；非法 sref（URL 之类）→ 422 `CHANNEL_MJ_SREF_INVALID`。
+2. 高级参数区下方多一块「参数说明」：讲清 sref 是什么、sw/raw/s/seed 各管什么、码从哪来。
+   数据在 `src/client/canvas/modelHints.ts`，vendor 补丁 3.19 通过桥
+   `__FISHERAI_PARAM_HELP__(keys)` 取；只有声明了 `mj_sref` 的模型才画（认不出来就不画，不给错话）。
+3. 实测分级（同一天）：`--sref/--sw/--style raw/--s` 生效；`--seed` 本网关是否接受**未实测**，字段先留位；
+   `--no` 接受但不执行、`--oref` 无增益、`--cref` 硬失败 —— 这三类刻意不做字段。
+
+### 修：滑杆「看不见进度条」（轨道/进度/拇指全部自绘）
+
+用户原话（2026-12-12）：**「现在看不见滑块的进度条」**。
+
+病根：节点高级参数里的滑杆是 `<input type="range">` + Tailwind `appearance-none` —— vendor 想自己
+画轨道但**从来没画过**。Chrome 在 `appearance:none` 下连原生轨道一起关掉，只剩一个圆拇指；底色
+`bg-[var(--af-surface-raised)]` 又与卡片底几乎同色，于是「值走到哪了」完全看不出来（保留结果数 /
+风格权重 sw / 美化强度 s 全是这样）。
+
+现在轨道（`--af-border-control`）、进度条（`--af-focus` 青色）、拇指三层全部自绘，宽度 =
+`(值-min)/(max-min)`，拇指贴着进度条右端；原生 input 降为**透明交互层**（拖动 / 方向键 / 点轨道
+跳位都还走它，`aria-label` 与 `onChange` 原样保留）。vendor 补丁 3.20。
+
+### 改：MJ「保留结果数」默认 4 张
+
+用户原话（2026-12-12）：**「还有设置 mj 默认保留 4 张图」**。
+
+MJ 一个 Imagine 任务**固定返回 4 张候选**，`generateCount` 只决定画布留几张（计费按任务，与张数
+无关），默认 1 意味着每开一个新节点都要手动拖一次。改成默认 4：云通道条目在
+`CloudChannelModels.buildMidjourneyParams`，vendor 内置的「Midjourney Imagine · API」同步改。
+
+顺带补一个对齐缺口：新建节点时把模型声明的 `generateCount` 默认值**写进节点**。界面滑杆显示的是
+参数表里的 `default`，而生成请求取的是 `node.generateCount`（缺省 1）—— 两者原来只在「换模型」
+那条路同步过，于是「上一次用过 MJ」时新建的 MJ 节点会显示 4、实际只留 1 张。只对 `default > 1`
+的模型写，其余模型行为不变。
+
+回归：`test-canvas-model-hints` **41** 项（新增滑杆三层结构、vendor 补丁 3.20 锚点、MJ 条目
+`generateCount.default === 4`）；`test-cloud-channels-midjourney` 62 项全绿；全量 **66 套 3900 项**，
+唯一的红是 `test-canvas-markdown` 的 `getClientRects`（本机 jsdom 既有环境问题，单跑 70/70 全绿、
+本次没碰那段）；契约 21/21、smoke 59/59、typecheck 0 error。真机 `verify:slider`（headless Chrome +
+CDP）量真实像素：轨道有底色、值 2 时进度条停在 1/3、点 90% 处变 4 并铺满、节点数据写回 4、
+没存过值的节点显示默认 4；截图 `docs/shots/mj-slider-track.png`。
+
 ## v1.127.0 — 2026-12-12
 
 ### 新：扩图页的「缩放」滑块（锚点就是上面那格「原图位置」）

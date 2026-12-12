@@ -199,8 +199,10 @@ function buildMidjourneyParams(mj?: ChannelMjProfileLike) {
       key: 'generateCount',
       label: '保留结果数',
       type: 'slider',
-      default: 1,
-      // 一个任务固定 4 张候选，选 4 = 全留下（upscale 这类只回 1 张，多选也无害）
+      // 一个任务固定 4 张候选，默认 4 = 全留下（upscale 这类只回 1 张，多选也无害）。
+      // 2026-12-12 用户原话：「设置 mj 默认保留 4 张图」——「保留结果数」只决定画布留几张，
+      // 计费按任务与张数无关，所以默认值没理由不是 4（以前默认 1，新节点每开一个都得手动拖）。
+      default: 4,
       min: 1,
       max: 4,
     },
@@ -220,6 +222,50 @@ function buildMidjourneyParams(mj?: ChannelMjProfileLike) {
         { label: 'V5.2', value: '5.2' },
         { label: 'V5.1', value: '5.1' },
       ],
+    });
+    /**
+     * 风格/美化参数（2026-12-12 实测分级后做进字段）：
+     * sref / sw / style raw / s 透传生效；seed 留位（本网关是否接受尚未实测）。
+     * --no（接受不执行）、--oref/--cref（无增益/硬失败）按 backlog 结论不进字段。
+     * 0 / 空 / false 都表示「不写这个参数」，host 侧判空后才拼 `--xx` 尾缀。
+     */
+    params.push({
+      key: 'mj_sref',
+      label: '风格码 sref',
+      type: 'text',
+      placeholder: '数字码，多码空格分隔，留空不用',
+    });
+    params.push({
+      key: 'mj_sw',
+      label: '风格权重 sw',
+      type: 'slider',
+      default: 0,
+      min: 0,
+      max: 1000,
+      step: 10,
+    });
+    params.push({
+      key: 'mj_style_raw',
+      label: '贴近原始风格 raw',
+      type: 'toggle',
+      default: false,
+    });
+    params.push({
+      key: 'mj_s',
+      label: '美化强度 s',
+      type: 'slider',
+      default: 0,
+      min: 0,
+      max: 1000,
+      step: 10,
+    });
+    params.push({
+      key: 'mj_seed',
+      label: '种子 seed（留空随机）',
+      type: 'number',
+      min: 0,
+      max: 4294967295,
+      step: 1,
     });
   }
   params.push({

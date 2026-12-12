@@ -540,10 +540,14 @@ export type {
  */
 export {
   installCanvasModelHints,
+  installCanvasParamHelp,
   MODEL_HINT_BRIDGE,
   MODEL_HINT_RULES,
+  PARAM_HELP_BRIDGE,
   modelHintFor,
   modelHintReport,
+  paramHelpFor,
+  paramHelpReport,
 } from './modelHints';
 export type { ModelHintRule } from './modelHints';
 
@@ -657,6 +661,17 @@ export type {
   FrameLayoutOptions,
   FrameRect,
 } from '../../canvas-ui/canvas/CanvasFrameLayout';
+
+/**
+ * 排查用 / 回归用：自配通道 → 四个 composer 的模型条目（v1.128 起对外暴露）。
+ *
+ * 为了在**构建产物**上直接验「MJ 条目上那个『保留结果数』滑杆的默认值」——
+ * 用户 2026-12-12：「设置 mj 默认保留 4 张图」。这条默认值在
+ * `CloudChannelModels.buildMidjourneyParams` 里，而真正决定画布保留几张的是它被 vendor
+ * 参数表吃进去的值；只断言源码里有 `default: 4` 太脆（可能是别的模型），所以这里把
+ * 纯函数本身交出来，回归直接喂一条假通道读回来。
+ */
+export { buildChannelModelEntries } from '../../canvas-ui/canvas/CloudChannelModels';
 
 /**
  * 排查用 / 回归用：自配通道视频条目的「输入上限」纯逻辑（v1.65）。

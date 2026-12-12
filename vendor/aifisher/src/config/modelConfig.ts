@@ -1311,7 +1311,7 @@ export const IMAGE_MODELS = [
             'text-to-image': { url: 'https://api.work-fisher.com/v1/midjourney/generations', model: 'midjourney-imagine' }
         },
         advancedParams: [
-            { key: 'generateCount', label: '保留结果数', type: 'slider', default: 1, min: 1, max: 4 },
+            { key: 'generateCount', label: '保留结果数', type: 'slider', default: 4, min: 1, max: 4 },
             {
                 key: 'version', label: '模型版本', type: 'select', default: '8.2', options: [
                     { label: 'V8.2', value: '8.2' },

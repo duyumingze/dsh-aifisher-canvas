@@ -133,7 +133,8 @@ locks 定妆/定版节点（生成出图）
 
 改动 schema 时升 `schema` 版本（`canvas-shots/v2`），并同步：
 `docs/skill-canvas-adapter-storyboard.md`、`docs/skill-canvas-adapter-assets.md`、
-`docs/skill-canvas-adapter-worldbuilding.md`、`scripts/build-canvas-skills.mjs`。
+`docs/skill-canvas-adapter-worldbuilding.md`、`docs/skill-canvas-adapter-image-studio.md`、
+`scripts/build-canvas-skills.mjs`。
 
 ## 10. 已知的接入方
 
@@ -142,6 +143,9 @@ locks 定妆/定版节点（生成出图）
 | `storyboard-director` | `locks` + `shots`（每镜一图/视频） | 引用角色/场景锚点 |
 | `character-analyzer` | 只有 `locks`（`shots: []`） | 产出 `锚点·角色NN` / `锚点·场景NN` / `道具·NN` |
 | `worldbuilding-moke` | 九张世界概览 → `shots` 1–9 | **默认不挂**，只在同一居民/地点重复出现时挂；编号与上面两个技能共用 |
+| `image-studio-orchestrator` | **不产 shots**：消费上面的 `locks`/`shots`，派生成 `canvas-gen/v1`（模型/参数/参考图/批次） | 把 `locks` 当参考图连线来源；自己不定锚点、不占镜头号 |
+
+生图调度这一层有独立契约：`docs/canvas-gen-contract.md`（`canvas-gen/v1`，管「用谁、配什么参数、连哪几张图、先跑哪批」）。两者可以出现在同一份文档末尾的两个围栏里：先 `canvas-shots/v1`、后 `canvas-gen/v1`。
 
 `worldbuilding-moke` 的源件来自 MOKE 藏经阁（name 是 `MOKEAIGC-V017` 这类版本号），由
 `build-canvas-skills.mjs` 的 `name` 覆盖归一成 `worldbuilding-moke`，跨版本稳定。

@@ -2840,7 +2840,10 @@ export function buildChannelPayload(input: {
     if (spec && spec.action) {
       return midjourneyActionPayload({ spec, body, images, ...(input.mjTask ? { mjTask: input.mjTask } : {}) });
     }
-    const payload: Record<string, unknown> = { model: 'midjourney', prompt };
+    const payload: Record<string, unknown> = {
+      model: 'midjourney',
+      prompt: applyMjStyleSuffix(prompt, body),
+    };
     const ratio = channelAspectRatio(body);
     if (ratio) payload.size = ratio;
     const version = typeof body?.version === 'string' ? body.version.trim() : '';
@@ -3441,7 +3444,7 @@ export function midjourneyActionPayload(input: {
     if (Number.isFinite(ratio) && ratio > 0) payload.zoom_ratio = ratio;
   }
 
-  if (spec.prompt === 'required') payload.prompt = clampMjPrompt(prompt);
+  if (spec.prompt === 'required') payload.prompt = clampMjPrompt(applyMjStyleSuffix(prompt, body));
   if (spec.id === 'midjourney-blend') {
     // blend 不收 prompt，比例优先 size（自由比例），没有就给三档 dimensions
     const ratio = channelAspectRatio(body);
@@ -3473,6 +3476,62 @@ function clampMjPrompt(prompt: string): string {
     'CHANNEL_MJ_PROMPT_TOO_LONG',
     '把负面词/风格串收短一些（MJ 的 --ar / --v 这类参数也算在长度里）。',
   );
+}
+
+/**
+ * MJ 节点上的结构化风格参数 → `--xx` 尾缀片段。
+ *
+ * 实测分级（2026-12-12，见 skill references/midjourney.md 参数透传分级表）：
+ * 生效：`--sref`（固定数字码）/ `--sw` / `--style raw` / `--s`；
+ * 留位：`--seed`（本网关是否接受尚未实测）；
+ * 不进字段：`--no`（接受但不执行）、`--oref` / `--cref`（无增益 / 硬失败）。
+ * 0 / 空串 / false 一律不产出片段，避免把默认值变成 `--sw 0` 这类噪声参数。
+ */
+function midjourneyStyleSuffix(body: Record<string, unknown> | null): string[] {
+  const out: string[] = [];
+  if (!body) return out;
+
+  const sref = typeof body.mj_sref === 'string' ? body.mj_sref.trim() : '';
+  if (sref) {
+    const codes = sref.split(/\s+/).filter(Boolean);
+    if (codes.some((code) => !/^\d+$/.test(code))) {
+      throw new ChannelRequestError(
+        '风格码只填数字编号（多个码用空格分隔）；图片 URL 作风格参考暂不支持。',
+        422,
+        'CHANNEL_MJ_SREF_INVALID',
+        '在节点「风格码 sref」里填 sref 数字码（如 1675633177），别贴链接。',
+      );
+    }
+    out.push(`--sref ${codes.join(' ')}`);
+  }
+
+  const sw = Number(body.mj_sw);
+  if (Number.isFinite(sw) && sw > 0) out.push(`--sw ${Math.trunc(sw)}`);
+
+  if (body.mj_style_raw === true) out.push('--style raw');
+
+  const stylize = Number(body.mj_s);
+  if (Number.isFinite(stylize) && stylize > 0) out.push(`--s ${Math.trunc(stylize)}`);
+
+  const seed = Number(body.mj_seed);
+  if (Number.isFinite(seed) && seed > 0) out.push(`--seed ${Math.trunc(seed)}`);
+
+  return out;
+}
+
+/** 手写提示词尾部是否已经带了某个 MJ 旗标（避免结构化字段再拼一遍造成重复参数）。 */
+function promptHasMjFlag(prompt: string, flag: string): boolean {
+  return new RegExp(`--${flag}(?=\\s|$)`).test(prompt);
+}
+
+/** 把结构化风格参数拼到提示词尾部；手写已带同名旗标时跳过该字段。 */
+function applyMjStyleSuffix(prompt: string, body: Record<string, unknown> | null): string {
+  const suffix = midjourneyStyleSuffix(body).filter((frag) => {
+    const head = frag.slice(2).split(/\s+/)[0];
+    const key = head === 'style' ? 'style' : head;
+    return !promptHasMjFlag(prompt, key);
+  });
+  return [prompt.trim(), ...suffix].filter(Boolean).join(' ');
 }
 
 

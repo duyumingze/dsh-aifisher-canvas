@@ -4,13 +4,16 @@
  * 用户原话（2026-12-01）：
  *   「现在有一些痛点，这么多模型，我不知道它的优点是什么，在选择模型的时候简单介绍一下」
  *
- * 这条用例守四件事：
+ * 这条用例守五件事：
  *   A. **纯逻辑**（跑在构建产物上）：说明表取的是**具体那一条**（H3 武戏 ≠ H3 通用、
  *      MJ · Upscale ≠ MJ · Imagine）、认不出来的模型回空串（宁可没有，也不给错的），
  *      以及 vendor 目录里画布会列出的那批模型**逐条都有说明**（漏一个就是未来的空洞）。
  *   B. **画布内真行为**：真点开模型下拉 → 二级版本行里真的多出一行说明文字；
  *      没登记的模型**没有**那一行（不是空 div）。
  *   C. **产物 / 补丁存在性**：桥在、vendor 补丁真的落进源码、产物里带属性名。
+ *   D. **参数说明**（v1.128）：带 `mj_sref` 的模型有「风格码怎么填」，其余模型返回空串。
+ *   E. **MJ「保留结果数」默认 4**（v1.128，用户原话「设置 mj 默认保留 4 张图」）：
+ *      直接喂一条假通道读构建产物里的模型条目，断言 `generateCount.default === 4`。
  *
  * 用法：node scripts/test-canvas-model-hints.mjs    （需要先 build）
  */
@@ -389,6 +392,113 @@ console.log('\n=== C) 产物 / vendor 补丁 ===');
   check('vendor 补丁 3.17 是「有才画」：桥没装或没登记的模型直接跳过',
     /if \(typeof modelHint === 'string' && modelHint\.trim\(\)\)/.test(picker),
     'guard');
+
+  // v1.128：MJ 高级参数说明（用户 2026-12-12：「mj 不是有一个风格码吗？现在我看不懂什么意思」）
+  check('画布产物里有参数说明桥与说明块属性',
+    bundle.includes('__FISHERAI_PARAM_HELP__') && bundle.includes('data-fisherai-param-help'));
+  const controls = readFileSync(
+    join(process.cwd(), 'vendor/aifisher/src/stable/nodes/canvasNodeControls.tsx'),
+    'utf8',
+  );
+  check('vendor 补丁 3.19：高级参数区插说明（读桥 → 有才画）',
+    controls.includes('__FISHERAI_PARAM_HELP__') &&
+      controls.includes('data-fisherai-param-help') &&
+      /paramHelp\.trim\(\)/.test(controls),
+    controls.includes('__FISHERAI_PARAM_HELP__') ? 'ok' : '补丁缺失');
+  check('vendor 补丁 3.19 把参数键数组交给桥（不是靠模型名猜）',
+    /__FISHERAI_PARAM_HELP__\?\.\(/.test(controls) && /map\(\(parameter\) => parameter\.key\)/.test(controls),
+    'keys');
+
+  // v1.128：滑块进度条（用户 2026-12-12：「现在看不见滑块的进度条」）
+  check('vendor 补丁 3.20：滑杆自绘轨道 / 进度 / 拇指（原生 input 降为透明交互层）',
+    controls.includes('data-fisherai-slider-fill') &&
+      controls.includes('data-fisherai-slider-thumb') &&
+      /opacity: 0/.test(controls),
+    controls.includes('data-fisherai-slider-fill') ? 'ok' : '补丁缺失');
+  check('vendor 补丁 3.20 把「只有一个圆点」的旧写法删干净（appearance-none + 近似底色）',
+    !controls.includes('bg-[var(--af-surface-raised)] rounded-full appearance-none'),
+    'old-slider');
+  check('画布产物里带滑杆进度层与拇指的属性名',
+    bundle.includes('data-fisherai-slider-fill') && bundle.includes('data-fisherai-slider-thumb'));
+
+  const operations = readFileSync(
+    join(process.cwd(), 'vendor/aifisher/src/stable/nodes/canvasNodeOperations.ts'),
+    'utf8',
+  );
+  check('vendor 补丁 3.20：新建节点把模型的默认生成数量写进节点（否则界面 4、请求 1）',
+    /defaultCount\s*=\s*selectedModel\?\.advancedParams\?\.find/.test(operations) &&
+      /defaultCount > 1\)\s*\n\s*node\.generateCount = defaultCount/.test(operations),
+    operations.includes('defaultCount') ? 'ok' : '补丁缺失');
+  const modelConfig = readFileSync(
+    join(process.cwd(), 'vendor/aifisher/src/config/modelConfig.ts'),
+    'utf8',
+  );
+  check('内置 MJ 的「保留结果数」也是默认 4',
+    /label: '保留结果数', type: 'slider', default: 4/.test(modelConfig),
+    'builtin-default');
+}
+
+// ---------------------------------------------------------------- D) 参数说明（v1.128）
+console.log('\n=== D) 参数说明：MJ 风格码怎么填 ===');
+{
+  const { paramHelpFor, paramHelpReport, PARAM_HELP_BRIDGE, installCanvasParamHelp } = canvasApp;
+  const mjKeys = [
+    'mode', 'resolution', 'aspectRatio', 'generateCount', 'version',
+    'mj_sref', 'mj_sw', 'mj_style_raw', 'mj_s', 'mj_seed', 'speed',
+  ];
+  const text = paramHelpFor(mjKeys);
+  check('带 mj_sref 的模型有说明（讲清 sref 是什么，并解释 sw/raw/s/seed）',
+    /风格码/.test(text) && /sw/.test(text) && /raw/.test(text) && /seed/.test(text),
+    text.slice(0, 44) + '…');
+  check('没有 mj_sref 的模型返回空串（界面不画说明块）',
+    paramHelpFor(['mode', 'quality']) === '' && paramHelpFor([]) === '' && paramHelpFor(null) === '');
+  check('参数说明桥 window 与 globalThis 各一份',
+    typeof window[PARAM_HELP_BRIDGE] === 'function' &&
+      typeof globalThis[PARAM_HELP_BRIDGE] === 'function',
+    `${typeof window[PARAM_HELP_BRIDGE]}/${typeof globalThis[PARAM_HELP_BRIDGE]}`);
+  check('挂载后报告 installed=true 且示例说明非空',
+    paramHelpReport().installed && paramHelpReport().sample.length > 20,
+    JSON.stringify({ installed: paramHelpReport().installed, sample: paramHelpReport().sample.slice(0, 18) }));
+  const againHelp = installCanvasParamHelp();
+  againHelp.dispose();
+  check('重复安装参数说明桥幂等：撤销多装的那份不会把画布的桥摘掉',
+    paramHelpReport().installed === true,
+    JSON.stringify(paramHelpReport()));
+}
+
+// ---------------------------------------------------------------- E) MJ「保留结果数」默认 4（v1.128）
+console.log('\n=== E) Midjourney「保留结果数」默认 4 ===');
+{
+  // 喂一条假通道（与本机 zzai-mj 同形），直接读构建产物里的条目，
+  // 而不是断言源码文本 —— 默认值最终要进 vendor 参数表，读回来才算数。
+  const entries = canvasApp.buildChannelModelEntries([
+    {
+      id: 'zzai-mj',
+      label: 'ZZAI Midjourney',
+      dialectDetected: 'midjourney',
+      models: [
+        {
+          id: 'midjourney-imagine',
+          kind: 'image',
+          label: 'MJ · Imagine 文生图',
+          mjProfile: { id: 'midjourney-imagine', action: '', label: 'Imagine' },
+        },
+      ],
+    },
+  ]);
+  const entry = entries.image.find((item) => item.name === 'MJ · Imagine 文生图');
+  const params = entry?.advancedParams ?? [];
+  const count = params.find((parameter) => parameter.key === 'generateCount');
+  check('MJ Imagine 条目存在且带 advancedParams（滑杆不是被清空）',
+    Boolean(entry) && params.length > 0,
+    JSON.stringify({ name: entry?.name, params: params.map((parameter) => parameter.key) }));
+  check('「保留结果数」默认 4 / 范围 1–4（一个任务固定回 4 张，计费按任务）',
+    count?.default === 4 && count?.min === 1 && count?.max === 4,
+    JSON.stringify(count));
+  check('版本 / 速度这些老参数还在（改默认值没碰别的）',
+    params.some((parameter) => parameter.key === 'version') &&
+      params.some((parameter) => parameter.key === 'speed'),
+    JSON.stringify(params.map((parameter) => parameter.key)));
 }
 
 try {

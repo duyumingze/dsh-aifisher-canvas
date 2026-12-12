@@ -1,12 +1,14 @@
 #!/usr/bin/env node
 /**
- * 把「小墨」创作技能改造成画布可用的技能包（画布适配输出契约 canvas-shots/v1）。
+ * 把「创作 / 调度」类技能改造成画布可用的技能包（画布适配输出契约）。
  *
- * 做法：原文一字不改地保留在正文，只做两件事
+ * 做法：原文一字不改地保留在正文，只做三件事
  *   ① 重写 frontmatter：只留 name / description（官方 provider 的扁平子集；原文件的
  *      triggers / agent_created / version 不是 provider 认识的键，留着有被整条拒绝的风险）；
  *      description 末尾追加画布版标记，供模型在选择技能时看到。
  *   ② 正文末尾追加 docs/skill-canvas-adapter-*.md 的适配层（该层自带「本节优先」裁决）。
+ *   ③ 源是**目录**时（带 references/ 等多文件技能），把该目录里的附属文件原样复制到产物，
+ *      只重写 SKILL.md —— 否则装完 SKILL.md 里的 references/xxx.md 链接全是断的。
  *
  * 源的 name 不在 kebab-case 时可在条目上写 `name` 覆盖（MOKE 出的原件用 MOKEAIGC-V017
  * 这类版本号式名字，直接当技能名既不好用、也不符合 provider 的命名校验）。
@@ -14,11 +16,12 @@
  * 用法：
  *   node scripts/build-canvas-skills.mjs                 # 输出到 .dsh-tmp/skills（暂存）
  *   node scripts/build-canvas-skills.mjs --out <dir>     # 输出到指定目录（如 ~/.dsh/skills）
+ *   node scripts/build-canvas-skills.mjs --only <name>   # 只重建一个（不动其它同目录技能）
  *
  * 源文件路径可用环境变量覆盖：
- *   XIAOMO_STORYBOARD_SRC / XIAOMO_ASSETS_SRC / MOKE_WORLDBUILDING_SRC。
+ *   XIAOMO_STORYBOARD_SRC / XIAOMO_ASSETS_SRC / MOKE_WORLDBUILDING_SRC / IDEA_TO_SCRIPT_SRC / IMAGE_STUDIO_SRC。
  */
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
@@ -43,6 +46,23 @@ const SOURCES = [
     adapter: 'docs/skill-canvas-adapter-worldbuilding.md',
     name: 'worldbuilding-moke',
     suffix: '（画布版：文末追加 canvas-shots/v1 机读块，九张概览落成「镜头 NN」、默认不挂锚点、锚点命名与分镜/资产技能共用）',
+  },
+  {
+    // 剧本阶段（本项目自建）：只给 style + 道具·NN，shots 恒空、不占镜头号。
+    // 2026-12-12 从已构建产物里把适配层还原成 docs/skill-canvas-adapter-script.md，补回可复现性。
+    src: process.env.IDEA_TO_SCRIPT_SRC
+      ?? 'E:/AllAssets/Skill/原件/idea-to-script/SKILL.md',
+    adapter: 'docs/skill-canvas-adapter-script.md',
+    suffix: '（画布版：文末追加 canvas-shots/v1 机读块，只给 style 与「道具·NN」物象锚点、不给镜头编号，镜头交 storyboard-director）',
+  },
+  {
+    // 生图调度技能：自带 references/ 五个档案（模型名册 / MJ / g 系 / 香蕉 / 配方卡）+ 画布执行手册，
+    // 所以走目录复制，只重写 SKILL.md。适配层输出 canvas-gen/v1 派发单（见 docs/canvas-gen-contract.md）。
+    src: process.env.IMAGE_STUDIO_SRC
+      ?? 'E:/AllAssets/Skill/原件/image-studio-orchestrator/SKILL.md',
+    adapter: 'docs/skill-canvas-adapter-image-studio.md',
+    copyDirs: ['references'],
+    suffix: '（画布版：文末追加 canvas-gen/v1 派发单，模型名与参数以画布 models 实查为准、参考图走上游连线；执行动作见 references/canvas-execution.md）',
   },
 ];
 
@@ -88,7 +108,7 @@ function yamlQuote(value) {
   return `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
 }
 
-function buildOne(entry, outDir) {
+function readSource(entry) {
   const absSrc = path.resolve(entry.src);
   let text;
   try {
@@ -100,38 +120,67 @@ function buildOne(entry, outDir) {
   const { meta, body } = splitFrontmatter(text.replace(/^\uFEFF/, ''), label);
   const name = entry.name ?? unquote(readField(meta, 'name', label));
   const description = unquote(readField(meta, 'description', label));
-  const adapter = readFileSync(path.join(ROOT, entry.adapter), 'utf8').trim();
-
   if (!/^[a-z0-9][a-z0-9-]*$/.test(name)) fail(`${label}：name「${name}」不是 kebab-case`);
+  return { absSrc, label, name, description, body };
+}
 
+/** 目录型源：把 SKILL.md 同级的附属目录原样拷进产物（只拷白名单目录，避免把笔记也装进去）。 */
+function copySiblingDirs(entry, source, outDir) {
+  if (!entry.copyDirs?.length) return [];
+  const srcDir = path.dirname(source.absSrc);
+  const copied = [];
+  for (const dirName of entry.copyDirs) {
+    const from = path.join(srcDir, dirName);
+    if (!existsSync(from) || !statSync(from).isDirectory()) {
+      fail(`${source.label}：声明了 copyDirs:['${dirName}']，但同目录下没有这个文件夹（${from}）`);
+    }
+    const to = path.join(outDir, source.name, dirName);
+    cpSync(from, to, { recursive: true });
+    copied.push(...readdirSync(from).map((file) => `${dirName}/${file}`));
+  }
+  return copied;
+}
+
+function buildOne(entry, source, outDir) {
+  const adapter = readFileSync(path.join(ROOT, entry.adapter), 'utf8').trim();
   const frontmatter = [
     '---',
-    `name: ${name}`,
-    `description: ${yamlQuote(`${description}${entry.suffix}`)}`,
+    `name: ${source.name}`,
+    `description: ${yamlQuote(`${source.description}${entry.suffix}`)}`,
     '---',
     '',
   ].join('\n');
 
-  const content = `${frontmatter}${body.trimEnd()}\n\n---\n\n${adapter}\n`;
-  const dir = path.join(outDir, name);
+  const content = `${frontmatter}${source.body.trimEnd()}\n\n---\n\n${adapter}\n`;
+  const dir = path.join(outDir, source.name);
   mkdirSync(dir, { recursive: true });
-  const out = path.join(dir, 'SKILL.md');
-  writeFileSync(out, content, 'utf8');
-  return { name, out, bytes: Buffer.byteLength(content, 'utf8') };
+  writeFileSync(path.join(dir, 'SKILL.md'), content, 'utf8');
+  const copied = copySiblingDirs(entry, source, outDir);
+  return { name: source.name, out: path.join(dir, 'SKILL.md'), bytes: Buffer.byteLength(content, 'utf8'), copied };
 }
 
-function parseOutDir(argv) {
-  const index = argv.indexOf('--out');
-  if (index === -1) return path.join(ROOT, '.dsh-tmp', 'skills');
-  const value = argv[index + 1];
-  if (!value) fail('--out 后面要跟目录');
-  return path.resolve(value);
+function parseArgs(argv) {
+  const outIndex = argv.indexOf('--out');
+  const outDir = outIndex === -1 ? path.join(ROOT, '.dsh-tmp', 'skills') : path.resolve(argv[outIndex + 1] ?? fail('--out 后面要跟目录'));
+  const onlyIndex = argv.indexOf('--only');
+  const only = onlyIndex === -1 ? '' : (argv[onlyIndex + 1] ?? fail('--only 后面要跟技能名'));
+  return { outDir, only };
 }
 
-const outDir = parseOutDir(process.argv.slice(2));
+const { outDir, only } = parseArgs(process.argv.slice(2));
+const sources = SOURCES.map((entry) => ({ entry, source: readSource(entry) }));
+
+if (only) {
+  const picked = sources.filter(({ source }) => source.name === only);
+  if (picked.length === 0) fail(`--only「${only}」没有匹配的条目；可选：${sources.map(({ source }) => source.name).join(' / ')}`);
+  sources.length = 0;
+  sources.push(...picked);
+}
+
 mkdirSync(outDir, { recursive: true });
-for (const entry of SOURCES) {
-  const result = buildOne(entry, outDir);
-  console.log(`✓ ${result.name} → ${result.out}（${(result.bytes / 1024).toFixed(1)} KB）`);
+for (const { entry, source } of sources) {
+  const result = buildOne(entry, source, outDir);
+  const refs = result.copied.length ? `，附带 ${result.copied.length} 个文件（${result.copied.join('、')}）` : '';
+  console.log(`✓ ${result.name} → ${result.out}（${(result.bytes / 1024).toFixed(1)} KB${refs}）`);
 }
 console.log(`\n输出目录：${outDir}`);

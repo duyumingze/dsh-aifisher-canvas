@@ -149,6 +149,15 @@ export function createCanvasNode(
     // 超分预设的「1080p」是用户点「视频超分」那一瞬的意图，不能被「上一次用过的视频档位」
     // 覆盖（上一次可能只是 480p 草稿）。
     if (upscaleRequested) Object.assign(node, { resolution: '1080p' });
+    // dsh-aifisher-canvas v1.128：模型声明的默认「生成数量」要真的落到节点上。
+    // 界面滑杆显示的是参数表里的 default，而生成请求取的是 node.generateCount（缺省 1）——
+    // 两者只在「换模型」那条路上同步过（mediaComposer.changeComposerModel），新建节点这条没有：
+    // 上一次用过 MJ 时新建的 MJ 节点会显示「保留结果数 4」却只留 1 张。
+    const defaultCount = selectedModel?.advancedParams?.find(
+      (parameter) => parameter.key === 'generateCount',
+    )?.default;
+    if (type === 'Image' && typeof defaultCount === 'number' && defaultCount > 1)
+      node.generateCount = defaultCount;
   }
   return node;
 }
@@ -162,34 +171,6 @@ export function updateCanvasNode(
   const original = nodes.find((node) => node.id === id);
   if (!original) return nodes;
   const updated = { ...original, ...patch };
-  // dsh-aifisher-canvas v1.126：扩图档位护栏。
-  // 「扩图 · 比例」草稿的像素档位不许被换模型 / 手动调档 / 生成恢复写回到「扩图画面」以下，
-  // 否则出图比画面还小，画面里那块原图会被等比压掉（用户 2026-12-12：
-  // 「正常1080 16:9 的图扩成21:9后，中间原来那部分会被压缩成720甚至更低」）。
-  // 纯逻辑在 src/canvas-ui/canvas/outpaintGuard.ts，这里只问一句「该抬到哪一档」。
-  const outpaintTierGuard = (
-    globalThis as unknown as {
-      __FISHERAI_OUTPAINT_TIER_GUARD__?: (
-        node: unknown,
-        nodes: unknown[],
-        models: unknown[],
-      ) => string | null;
-    }
-  ).__FISHERAI_OUTPAINT_TIER_GUARD__;
-  if (typeof outpaintTierGuard === 'function') {
-    try {
-      const raised = outpaintTierGuard(
-        updated,
-        nodes,
-        (runtime as unknown as { imageModels?: unknown[] }).imageModels ?? [],
-      );
-      if (typeof raised === 'string' && raised) {
-        (updated as unknown as { resolution?: string }).resolution = raised;
-      }
-    } catch {
-      // 护栏自己坏了不能拦住正常编辑
-    }
-  }
   // dsh-aifisher-canvas（v1.40）：在节点上换模型就把这个模型记成「下一次新建节点的默认模型」。
   // 按字段名反推 kind 就够了（imageModel / videoModel / audioModel / textModel）。
   const rememberModel = (
@@ -212,6 +193,30 @@ export function updateCanvasNode(
       } catch {
         // 记忆层坏了不能拦住改模型
       }
+    }
+  }
+  // dsh-aifisher-canvas v1.126：扩图档位护栏（算档位在 src/canvas-ui/canvas/outpaintGuard.ts）
+  const outpaintTierGuard = (
+    globalThis as unknown as {
+      __FISHERAI_OUTPAINT_TIER_GUARD__?: (
+        node: unknown,
+        nodes: unknown[],
+        models: unknown[],
+      ) => string | null;
+    }
+  ).__FISHERAI_OUTPAINT_TIER_GUARD__;
+  if (typeof outpaintTierGuard === 'function') {
+    try {
+      const raised = outpaintTierGuard(
+        updated,
+        nodes,
+        (runtime as unknown as { imageModels?: unknown[] }).imageModels ?? [],
+      );
+      if (typeof raised === 'string' && raised) {
+        (updated as unknown as { resolution?: string }).resolution = raised;
+      }
+    } catch {
+      // 护栏自己坏了不能拦住正常编辑
     }
   }
   if (updated.type === 'ComfyUI' && patch.comfyMode) {
