@@ -50,6 +50,8 @@ export interface MaskEditorOptions {
   baseImageUrl: () => string | null;
   /** 只改了编辑器的显示（不写回时）；外层重绘节点卡片 + 调度求值。 */
   changed: () => void;
+  /** 反相开关（外层改 layer.mask.invert 并重建节点图）。不传就不显示那颗按钮。 */
+  toggleInvert?: () => void;
   toast: (message: string, error?: boolean) => void;
   /** 点「返回预览」：切回 VIEWER。 */
   exit: () => void;
@@ -62,6 +64,8 @@ export interface MaskEditor {
   deactivate: () => void;
   /** 换了一份遮罩（下拉切遮罩 / 换节点）时把编辑器状态重新读一遍。 */
   reload: () => void;
+  /** 外层改了同一份遮罩（例如左栏卡片上的「反相」）时，把工具栏读数同步一遍。 */
+  refresh: () => void;
   /** 帧尺寸 / 视图变了要重画一次。 */
   render: () => void;
   /** 键盘优先处理；true = 已消费。 */
@@ -363,8 +367,18 @@ export function createMaskEditor(options: MaskEditorOptions): MaskEditor {
     });
     return button;
   };
+  const invertButton = makeAction(
+    '反相',
+    '把黑白翻过来：白 = 不生效、黑 = 生效（也可以关掉编辑器后在左栏「蒙版」卡片上点）',
+    () => {
+      options.toggleInvert?.();
+      syncLabels();
+    },
+  );
+  invertButton.dataset.maskInvert = 'true';
   actions.append(
     makeAction('＋ 形状', 'Shift+A：搜索添加圆形 / 方形 / 自由样条', () => openShapeMenu()),
+    invertButton,
     makeAction('清空', '清空这份遮罩的所有形状和画笔笔画', () => clearMask()),
     makeAction('返回预览', '回到 VIEWER 预览（遮罩已经保存）', () => options.exit()),
   );
@@ -389,6 +403,10 @@ export function createMaskEditor(options: MaskEditorOptions): MaskEditor {
       : `羽化 ${(feather * 100).toFixed(1)}%`;
     featherInput.value = String(clamp(feather * 100, 0, 10));
     brushField.classList.toggle('cg-dim', tool !== 'brush');
+    const inverted = options.mask()?.invert === true;
+    invertButton.classList.toggle('cg-active', inverted);
+    invertButton.setAttribute('aria-pressed', inverted ? 'true' : 'false');
+    invertButton.textContent = inverted ? '反相 · 开' : '反相';
     hint.textContent = featherDrag
       ? '羽化编辑：移动鼠标调羽化（离蒙版中心越远越大）· 左键确认 · 右键 / Esc 取消'
       : tool === 'brush'
@@ -1604,6 +1622,7 @@ export function createMaskEditor(options: MaskEditorOptions): MaskEditor {
     activate,
     deactivate,
     reload,
+    refresh: syncLabels,
     render,
     handleKey,
     state: () => ({

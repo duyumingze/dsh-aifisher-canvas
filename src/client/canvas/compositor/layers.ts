@@ -46,6 +46,8 @@ export const ADJUST_KINDS = [
   'sharpen',
   'vignette',
   'grain',
+  'lensDispersion',
+  'prismDispersion',
   'transform',
 ] as const;
 
@@ -355,7 +357,8 @@ export function buildGraph(doc: LayerDocument, slots: readonly CompositorInputSl
         mask: layer.maskImage,
         maskRev: Number(layer.maskRev) || 0,
         feather: true,
-        invert: false,
+        // 反相是蒙版自己的开关：打开后白=不生效、黑=生效（引擎在 paintMask 里翻）。
+        invert: layer.mask.invert === true,
       },
       title: `${layer.name} 蒙版`,
     });
@@ -894,6 +897,8 @@ function sanitizeLayer(raw: unknown, slots: readonly CompositorInputSlot[]): Com
         : {}),
       ...(Number.isFinite(Number(mask.paintWidth)) ? { paintWidth: Number(mask.paintWidth) } : {}),
       ...(Number.isFinite(Number(mask.paintHeight)) ? { paintHeight: Number(mask.paintHeight) } : {}),
+      // 只存 true：老工程里没有这个字段 = 不反相，别把 false 写进 JSON。
+      ...(mask.invert === true ? { invert: true } : {}),
     };
   }
   if (typeof item.maskImage === 'string' && item.maskImage.startsWith('data:')) {

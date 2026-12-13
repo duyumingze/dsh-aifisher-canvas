@@ -1533,6 +1533,19 @@ export function openCompositorEditor(options: OpenCompositorOptions): void {
         renderLayers();
         schedule();
       },
+      // 工具栏里的「反相」：只改 layer.mask.invert（语义翻转），形状与画笔层原样保留。
+      toggleInvert: () => {
+        const layer = layerById(session_.maskTarget);
+        if (!layer?.mask) return;
+        const before = cloneSnapshot();
+        layer.mask.invert = layer.mask.invert !== true;
+        session_.edited = true;
+        rebuild();
+        renderLayers();
+        renderMaskCard();
+        commitHistory(before);
+        schedule();
+      },
       toast: (message, error) => session_.toast(message, error),
       exit: () => exitMaskMode(),
     });
@@ -3284,13 +3297,17 @@ export function openCompositorEditor(options: OpenCompositorOptions): void {
     if (!layer) return;
     const card = document.createElement('div');
     card.className = layer.mask ? 'cg-mask-card cg-has' : 'cg-mask-card';
+    if (layer.mask?.invert === true) card.classList.add('cg-inverted');
     const thumb = document.createElement('button');
     thumb.type = 'button';
     thumb.className = 'cg-mask-card-thumb';
     thumb.dataset.fisheraiMaskThumb = 'true';
+    const inverted = layer.mask?.invert === true;
     if (layer.mask && layer.maskImage) {
       thumb.style.backgroundImage = `url("${layer.maskImage}")`;
-      thumb.title = '点一下在预览里编辑这份蒙版';
+      thumb.title = inverted
+        ? '点一下在预览里编辑这份蒙版（已反相：白 = 不生效）'
+        : '点一下在预览里编辑这份蒙版';
     } else {
       thumb.classList.add('cg-empty');
       thumb.title = '给这一层加蒙版（局部生效）';
@@ -3304,7 +3321,7 @@ export function openCompositorEditor(options: OpenCompositorOptions): void {
     main.className = 'cg-mask-card-main';
     const title = document.createElement('span');
     title.className = 'cg-mask-card-title';
-    title.textContent = layer.mask ? '蒙版' : '没有蒙版';
+    title.textContent = layer.mask ? (inverted ? '蒙版 · 反相' : '蒙版') : '没有蒙版';
     const actions = document.createElement('div');
     actions.className = 'cg-mask-card-actions';
     const edit = document.createElement('button');
@@ -3319,6 +3336,30 @@ export function openCompositorEditor(options: OpenCompositorOptions): void {
     });
     actions.append(edit);
     if (layer.mask) {
+      // 反相快捷按钮（用户 2026-12-13：「给蒙版添加反相的快捷按钮」）：
+      // 只翻语义（白=生效 ↔ 黑=生效），不动 shapes / 画笔层，也不重栅格化。
+      const invert = document.createElement('button');
+      invert.type = 'button';
+      invert.className = inverted ? 'cg-mini-btn cg-on' : 'cg-mini-btn';
+      invert.dataset.fisheraiLayerMaskInvert = 'true';
+      invert.setAttribute('aria-pressed', inverted ? 'true' : 'false');
+      invert.textContent = '反相';
+      invert.title = inverted
+        ? '已反相（白 = 不生效 / 黑 = 生效）· 点一下恢复'
+        : '把黑白翻过来：白 = 不生效、黑 = 生效（比如「只调主体以外」）';
+      invert.addEventListener('click', (event) => {
+        event.stopPropagation();
+        const before = cloneSnapshot();
+        if (layer.mask) layer.mask.invert = !inverted;
+        session_.edited = true;
+        rebuild();
+        renderLayers();
+        renderMaskCard();
+        maskEditor?.refresh();
+        commitHistory(before);
+        schedule();
+      });
+      actions.append(invert);
       const remove = document.createElement('button');
       remove.type = 'button';
       remove.className = 'cg-mini-btn';
@@ -3442,6 +3483,29 @@ export function openCompositorEditor(options: OpenCompositorOptions): void {
       return;
     }
     const defaults = adjustDefaults(adjustKind);
+    // 色散（v1.141）：先给源组那张 Type 菜单（镜头畸变 / 噪声置换），再排数值参数。
+    if (adjustKind === 'lensDispersion' || adjustKind === 'prismDispersion') {
+      const typeRow = paramRow('模式');
+      typeRow.control.append(
+        createDropdown(
+          [
+            { value: 'lens', label: '镜头畸变 · 径向' },
+            { value: 'noise', label: '噪声置换 · 2D 噪声场' },
+          ],
+          String(paramsFor(layer).dispType ?? 'lens'),
+          (next) => {
+            const before = cloneSnapshot();
+            setLayerParam(layer, 'dispType', next);
+            session_.edited = true;
+            commitHistory(before);
+            renderInspector();
+            schedule();
+          },
+          'cg-disptype-select',
+        ),
+      );
+      bodyElement.append(typeRow.element);
+    }
     // 变换层先给「全局 / 局部」坐标开关（Blender 的 Transform Orientation，快捷键 `.`）
     if (adjustKind === 'transform') {
       const coordRow = paramRow('坐标');
@@ -4199,6 +4263,7 @@ export function compositorReport(): Record<string, unknown> {
         ? layer.mask.shapes.reduce((sum, shape) => sum + shape.points.length / 2, 0)
         : 0,
       maskKinds: layer.mask ? layer.mask.shapes.map((shape) => shape.kind) : [],
+      maskInvert: layer.mask?.invert === true,
       params: JSON.parse(JSON.stringify(layer.params)) as Record<string, unknown>,
     })),
     /** 生成出来的节点图（回归用；界面上已经看不到它了）。 */

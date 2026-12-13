@@ -32,6 +32,7 @@ import {
 } from './graph';
 import { buildCurveLut, curvesAreIdentity, type CurveParams } from './curves';
 import { colorBalanceShaderBody } from './colorBalance';
+import { DISPERSION_MAX_TAPS, dispersionPrelude, dispersionShaderBody, dispersionTaps } from './dispersion';
 import { identityCube, type LutCube } from './lutCube';
 import { loadLutCube } from './lutClient';
 import type { ScopeImage } from './scopes';
@@ -101,6 +102,39 @@ const PARAM_ORDER: Partial<Record<CompositorKind, string[]>> = {
   lut3d: ['lutStrength'],
   vignette: ['amount', 'softness', 'roundness'],
   grain: ['amount'],
+  // 色散（v1.141）：两个节点参数表完全一致，采样表见 compositor/dispersion.ts。
+  // 迭代数不进 u_p（它只决定采样表的密度，引擎按它上传 u_disp）；dispType 是枚举，
+  // paramFloats 把 'noise' 写成 1、'lens' 写成 0。
+  lensDispersion: [
+    'dispersion',
+    'centerX',
+    'centerY',
+    'dispRadius',
+    'dispScaleX',
+    'dispScaleY',
+    'rotation',
+    'redBlue',
+    'jitter',
+    'jitterAmount',
+    'distortion',
+    'dispType',
+    'noiseScale',
+  ],
+  prismDispersion: [
+    'dispersion',
+    'centerX',
+    'centerY',
+    'dispRadius',
+    'dispScaleX',
+    'dispScaleY',
+    'rotation',
+    'redBlue',
+    'jitter',
+    'jitterAmount',
+    'distortion',
+    'dispType',
+    'noiseScale',
+  ],
   sharpen: ['amount'],
   blur: ['radius'],
   transform: ['translateX', 'translateY', 'scale', 'rotation', 'coords'],
@@ -149,6 +183,9 @@ export const MIX_MODE_LABELS: Record<(typeof MIX_MODES)[number], string> = {
   subtract: '相减',
 };
 
+/**
+ * 色散的采样表与 shader body 在 compositor/dispersion.ts（v1.141 起）。
+ */
 /** 各效果的 body。参数按 PARAM_ORDER 取。 */
 const EFFECT_BODIES: Partial<Record<CompositorKind, string>> = {
   brightnessContrast: `
@@ -241,6 +278,8 @@ const EFFECT_BODIES: Partial<Record<CompositorKind, string>> = {
     c += n * u_p[0];
     fragColor = vec4(linearToSrgb(c), texel.a);
   `,
+  lensDispersion: dispersionShaderBody(),
+  prismDispersion: dispersionShaderBody(),
   sharpen: `
     vec4 texel = texture(u_tex, v_uv);
     vec3 c = srgbToLinear(texel.rgb);
@@ -384,6 +423,12 @@ interface ProgramBundle {
   uLut3d: WebGLUniformLocation | null;
   uTexel: WebGLUniformLocation | null;
   uParams: WebGLUniformLocation | null;
+  /**
+   * 色散（v1.141）的采样表：每个点 4 个数（位置 + R/G/B 权重），只有两个色散节点
+   * 的 program 才声明这两个 uniform。迭代数按 CPU 侧算好的表上传，不再烘进 shader。
+   */
+  uDisp: WebGLUniformLocation | null;
+  uDispCount: WebGLUniformLocation | null;
 }
 
 interface RenderTarget {
@@ -559,6 +604,7 @@ export class CompositorEngine {
     lut = false,
     tri = false,
     lut3d = false,
+    dispersion = false,
   ): ProgramBundle {
     const gl = this.gl;
     const source =
@@ -567,6 +613,8 @@ export class CompositorEngine {
       (tri ? 'uniform sampler2D u_tex3;\n' : '') +
       (lut ? 'uniform sampler2D u_lut;\n' : '') +
       (lut3d ? 'precision highp sampler3D;\nuniform sampler3D u_lut3d;\n' : '') +
+      (dispersion ? `uniform vec4 u_disp[${DISPERSION_MAX_TAPS}];\nuniform int u_dispCount;\n` : '') +
+      (dispersion ? dispersionPrelude() : '') +
       'void main() {' +
       body +
       '}';
@@ -602,6 +650,8 @@ export class CompositorEngine {
       uLut3d: gl.getUniformLocation(program, 'u_lut3d'),
       uTexel: gl.getUniformLocation(program, 'u_texel'),
       uParams: gl.getUniformLocation(program, 'u_p'),
+      uDisp: gl.getUniformLocation(program, 'u_disp'),
+      uDispCount: gl.getUniformLocation(program, 'u_dispCount'),
     };
   }
 
@@ -610,11 +660,14 @@ export class CompositorEngine {
     const tri = TRIPLE_INPUTS.has(kind);
     const lut = kind === 'curves';
     const lut3d = kind === 'lut3d';
-    const cacheKey = `${kind}:${tri ? 'tri' : dual ? 'dual' : 'single'}${lut ? ':lut' : ''}${lut3d ? ':lut3d' : ''}`;
+    const dispersion = kind === 'lensDispersion' || kind === 'prismDispersion';
+    const cacheKey = `${kind}:${tri ? 'tri' : dual ? 'dual' : 'single'}${lut ? ':lut' : ''}${lut3d ? ':lut3d' : ''}${
+      dispersion ? ':disp' : ''
+    }`;
     const cached = this.programs.get(cacheKey);
     if (cached) return cached;
     const body = DUAL_BODIES[kind] ?? EFFECT_BODIES[kind] ?? 'vec4 t = texture(u_tex, v_uv); fragColor = t;';
-    const bundle = this.compile(body, dual, lut, tri, lut3d);
+    const bundle = this.compile(body, dual, lut, tri, lut3d, dispersion);
     this.programs.set(cacheKey, bundle);
     return bundle;
   }
@@ -1072,6 +1125,8 @@ export class CompositorEngine {
       else if (typeof value === 'boolean') values[index] = value ? 1 : 0;
       // 枚举型参数（如变换层的 coords: global/local）按 0/1 进 u_p
       else if (name === 'coords') values[index] = value === 'local' ? 1 : 0;
+      // 色散的模式（v1.141）：lens = 0 镜头畸变、noise = 1 噪声置换
+      else if (name === 'dispType') values[index] = value === 'noise' ? 1 : 0;
     });
     // mix 的模式占第 2 槽（顺序表里只有 factor）
     if (node.kind === 'mix') {
@@ -1171,6 +1226,13 @@ export class CompositorEngine {
     }
     if (bundle.uTexel) gl.uniform2f(bundle.uTexel, 1 / this.width, 1 / this.height);
     if (bundle.uParams) gl.uniform1fv(bundle.uParams, this.paramFloats(node));
+    // 色散（v1.141）：采样表按节点的迭代数在 CPU 侧算好（dispersion.ts 有缓存），
+    // 这里整表上传——拖迭代滑块只换这一张表，shader 不重编译。
+    if (bundle.uDisp && bundle.uDispCount) {
+      const taps = dispersionTaps(paramsOf(node).iterations as number);
+      gl.uniform4fv(bundle.uDisp, taps.data);
+      gl.uniform1i(bundle.uDispCount, taps.count);
+    }
     gl.drawArrays(gl.TRIANGLES, 0, 6);
     gl.bindVertexArray(null);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);

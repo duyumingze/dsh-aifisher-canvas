@@ -39,6 +39,10 @@ const ALIASES: Record<string, string> = {
   sharpen: 'rh sharpen 锐化',
   vignette: 'aj vignette 暗角',
   grain: 'kl grain noise 颗粒',
+  // 色散（v1.141）：搜「色散」「色差」「彩虹」「色散镜头」都要能出来；
+  // 另加「置换」「迭代」（源组那张 Type 菜单里的噪声置换、Repeat Zone 的轮数）
+  lensDispersion: 'jts lensdispersion dispersion 镜头色散 色散 色差 色散镜头 镜头 置换 迭代',
+  prismDispersion: 'ljs prismdispersion prism dispersion 棱镜色散 棱镜 彩虹 色散 色差 置换 迭代',
   transform: 'bh transform 变换',
   ellipseMask: 'tymb ellipsemask ellipse mask 椭圆蒙版',
   boxMask: 'jxmb boxmask box rectangle mask 矩形蒙版',

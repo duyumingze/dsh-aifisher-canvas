@@ -37,6 +37,8 @@ export type CompositorKind =
   | 'sharpen'
   | 'vignette'
   | 'grain'
+  | 'lensDispersion'
+  | 'prismDispersion'
   | 'transform'
   | 'ellipseMask'
   | 'boxMask'
@@ -102,6 +104,14 @@ export interface CompositorMask {
   /** 画笔层像素宽高（帧比例变了要按它做一次重采样）。 */
   paintWidth?: number;
   paintHeight?: number;
+  /**
+   * 反相（用户 2026-12-13：「给蒙版添加反相的快捷按钮」）。
+   *
+   * 只翻**黑白语义**、不改栅格化出来的那两张图：`maskImage` 还是白=生效，
+   * 反相时交给遮罩节点的 `invert` 参数处理 —— 这样来回切不会反复重栅格化，
+   * 也不会让已经存进工程的黑白 PNG 变成两份。
+   */
+  invert?: boolean;
 }
 
 export interface CompositorGraph {
@@ -327,6 +337,69 @@ export const NODE_SPECS: Record<CompositorKind, CompositorNodeSpec> = {
     defaults: { amount: 0.5, softness: 0.5, roundness: 0.5 },
   },
   grain: { label: '颗粒', category: '滤镜', inputs: 1, outputs: 1, defaults: { amount: 0.15 } },
+  /**
+   * 色散（v1.141）：从 Blender 合成器组「Dispersion」（合成器色散 v1.0，5.2/5.4 同源）炼化。
+   *
+   * 实现是「按通道加权、沿位移场摊开一段」：每个采样点落在
+   * `原位 + 场 × u`，u 是源组那串步长的子集和（去掉一半总长，所以**以原位为中心
+   * 向两侧摊**——源组在进循环前先预位移了 −Σs/2）。红权重偏内侧、蓝偏外侧，
+   * 绿居中，于是中心处是原色、两侧拖出彩虹边。
+   * 采样表与权重拟合在 compositor/dispersion.ts（含与源文件实测响应的对账）。
+   *
+   * 参数（顺序即右栏滑块的顺序）：
+   *   dispersion 强度（界面 %，100% = 源组强度 1）／iterations 迭代轮数（采样点密度）
+   *   distortion 畸变（100% = 完全不位移，源组的 Distortion）／centerX、centerY 色散中心
+   *   dispRadius 无色散圈／dispScaleX、dispScaleY 各方向拉伸／rotation 旋转
+   *   noiseScale 置换尺度（只有模式 = 噪声置换时用）／redBlue 红蓝互换
+   *   jitter + jitterAmount 每像素随机偏移（颗粒拖影）
+   *
+   * 模式（Type，源组的菜单）：lens = 镜头畸变（径向场，中心 0、越靠边越长）；
+   * noise = 噪声置换（源文件里 Scene Compositor 那张噪声场，强度当幅度用）。
+   */
+  lensDispersion: {
+    label: '镜头色散',
+    category: '滤镜',
+    inputs: 1,
+    outputs: 1,
+    defaults: {
+      dispersion: 1,
+      iterations: 12,
+      distortion: 0,
+      centerX: 0,
+      centerY: 0,
+      dispRadius: 0,
+      dispScaleX: 1,
+      dispScaleY: 1,
+      rotation: 0,
+      noiseScale: 2.2,
+      redBlue: false,
+      jitter: false,
+      jitterAmount: 3,
+      dispType: 'lens',
+    },
+  },
+  prismDispersion: {
+    label: '棱镜色散',
+    category: '滤镜',
+    inputs: 1,
+    outputs: 1,
+    defaults: {
+      dispersion: 1.5,
+      iterations: 12,
+      distortion: 0,
+      centerX: 0,
+      centerY: 0,
+      dispRadius: 0,
+      dispScaleX: 1,
+      dispScaleY: 1,
+      rotation: 0,
+      noiseScale: 2.2,
+      redBlue: false,
+      jitter: false,
+      jitterAmount: 3,
+      dispType: 'lens',
+    },
+  },
   transform: {
     label: '变换',
     category: '滤镜',

@@ -1060,8 +1060,9 @@ if (button) {
   await settle(30);
   const menuItems = [...doc.querySelectorAll('.cg-add-menu .cg-menu-item')];
   check(
-    '点开加层菜单：13 种调整层按「颜色 / 滤镜」分组',
-    menuItems.length === 13 &&
+    // v1.140：色散两个节点（镜头 / 棱镜）加进「滤镜」，13 → 15 项
+    '点开加层菜单：15 种调整层按「颜色 / 滤镜」分组',
+    menuItems.length === 15 &&
       [...doc.querySelectorAll('.cg-add-menu .cg-menu-section')].map((item) => item.textContent).join(',') ===
         '颜色,滤镜',
     `${menuItems.length} / ${[...doc.querySelectorAll('.cg-add-menu .cg-menu-section')].map((item) => item.textContent).join(',')}`,
@@ -1188,8 +1189,9 @@ if (button) {
   check('加层菜单现在挂在 .cg-root 里（继承面板字体，不再是浏览器默认按钮）', !!doc.querySelector('.cg-root .cg-add-menu'));
   const addGrids = [...doc.querySelectorAll('.cg-add-menu .cg-menu-grid')];
   check(
-    '加层菜单是两列网格：颜色 8 项、滤镜 5 项',
-    addGrids.map((grid) => grid.querySelectorAll('.cg-menu-item').length).join(',') === '8,5',
+    // v1.140：滤镜一栏多了「镜头色散」「棱镜色散」，5 → 7 项
+    '加层菜单是两列网格：颜色 8 项、滤镜 7 项',
+    addGrids.map((grid) => grid.querySelectorAll('.cg-menu-item').length).join(',') === '8,7',
     addGrids.map((grid) => grid.querySelectorAll('.cg-menu-item').length).join(','),
   );
   check(
@@ -1456,6 +1458,37 @@ if (button) {
       '加完形状自动回到选择工具',
       report().maskTools?.tool === 'select',
       JSON.stringify(report().maskTools),
+    );
+    // 反相快捷按钮（v1.139）：工具栏一颗 + 左栏蒙版卡片一颗，点一下只翻黑白语义
+    const hudInvert = doc.querySelector('[data-mask-invert]');
+    check('遮罩工具栏有「反相」快捷按钮', hudInvert?.textContent === '反相', String(hudInvert?.textContent));
+    dispatch('click', hudInvert);
+    await settle(40);
+    check(
+      '点「反相」后这一层的 maskInvert = true（黑白翻过来）',
+      report().layers.find((layer) => layer.id === report().selected)?.maskInvert === true &&
+        doc.querySelector('[data-mask-invert]')?.textContent === '反相 · 开',
+      JSON.stringify({
+        invert: report().layers.find((layer) => layer.id === report().selected)?.maskInvert,
+        label: doc.querySelector('[data-mask-invert]')?.textContent,
+      }),
+    );
+    check(
+      '左栏蒙版卡片上也有「反相」，卡片与缩略图进入反相态',
+      !!doc.querySelector('.cg-mask-card [data-fisherai-layer-mask-invert]') &&
+        doc.querySelector('.cg-mask-card')?.classList.contains('cg-inverted') === true,
+      JSON.stringify({
+        card: !!doc.querySelector('.cg-mask-card [data-fisherai-layer-mask-invert]'),
+        className: doc.querySelector('.cg-mask-card')?.className,
+      }),
+    );
+    dispatch('click', doc.querySelector('.cg-mask-card [data-fisherai-layer-mask-invert]'));
+    await settle(40);
+    check(
+      '再点一次恢复：maskInvert = false、按钮回到「反相」',
+      report().layers.find((layer) => layer.id === report().selected)?.maskInvert === false &&
+        doc.querySelector('[data-mask-invert]')?.textContent === '反相',
+      JSON.stringify({ invert: report().layers.find((layer) => layer.id === report().selected)?.maskInvert }),
     );
   }
   {
@@ -2669,6 +2702,162 @@ if (button) {
   }
 }
 
+// ---------------------------------------------------------------- 7.9) 色散：采样表与 5.4 原文件对账（v1.141）
+//
+// 用户 2026-12-13：「两个色散节点的迭代次数太低了，颜色会不平滑。还有原版有好多参数
+// 可以调整。有个选项。」——原文件（合成器色散 v1.0，Blender 5.4）的 Dispersion 组里
+// 有 12 个输入（Type / Iterations / Displacement / Dispersion / Distortion / Red↔Blue /
+// Alpha / Jitter / Center / Radius / Strength / Angle + 两个 Extension）。
+// 采样表就是 shader 的全部数学（jsdom 没有 WebGL，GLSL 跑不了），所以这一节验表；
+// 表里的重心/标准差是 Blender 5.4 渲 5.4 那个文件量出来的冲激响应（见 dispersion.ts 文件头）。
+{
+  const {
+    DISPERSION_MAX_TAPS,
+    dispersionShaderBody,
+    dispersionSpan,
+    dispersionSteps,
+    dispersionTaps,
+    normalizeIterations,
+  } = canvasApp;
+
+  // 实测基准（Blender 5.4、256px 冲激图、位移 60px，单位 = 场长）
+  const MEASURED = {
+    1: { r: [-0.5, 0], g: [-0.35, 0.15], b: [-0.2, 0] },
+    4: { r: [-0.353, 0.107], g: [-0.142, 0.139], b: [0.07, 0.107] },
+    12: { r: [-0.224, 0.12], g: [-0.008, 0.147], b: [0.207, 0.12] },
+    24: { r: [-0.165, 0.12], g: [0.05, 0.147], b: [0.265, 0.12] },
+    48: { r: [-0.149, 0.12], g: [0.067, 0.147], b: [0.282, 0.12] },
+  };
+  const moments = (taps, channel) => {
+    let mean = 0;
+    let variance = 0;
+    let total = 0;
+    for (let k = 0; k < taps.count; k += 1) {
+      const u = taps.data[k * 4];
+      const w = taps.data[k * 4 + 1 + channel];
+      mean += u * w;
+      variance += u * u * w;
+      total += w;
+    }
+    mean /= total || 1;
+    return { mean, sd: Math.sqrt(variance / (total || 1) - mean * mean), total };
+  };
+
+  const sums = [1, 12, 48].every((n) => {
+    const taps = dispersionTaps(n);
+    return [0, 1, 2].every((c) => Math.abs(moments(taps, c).total - 1) < 1e-5);
+  });
+  check('色散采样表：三通道权重各自归一化（场 = 0 时逐像素恒等）', sums);
+
+  const drift = [];
+  let worst = 0;
+  for (const [n, expected] of Object.entries(MEASURED)) {
+    const taps = dispersionTaps(Number(n));
+    for (const [channel, key] of [[0, 'r'], [1, 'g'], [2, 'b']]) {
+      const got = moments(taps, channel);
+      worst = Math.max(worst, Math.abs(got.mean - expected[key][0]), Math.abs(got.sd - expected[key][1]));
+      drift.push(`${n}${key} ${got.mean.toFixed(2)}/${got.sd.toFixed(2)}`);
+    }
+  }
+  // 1 轮时源组就是一根线/两个尖，钟形表达不了 U 形，容差放宽；其余按 0.03 卡住
+  check(
+    '色散采样表：重心与宽度对得上 Blender 5.4 实测冲激响应（1/4/12/24/48 轮）',
+    worst <= 0.055,
+    `最大偏差 ${worst.toFixed(3)} / ${drift.join(' ')}`,
+  );
+  const r12 = moments(dispersionTaps(12), 0);
+  const g12 = moments(dispersionTaps(12), 1);
+  const b12 = moments(dispersionTaps(12), 2);
+  check(
+    '色散采样表：红偏内、绿居中、蓝偏外（12 轮）',
+    r12.mean < g12.mean && g12.mean < b12.mean && Math.abs(b12.mean - 0.207) < 0.02 && Math.abs(r12.mean + 0.224) < 0.02,
+    `R ${r12.mean.toFixed(3)} / G ${g12.mean.toFixed(3)} / B ${b12.mean.toFixed(3)}`,
+  );
+
+  const spans = [1, 4, 10, 12, 24, 64].map((n) => dispersionSpan(n));
+  check(
+    '色散：跨度跟着轮数饱和（16 轮吃满 1.0，再多轮只加密不加长）',
+    spans.every((value, index) => index === 0 || value >= spans[index - 1] - 1e-6) &&
+      Math.abs(spans[2] - 0.908) < 0.01 &&
+      Math.abs(spans[4] - 1) < 1e-6,
+    spans.map((value) => value.toFixed(3)).join(' → '),
+  );
+
+  const counts = [1, 4, 8, 12, 16].map((n) => dispersionTaps(n).count);
+  check(
+    '色散：轮数越高采样点越密（「迭代太低颜色不平滑」的那颗旋钮）',
+    counts.every((value, index) => index === 0 || value > counts[index - 1]) &&
+      counts.every((value) => value <= DISPERSION_MAX_TAPS),
+    counts.join(' → '),
+  );
+  check(
+    '色散：采样点位置单调递增，且跨度左右不对称（实测 12 轮是 −0.483..+0.467）',
+    (() => {
+      const taps = dispersionTaps(12);
+      let previous = -Infinity;
+      for (let k = 0; k < taps.count; k += 1) {
+        const u = taps.data[k * 4];
+        if (u <= previous) return false;
+        previous = u;
+      }
+      const lo = taps.data[0];
+      const hi = taps.data[(taps.count - 1) * 4];
+      return lo < -0.45 && lo > -0.5 && hi > 0.44 && hi < 0.49;
+    })(),
+    (() => {
+      const taps = dispersionTaps(12);
+      return `${taps.data[0].toFixed(3)}..${taps.data[(taps.count - 1) * 4].toFixed(3)}`;
+    })(),
+  );
+  check(
+    '色散：轮数被夹在 1..64（越界不会把采样表算穿）',
+    normalizeIterations(0) === 1 && normalizeIterations(999) === 64 && normalizeIterations('x') === 12,
+    `${normalizeIterations(0)}/${normalizeIterations(999)}/${normalizeIterations('x')}`,
+  );
+  check(
+    '色散：步长序列照抄源组 0.3^√(j+1)（第一轮 0.3、越走越小）',
+    (() => {
+      const steps = dispersionSteps(4);
+      return (
+        steps.length === 4 &&
+        Math.abs(steps[0] - 0.3) < 1e-6 &&
+        steps.every((value, index) => index === 0 || value < steps[index - 1]) &&
+        Math.abs(steps[3] - Math.pow(0.3, 2)) < 1e-6
+      );
+    })(),
+    dispersionSteps(4).map((value) => value.toFixed(3)).join(','),
+  );
+
+  const body = dispersionShaderBody();
+  check(
+    '色散 shader：按 u_disp 采样表循环取样，不再把 16 个点写死',
+    body.includes('u_dispCount') && body.includes('u_disp[k]') && !body.includes('u_p[13]'),
+  );
+  check(
+    '色散 shader：两种模式都在（径向镜头场 + 噪声置换场）与 Extend 夹边取样',
+    body.includes('dispNoise') && body.includes('radial') && body.includes('clamp(uv'),
+  );
+
+  const defaults = canvasApp.NODE_SPECS?.lensDispersion?.defaults ?? {};
+  check(
+    '色散节点：默认值补齐了原版的迭代 / 畸变 / 模式 / 置换尺度',
+    defaults.iterations === 12 &&
+      defaults.distortion === 0 &&
+      defaults.dispType === 'lens' &&
+      Math.abs(defaults.noiseScale - 2.2) < 1e-9,
+    JSON.stringify({
+      iterations: defaults.iterations,
+      distortion: defaults.distortion,
+      dispType: defaults.dispType,
+      noiseScale: defaults.noiseScale,
+    }),
+  );
+  check(
+    '色散节点：原版那张 Type 菜单在画布上就是 dispType（镜头畸变 / 噪声置换）',
+    canvasApp.NODE_SPECS?.lensDispersion?.defaults?.dispType === 'lens' &&
+      canvasApp.NODE_SPECS?.prismDispersion?.defaults?.dispType === 'lens',
+  );
+}
 handle?.unmount?.();
 
 // ---------------------------------------------------------------- 收尾

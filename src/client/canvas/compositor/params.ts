@@ -72,6 +72,26 @@ export const PARAM_META: Record<string, ParamMeta> = {
   feather: { label: '羽化', min: 0, max: 8, step: 0.5, scale: 100, unit: '%', digits: 1 },
   // 布尔参数只用到标签（控件是勾选框）
   invert: { label: '反相', min: 0, max: 1, step: 1, digits: 0 },
+  // ---- 色散（v1.141）：镜头色散 / 棱镜色散两个节点共用这一套口径 --------------
+  // 强度存 0..5，界面按 % 显示：100% = Blender 源组里的强度 1。
+  dispersion: { label: '强度', min: 0, max: 500, step: 1, scale: 100, unit: '%', digits: 0 },
+  // 迭代：源组 Repeat Zone 的轮数，直接决定采样点密度（小 = 能看出台阶，大 = 平滑）。
+  // 50 以上肉眼已经分不出来，但留到 64 以便对源文件的高轮数做等价。
+  iterations: { label: '迭代', min: 1, max: 64, step: 1, digits: 0 },
+  // 畸变：源组的 Distortion，100% = 完全不位移（乘 (1 − distortion)）。
+  distortion: { label: '畸变', min: 0, max: 100, step: 1, scale: 100, unit: '%', digits: 0 },
+  // 中心用「相对画面中心」的比例给：±100% = 拖到画面边缘（存储值 -1..1）。
+  centerX: { label: '中心 X', min: -100, max: 100, step: 0.5, scale: 100, unit: '%', digits: 1 },
+  centerY: { label: '中心 Y', min: -100, max: 100, step: 0.5, scale: 100, unit: '%', digits: 1 },
+  // 无色散圈：中心这一圈半径内位移反向（源组的 Radius，口径照抄）。
+  dispRadius: { label: '无色散圈', min: 0, max: 100, step: 1, scale: 100, unit: '%', digits: 0 },
+  dispScaleX: { label: '缩放 X', min: 0, max: 300, step: 1, scale: 100, unit: '%', digits: 0 },
+  dispScaleY: { label: '缩放 Y', min: 0, max: 300, step: 1, scale: 100, unit: '%', digits: 0 },
+  // 置换尺度：噪声场的缩放（源文件 Scene Compositor 里 Noise Texture 的 Scale = 2.2）。
+  noiseScale: { label: '置换尺度', min: 0.5, max: 12, step: 0.1, digits: 1 },
+  redBlue: { label: '红蓝互换', min: 0, max: 1, step: 1, digits: 0 },
+  jitter: { label: '抖动', min: 0, max: 1, step: 1, digits: 0 },
+  jitterAmount: { label: '抖动幅度', min: 0, max: 20, step: 0.5, unit: 'px', digits: 1 },
 };
 
 /** 没有登记的参数用旧口径兜底（-1..1），别让新参数把界面搞崩。 */

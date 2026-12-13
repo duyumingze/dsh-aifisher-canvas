@@ -784,6 +784,10 @@ export const COMPOSITOR_STYLE = `
   cursor: pointer;
 }
 .cg-mask-card-thumb:hover { border-color: rgba(94, 234, 212, .45); }
+/* 反相中的蒙版：缩略图跟着翻色（白 = 不生效），和引擎里的生效结果一致。 */
+.cg-mask-card.cg-inverted { border-color: rgba(94, 234, 212, .45); }
+.cg-mask-card.cg-inverted .cg-mask-card-thumb { filter: invert(1); }
+.cg-mask-card.cg-inverted .cg-mask-card-title { color: #9cf5e6; }
 .cg-mask-card-thumb.cg-empty {
   background-image: repeating-linear-gradient(45deg, rgba(255, 255, 255, .05) 0 4px, transparent 4px 8px);
 }
@@ -976,6 +980,12 @@ export const COMPOSITOR_STYLE = `
   cursor: pointer;
 }
 .cg-mini-btn:hover { color: #9cf5e6; border-color: rgba(94, 234, 212, .35); }
+.cg-mini-btn.cg-on {
+  color: #0b1220;
+  border-color: rgba(94, 234, 212, .85);
+  background: rgba(94, 234, 212, .82);
+}
+.cg-mini-btn.cg-on:hover { color: #0b1220; border-color: #9cf5e6; background: #9cf5e6; }
 
 /* ---------------- 四轮调色：色轮是矢量梯度，不是位图 ---------------- */
 .cg-node.cg-node-wheels { width: 792px; }

@@ -474,6 +474,15 @@ export {
   colorBalanceShaderBody,
   colorBalanceWeights,
 } from './compositor/colorBalance';
+// 色散（v1.141）的采样表：jsdom 里没有 WebGL，回归直接验这张表（权重和、跨度、单调性）。
+export {
+  DISPERSION_MAX_TAPS,
+  dispersionShaderBody,
+  dispersionSpan,
+  dispersionSteps,
+  dispersionTaps,
+  normalizeIterations,
+} from './compositor/dispersion';
 export { openCompositorForNode, uploadCompositorDataUrl } from './compositor/bridge';
 
 /**
