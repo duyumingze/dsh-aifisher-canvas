@@ -50,6 +50,21 @@ OpenToonz 的 Bokeh Fx（`iwa_bokehfx.cpp` / `iwa_bokehreffx.cpp`）是**参照�
 
 光圈采样用黄金角螺旋 48 点；多边形形状把采样点裁进正多边形，所以光斑边缘是直的。
 
+## 局部模糊（Local Blur）
+
+对应 OpenToonz `localblurfx.cpp`：原版用一张参照图控制每个像素的模糊量（黑 = 清晰、
+白 = 全糊）。调整层只有一个输入口，所以用**画面自身亮度**当参照图：
+
+| 参数 | 存储 | 说明 |
+|---|---|---|
+| 半径 | `localBlurRadius` | 0–120px |
+| 阈值 | `localBlurThreshold` | 0–100%，亮度超过才虚化 |
+| 柔化 | `localBlurSoftness` | 阈值附近的过渡宽度 |
+| 强度 | `localBlurStrength` | 0–100%，模糊结果与原图的插值上限 |
+| 反相 | `localBlurInvert` | 开 = 亮部清晰、暗部虚化 |
+
+实现是「整幅高斯一次 + 按亮度权重插值」，不是逐像素变半径的多重采样，成本与普通模糊同级。
+
 ## 回归与取证
 
 ```bash

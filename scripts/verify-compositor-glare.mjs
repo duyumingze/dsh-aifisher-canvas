@@ -133,6 +133,19 @@ const grayImage = () => {
   return canvas.toDataURL('image/png');
 };
 
+/** 左黑右白（验收「局部模糊只糊亮部」用的台阶图）。 */
+const splitImage = () => {
+  const canvas = document.createElement('canvas');
+  canvas.width = W;
+  canvas.height = H;
+  const context = canvas.getContext('2d');
+  context.fillStyle = '#000';
+  context.fillRect(0, 0, W, H);
+  context.fillStyle = '#fff';
+  context.fillRect(W / 2, 0, W / 2, H);
+  return canvas.toDataURL('image/png');
+};
+
 async function render(kind, params, imageUrl, width = W, height = H) {
   const canvas = document.createElement('canvas');
   canvas.width = width;
@@ -249,6 +262,34 @@ try {
   );
   result.cases.bokehOffRing = patch(bokehOff, cx + 24, cy);
   result.cases.bokehOnRing = patch(bokehOn, cx + 24, cy);
+
+  // 局部模糊（v1.144）：左黑右白的台阶，只糊亮的那一半
+  const split = splitImage();
+  const localBlur = await render(
+    'localBlur',
+    {
+      localBlurRadius: 24,
+      localBlurThreshold: 0.5,
+      localBlurSoftness: 0.1,
+      localBlurStrength: 1,
+      localBlurInvert: false,
+    },
+    split,
+  );
+  result.cases.lbDark = patch(localBlur, cx - 6, cy);
+  result.cases.lbBright = patch(localBlur, cx + 6, cy);
+  const localBlurInvert = await render(
+    'localBlur',
+    {
+      localBlurRadius: 24,
+      localBlurThreshold: 0.5,
+      localBlurSoftness: 0.1,
+      localBlurStrength: 1,
+      localBlurInvert: true,
+    },
+    split,
+  );
+  result.cases.lbInvertDark = patch(localBlurInvert, cx - 6, cy);
 
   const grayGlare = await render('glare', { ...glareParams, glareThreshold: 0.75 }, gray);
   const grayPlain = await render('glare', { ...glareParams, glareMix: -1, glareThreshold: 0.75 }, gray);
@@ -526,6 +567,16 @@ try {
     '散景：光斑强度 200% 时白点周围被光斑提亮（强度 0 时只有背景模糊）',
     c.bokehOnRing > 5 && c.bokehOnRing > c.bokehOffRing * 1.4,
     `环上 ${Number(c.bokehOffRing).toFixed(2)} → ${Number(c.bokehOnRing).toFixed(2)}`,
+  );
+  check(
+    '局部模糊：亮的一侧变软、暗的一侧保持锐利（亮度当参照图）',
+    c.lbBright < 225 && c.lbBright > 60 && c.lbDark < 3,
+    `亮 ${Number(c.lbBright).toFixed(1)} / 暗 ${Number(c.lbDark).toFixed(1)}`,
+  );
+  check(
+    '局部模糊：开反相后反过来（暗的一侧被糊）',
+    c.lbInvertDark > 20,
+    `暗侧 ${Number(c.lbInvertDark).toFixed(1)}`,
   );
 
   if (result.demo) {

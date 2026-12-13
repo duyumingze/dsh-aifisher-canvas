@@ -48,6 +48,7 @@ export const ADJUST_KINDS = [
   'grain',
   'glare',
   'bokeh',
+  'localBlur',
   'directionalBlur',
   'lensDistortion',
   'lensDispersion',

@@ -1060,9 +1060,9 @@ if (button) {
   await settle(30);
   const menuItems = [...doc.querySelectorAll('.cg-add-menu .cg-menu-item')];
   check(
-    // v1.143：滤镜又加了散景 / 方向模糊 / 镜头畸变，16 → 19 项
-    '点开加层菜单：19 种调整层按「颜色 / 滤镜」分组',
-    menuItems.length === 19 &&
+    // v1.144：滤镜又加了「局部模糊」，19 → 20 项
+    '点开加层菜单：20 种调整层按「颜色 / 滤镜」分组',
+    menuItems.length === 20 &&
       [...doc.querySelectorAll('.cg-add-menu .cg-menu-section')].map((item) => item.textContent).join(',') ===
         '颜色,滤镜',
     `${menuItems.length} / ${[...doc.querySelectorAll('.cg-add-menu .cg-menu-section')].map((item) => item.textContent).join(',')}`,
@@ -1189,9 +1189,9 @@ if (button) {
   check('加层菜单现在挂在 .cg-root 里（继承面板字体，不再是浏览器默认按钮）', !!doc.querySelector('.cg-root .cg-add-menu'));
   const addGrids = [...doc.querySelectorAll('.cg-add-menu .cg-menu-grid')];
   check(
-    // v1.143：滤镜一栏多了「散景」「方向模糊」「镜头畸变」，8 → 11 项
-    '加层菜单是两列网格：颜色 8 项、滤镜 11 项',
-    addGrids.map((grid) => grid.querySelectorAll('.cg-menu-item').length).join(',') === '8,11',
+    // v1.144：滤镜一栏多了「局部模糊」，11 → 12 项
+    '加层菜单是两列网格：颜色 8 项、滤镜 12 项',
+    addGrids.map((grid) => grid.querySelectorAll('.cg-menu-item').length).join(',') === '8,12',
     addGrids.map((grid) => grid.querySelectorAll('.cg-menu-item').length).join(','),
   );
   check(
@@ -3037,10 +3037,10 @@ if (button) {
   check('眩光面板这一轮结束后合成器能关掉', !doc.querySelector('.cg-root'));
 }
 
-// ---------------------------------------------------------------- 8.5) 散景 / 方向模糊 / 镜头畸变（v1.143）
+// ---------------------------------------------------------------- 8.5) 散景 / 方向模糊 / 镜头畸变 / 局部模糊（v1.143–1.144）
 //
-// 用户 2026-12-13：「和 OpenToonz」——这三个节点的参数面照 OpenToonz 的
-// Directional Blur / Bokeh / Barrel Distortion 来（BSD-3，可照做）。
+// 用户 2026-12-13：「和 OpenToonz」——这些节点的参数面照 OpenToonz 的
+// Directional Blur / Bokeh / Barrel Distortion / Local Blur 来（BSD-3，可照做）。
 {
   const checkNode = (kind, label, inputs) => {
     const spec = canvasApp.NODE_SPECS?.[kind];
@@ -3086,6 +3086,25 @@ if (button) {
     (canvasApp.ADJUST_KINDS ?? []).join(','),
   );
 
+  // 局部模糊（v1.144）：OpenToonz Local Blur 的单输入版（亮度当参照图）
+  const localDefaults = checkNode('localBlur', '局部模糊', 1);
+  check(
+    '局部模糊：半径 / 阈值 / 柔化 / 强度 / 反相都在',
+    Number(localDefaults.localBlurRadius) > 0 &&
+      typeof localDefaults.localBlurThreshold === 'number' &&
+      typeof localDefaults.localBlurSoftness === 'number' &&
+      Number(localDefaults.localBlurStrength) === 1 &&
+      localDefaults.localBlurInvert === false,
+    JSON.stringify(localDefaults),
+  );
+  check(
+    '局部模糊：σ 是半径的半分辨率换算（24 → 6），坏参数夹回量程',
+    Math.abs(canvasApp.localBlurSigma(24) - 6) < 1e-6 &&
+      canvasApp.readLocalBlurParams({ localBlurRadius: 999, localBlurStrength: 9 }).radius === 120 &&
+      canvasApp.readLocalBlurParams({ localBlurStrength: 9 }).strength === 1,
+    `${canvasApp.localBlurSigma(24)} / ${JSON.stringify(canvasApp.readLocalBlurParams({ localBlurRadius: 999, localBlurStrength: 9 }))}`,
+  );
+
   const plan = (over) =>
     canvasApp.bokehPlan(canvasApp.readBokehParams({ ...bokehDefaults, ...over }), 1920, 1080);
   check(
@@ -3109,13 +3128,13 @@ if (button) {
   const slots = [{ nodeId: 'n1', url: '/api/aifisher/canvas/media/proj/images/a.png', layered: false }];
   const base = canvasApp.defaultLayers(slots);
   const layers = [base[0]];
-  for (const [index, kind] of ['directionalBlur', 'lensDistortion', 'bokeh'].entries()) {
+  for (const [index, kind] of ['directionalBlur', 'lensDistortion', 'bokeh', 'localBlur'].entries()) {
     layers.push({ ...canvasApp.createAdjustLayer(kind), id: `L-${kind}`, attach: base[0].id });
   }
   const graph = canvasApp.buildGraph({ version: 3, layers }, slots);
   check(
-    '节点图：方向模糊 / 镜头畸变 / 散景都真的建了节点',
-    ['directionalBlur', 'lensDistortion', 'bokeh'].every((kind) =>
+    '节点图：方向模糊 / 镜头畸变 / 散景 / 局部模糊都真的建了节点',
+    ['directionalBlur', 'lensDistortion', 'bokeh', 'localBlur'].every((kind) =>
       graph.nodes.some((node) => node.id === `L-${kind}` && node.kind === kind),
     ),
     graph.nodes.map((node) => `${node.id}:${node.kind}`).join(','),

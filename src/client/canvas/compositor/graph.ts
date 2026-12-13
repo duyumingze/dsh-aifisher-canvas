@@ -39,6 +39,7 @@ export type CompositorKind =
   | 'grain'
   | 'glare'
   | 'bokeh'
+  | 'localBlur'
   | 'directionalBlur'
   | 'lensDistortion'
   | 'lensDispersion'
@@ -352,6 +353,23 @@ export const NODE_SPECS: Record<CompositorKind, CompositorNodeSpec> = {
       bokehGain: 1,
       bokehShape: 0,
       bokehRotation: 0,
+    },
+  },
+  /**
+   * 局部模糊（v1.144）：OpenToonz Local Blur 的「参照图控模糊量」思路，单输入版——
+   * 用画面亮度当参照：亮部虚化、暗部保持。反相后反过来（暗部虚化）。
+   */
+  localBlur: {
+    label: '局部模糊',
+    category: '滤镜',
+    inputs: 1,
+    outputs: 1,
+    defaults: {
+      localBlurRadius: 24,
+      localBlurThreshold: 0.6,
+      localBlurSoftness: 0.2,
+      localBlurStrength: 1,
+      localBlurInvert: false,
     },
   },
   /**

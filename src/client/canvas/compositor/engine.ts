@@ -39,6 +39,11 @@ import {
   bokehPlan,
   readBokehParams,
 } from './bokeh';
+import {
+  LOCAL_BLUR_COMPOSITE_BODY,
+  localBlurSigma,
+  readLocalBlurParams,
+} from './localBlur';
 import { DISPERSION_MAX_TAPS, dispersionPrelude, dispersionShaderBody, dispersionTaps } from './dispersion';
 import {
   GLARE_COMPOSITE_BODY,
@@ -1036,6 +1041,38 @@ export class CompositorEngine {
     );
   }
 
+  /**
+   * 局部模糊（v1.144）：整幅高斯一次，再按亮度权重在原图与模糊之间插值。
+   * 权重来自画面自身亮度（OpenToonz 那版用参照图），暗部保持清晰、亮部虚化。
+   */
+  private renderLocalBlurNode(
+    node: CompositorNode,
+    upstream: (UpstreamRef | null)[],
+    out: RenderTarget,
+  ): void {
+    const params = readLocalBlurParams(paramsOf(node));
+    const source = this.textureOf(upstream[0]);
+    if (!source) {
+      this.drawPass(out, this.passProgram('pass.identity', PASS_IDENTITY), [], [null]);
+      return;
+    }
+    const linear = this.scratchFor('localblur.linear', this.width, this.height);
+    this.drawPass(linear, this.passProgram('pass.toLinear', PASS_TO_LINEAR), [], [source]);
+    const halfW = Math.max(1, Math.round(this.width / 2));
+    const halfH = Math.max(1, Math.round(this.height / 2));
+    const half = this.scratchFor('localblur.half', halfW, halfH);
+    this.drawPass(half, this.passProgram('pass.down', PASS_DOWN), [0.5 / halfW, 0.5 / halfH], [
+      linear.texture,
+    ]);
+    const blurred = this.gaussBlur(half.texture, localBlurSigma(params.radius), halfW, halfH, 'localblur');
+    this.drawPass(
+      out,
+      this.passProgram('localblur.composite', LOCAL_BLUR_COMPOSITE_BODY, true),
+      [params.threshold, params.softness, params.strength, params.invert ? 1 : 0],
+      [linear.texture, blurred.texture],
+    );
+  }
+
   private createTarget(width: number, height: number, float = this.halfFloat): RenderTarget {
     const gl = this.gl;
     const texture = gl.createTexture();
@@ -1552,11 +1589,17 @@ export class CompositorEngine {
       gl.deleteFramebuffer(existing.target.framebuffer);
       gl.deleteTexture(existing.target.texture);
     }
-    // 多 pass 效果（v1.142/1.143）：模糊 / 眩光 / 散景自己调度中间 target，最后写进 next
-    if (node.kind === 'blur' || node.kind === 'glare' || node.kind === 'bokeh') {
+    // 多 pass 效果（v1.142–1.144）：模糊 / 眩光 / 散景 / 局部模糊自己调度中间 target，最后写进 next
+    if (
+      node.kind === 'blur' ||
+      node.kind === 'glare' ||
+      node.kind === 'bokeh' ||
+      node.kind === 'localBlur'
+    ) {
       if (node.kind === 'blur') this.renderBlurNode(node, upstream, next);
       else if (node.kind === 'glare') this.renderGlareNode(node, upstream, next);
-      else this.renderBokehNode(node, upstream, next);
+      else if (node.kind === 'bokeh') this.renderBokehNode(node, upstream, next);
+      else this.renderLocalBlurNode(node, upstream, next);
       this.targets.set(node.id, { key: this.keyOf(node, upstream), target: next, version: ++this.version });
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       return next;

@@ -437,6 +437,9 @@ export {
   readBokehParams,
 } from './compositor/bokeh';
 export type { BokehParams, BokehPlan, BokehShape } from './compositor/bokeh';
+/** v1.144：局部模糊的参数口径（纯函数，回归直接断言）。 */
+export { localBlurSigma, readLocalBlurParams } from './compositor/localBlur';
+export type { LocalBlurParams } from './compositor/localBlur';
 /**
  * v1.142：把引擎类本身开出来 —— 真机 GPU 验收脚本（scripts/verify-compositor-glare.mjs）
  * 要在一个空白页里直接建引擎、跑模糊/眩光的多 pass、读回像素，不经过整块画布 UI。

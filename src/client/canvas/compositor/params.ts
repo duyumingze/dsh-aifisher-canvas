@@ -115,6 +115,11 @@ export const PARAM_META: Record<string, ParamMeta> = {
   barrelCenterX: { label: '中心 X', min: -100, max: 100, step: 1, scale: 100, unit: '%', digits: 0 },
   barrelCenterY: { label: '中心 Y', min: -100, max: 100, step: 1, scale: 100, unit: '%', digits: 0 },
   barrelScale: { label: '缩放', min: 100, max: 200, step: 1, scale: 100, unit: '%', digits: 0 },
+  localBlurRadius: { label: '半径', min: 0, max: 120, step: 1, unit: 'px', digits: 0 },
+  localBlurThreshold: { label: '阈值', min: 0, max: 100, step: 1, scale: 100, unit: '%', digits: 0 },
+  localBlurSoftness: { label: '柔化', min: 0, max: 100, step: 1, scale: 100, unit: '%', digits: 0 },
+  localBlurStrength: { label: '强度', min: 0, max: 100, step: 1, scale: 100, unit: '%', digits: 0 },
+  localBlurInvert: { label: '反相', min: 0, max: 1, step: 1, digits: 0 },
 };
 
 /** 没有登记的参数用旧口径兜底（-1..1），别让新参数把界面搞崩。 */
