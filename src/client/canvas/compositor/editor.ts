@@ -107,6 +107,14 @@ import {
 } from './params';
 import { drawScope, type ScopeImage, type ScopeKind } from './scopes';
 import {
+  GLARE_QUALITIES,
+  GLARE_QUALITY_LABELS,
+  GLARE_TYPES,
+  GLARE_TYPE_LABELS,
+  type GlareQuality,
+  type GlareType,
+} from './glare';
+import {
   createLutGroup,
   deleteLut,
   deleteLutGroup,
@@ -3505,6 +3513,59 @@ export function openCompositorEditor(options: OpenCompositorOptions): void {
         ),
       );
       bodyElement.append(typeRow.element);
+    }
+    // 眩光（v1.142）：先给类型 / 质量两个下拉，数值参数按类型收窄（Blender 也是换类型换面板）。
+    if (adjustKind === 'glare') {
+      const current = paramsFor(layer);
+      const type = String(current.glareType ?? 'bloom') as GlareType;
+      const typeRow = paramRow('类型');
+      typeRow.control.append(
+        createDropdown(
+          GLARE_TYPES.map((value) => ({ value, label: GLARE_TYPE_LABELS[value] })),
+          type,
+          (next) => {
+            const before = cloneSnapshot();
+            setLayerParam(layer, 'glareType', next);
+            session_.edited = true;
+            commitHistory(before);
+            renderInspector();
+            schedule();
+          },
+          'cg-glare-type-select',
+        ),
+      );
+      bodyElement.append(typeRow.element);
+      const qualityRow = paramRow('质量');
+      qualityRow.control.append(
+        createDropdown(
+          GLARE_QUALITIES.map((value) => ({ value, label: GLARE_QUALITY_LABELS[value] })),
+          String(current.glareQuality ?? 'medium'),
+          (next) => {
+            const before = cloneSnapshot();
+            setLayerParam(layer, 'glareQuality', next as GlareQuality);
+            session_.edited = true;
+            commitHistory(before);
+            renderInspector();
+            schedule();
+          },
+          'cg-glare-quality-select',
+        ),
+      );
+      bodyElement.append(qualityRow.element);
+      const keys = ['glareThreshold', 'glareSmoothness', 'glareSize', 'glareMix'];
+      if (type === 'streaks') keys.push('glareStreaks', 'glareAngle', 'glareFade');
+      if (type === 'ghosts') keys.push('glareIterations', 'glareColorMod');
+      const defaults = adjustDefaults(adjustKind);
+      for (const key of keys) {
+        bodyElement.append(renderNumericParam(layer, key, Number(defaults[key] ?? 0)));
+      }
+      const note = document.createElement('div');
+      note.className = 'cg-inspector-note';
+      note.textContent =
+        '亮度超过阈值的地方才会起眩光；混合 −100% 只有原图、0 各一半、+100% 辉光全叠上去。' +
+        '光带/鬼影的角度与衰减只在对应类型下出现。';
+      bodyElement.append(note);
+      return;
     }
     // 变换层先给「全局 / 局部」坐标开关（Blender 的 Transform Orientation，快捷键 `.`）
     if (adjustKind === 'transform') {

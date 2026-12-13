@@ -46,6 +46,7 @@ export const ADJUST_KINDS = [
   'sharpen',
   'vignette',
   'grain',
+  'glare',
   'lensDispersion',
   'prismDispersion',
   'transform',

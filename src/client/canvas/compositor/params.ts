@@ -92,6 +92,19 @@ export const PARAM_META: Record<string, ParamMeta> = {
   redBlue: { label: '红蓝互换', min: 0, max: 1, step: 1, digits: 0 },
   jitter: { label: '抖动', min: 0, max: 1, step: 1, digits: 0 },
   jitterAmount: { label: '抖动幅度', min: 0, max: 20, step: 0.5, unit: 'px', digits: 1 },
+  // ---- 眩光（v1.142）：存的是线性域的数，界面按工程习惯换算 ------------------
+  // 阈值 / 平滑：线性亮度阈值 0..1，界面 0–100%（100% = 只有纯白才起辉光）。
+  glareThreshold: { label: '阈值', min: 0, max: 100, step: 1, scale: 100, unit: '%', digits: 0 },
+  glareSmoothness: { label: '平滑', min: 0, max: 100, step: 1, scale: 100, unit: '%', digits: 0 },
+  // 大小：全分辨率下的高斯 σ（px）。32 大致是「一盏灯晕开一掌宽」。
+  glareSize: { label: '大小', min: 0, max: 200, step: 1, unit: 'px', digits: 0 },
+  // 混合：照 Blender 的口径 −100% = 只有原图、0 = 各一半、+100% = 辉光全叠上去。
+  glareMix: { label: '混合', min: -100, max: 100, step: 1, scale: 100, unit: '%', digits: 0 },
+  glareStreaks: { label: '光带条数', min: 1, max: 16, step: 1, digits: 0 },
+  glareAngle: { label: '光带角度', min: 0, max: 360, step: 1, unit: '°', digits: 0 },
+  glareFade: { label: '衰减', min: 5, max: 100, step: 1, scale: 100, unit: '%', digits: 0 },
+  glareIterations: { label: '鬼影轮数', min: 2, max: 5, step: 1, digits: 0 },
+  glareColorMod: { label: '色彩调制', min: 0, max: 100, step: 1, scale: 100, unit: '%', digits: 0 },
 };
 
 /** 没有登记的参数用旧口径兜底（-1..1），别让新参数把界面搞崩。 */

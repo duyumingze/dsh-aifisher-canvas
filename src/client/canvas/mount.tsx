@@ -416,6 +416,24 @@ export {
 } from './compositor/scopes';
 export { PARAM_META, formatParam, toDisplay, toRaw } from './compositor/params';
 /**
+ * v1.142：眩光（Glare）的参数口径与 pass 计划（纯函数）。
+ * 阈值/σ/光带条数怎么换算在 glare.ts，回归直接断言数字；真渲染在 engine.ts 的多 pass 里。
+ */
+export {
+  GLARE_QUALITIES,
+  GLARE_QUALITY_LABELS,
+  GLARE_TYPES,
+  GLARE_TYPE_LABELS,
+  glarePlan,
+  readGlareParams,
+} from './compositor/glare';
+export type { GlareParams, GlarePlan, GlareQuality, GlareType } from './compositor/glare';
+/**
+ * v1.142：把引擎类本身开出来 —— 真机 GPU 验收脚本（scripts/verify-compositor-glare.mjs）
+ * 要在一个空白页里直接建引擎、跑模糊/眩光的多 pass、读回像素，不经过整块画布 UI。
+ */
+export { CompositorEngine } from './compositor/engine';
+/**
  * v1.132：`.cube` 3D LUT 的解析/采样（纯函数，jsdom 与 node 都能直接验）。
  * 缩略图画廊、拟 LUT、引擎里的 3D 纹理都建立在它上面，所以口子开在产物里。
  */

@@ -37,6 +37,7 @@ export type CompositorKind =
   | 'sharpen'
   | 'vignette'
   | 'grain'
+  | 'glare'
   | 'lensDispersion'
   | 'prismDispersion'
   | 'transform'
@@ -337,6 +338,33 @@ export const NODE_SPECS: Record<CompositorKind, CompositorNodeSpec> = {
     defaults: { amount: 0.5, softness: 0.5, roundness: 0.5 },
   },
   grain: { label: '颗粒', category: '滤镜', inputs: 1, outputs: 1, defaults: { amount: 0.15 } },
+  /**
+   * 眩光（v1.142）：Blender 5.x 合成器 Glare 的四种类型。
+   *
+   * 为什么需要：高光溢出是「像不像实拍」的分水岭——灯、水面、金属边缘在实拍里都会把亮度
+   * 摊到周围；纯数字图没有这层，所以显得干。参数口径照 Blender（阈值/平滑/大小/混合 +
+   * 光带与鬼影的专属项），算法规格见 compositor/glare.ts，成像是「阈值 → 降采样 →
+   * 小图高斯/光带/鬼影 → 放大合成」四段，不是单 pass。
+   */
+  glare: {
+    label: '眩光',
+    category: '滤镜',
+    inputs: 1,
+    outputs: 1,
+    defaults: {
+      glareType: 'bloom',
+      glareQuality: 'medium',
+      glareThreshold: 0.75,
+      glareSmoothness: 0.1,
+      glareSize: 32,
+      glareMix: 0,
+      glareStreaks: 4,
+      glareAngle: 0,
+      glareFade: 0.85,
+      glareIterations: 4,
+      glareColorMod: 0.33,
+    },
+  },
   /**
    * 色散（v1.141）：从 Blender 合成器组「Dispersion」（合成器色散 v1.0，5.2/5.4 同源）炼化。
    *

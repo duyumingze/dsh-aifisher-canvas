@@ -33,6 +33,24 @@ import {
 import { buildCurveLut, curvesAreIdentity, type CurveParams } from './curves';
 import { colorBalanceShaderBody } from './colorBalance';
 import { DISPERSION_MAX_TAPS, dispersionPrelude, dispersionShaderBody, dispersionTaps } from './dispersion';
+import {
+  GLARE_COMPOSITE_BODY,
+  GLARE_GHOSTS_BODY,
+  GLARE_STREAK_BODY,
+  GLARE_THRESHOLD_BODY,
+  glarePlan,
+  readGlareParams,
+} from './glare';
+import {
+  PASS_DOWN,
+  PASS_FROM_LINEAR,
+  PASS_GAUSS,
+  PASS_IDENTITY,
+  PASS_SCALE,
+  PASS_TO_LINEAR,
+  gaussPasses,
+  gaussTaps,
+} from './passes';
 import { identityCube, type LutCube } from './lutCube';
 import { loadLutCube } from './lutClient';
 import type { ScopeImage } from './scopes';
@@ -484,6 +502,15 @@ export class CompositorEngine {
   private canvas: HTMLCanvasElement;
   private vao: WebGLVertexArrayObject | null = null;
   private programs = new Map<string, ProgramBundle>();
+  /**
+   * 多 pass 效果（模糊 / 眩光）的中间结果（v1.142）。
+   *
+   * 与 `targets` 分开存：targets 是「节点 id → 输出」，这里是「blur.a / glare.small …」，
+   * 不参与缓存判据（每次重算都整块覆盖），但尺寸一变必须重做成新的。
+   */
+  private scratch = new Map<string, RenderTarget>();
+  /** 多 pass 用的 pass program（key 是 'pass.gaussH' 这类内部名，不是节点种类）。 */
+  private passPrograms = new Map<string, ProgramBundle>();
   private targets = new Map<string, TargetCache>();
   private inputs = new Map<number, InputCache>();
   /** 手绘蒙版节点的黑白图（key = 节点 id）。 */
@@ -587,6 +614,7 @@ export class CompositorEngine {
     this.width = w;
     this.height = h;
     this.targets.clear();
+    this.dropScratch();
   }
 
   getSize(): { width: number; height: number } {
@@ -670,6 +698,228 @@ export class CompositorEngine {
     const bundle = this.compile(body, dual, lut, tri, lut3d, dispersion);
     this.programs.set(cacheKey, bundle);
     return bundle;
+  }
+
+  /** 多 pass 用的 program（body 直接给字符串，按内部名缓存）。 */
+  private passProgram(key: string, body: string, dual = false): ProgramBundle {
+    const cached = this.passPrograms.get(key);
+    if (cached) return cached;
+    const bundle = this.compile(body, dual);
+    this.passPrograms.set(key, bundle);
+    return bundle;
+  }
+
+  /** 多 pass 用的临时渲染目标：尺寸变了才重建（同一帧内反复复用）。 */
+  private scratchFor(key: string, width: number, height: number): RenderTarget {
+    const cached = this.scratch.get(key);
+    if (cached && cached.width === width && cached.height === height) return cached;
+    if (cached) {
+      this.gl.deleteFramebuffer(cached.framebuffer);
+      this.gl.deleteTexture(cached.texture);
+    }
+    const target = this.createTarget(width, height);
+    this.scratch.set(key, target);
+    return target;
+  }
+
+  private dropScratch(): void {
+    for (const target of this.scratch.values()) {
+      this.gl.deleteFramebuffer(target.framebuffer);
+      this.gl.deleteTexture(target.texture);
+    }
+    this.scratch.clear();
+  }
+
+  /**
+   * 跑一个 pass：textures 依次绑到 TEXTURE0..N，参数写进 `u_p`，画进 target。
+   *
+   * `clear=false` 时不清屏 —— 光带是「N 个方向叠加」，靠 gl.blendFunc(ONE, ONE) 累加，
+   * 清屏会把前一条抹掉。
+   */
+  private drawPass(
+    target: RenderTarget | null,
+    bundle: ProgramBundle,
+    params: readonly number[],
+    textures: readonly (WebGLTexture | null)[],
+    clear = true,
+  ): void {
+    const gl = this.gl;
+    const width = target?.width ?? this.width;
+    const height = target?.height ?? this.height;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, target?.framebuffer ?? null);
+    gl.viewport(0, 0, width, height);
+    if (clear) {
+      gl.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+    }
+    gl.useProgram(bundle.program);
+    gl.bindVertexArray(this.vao);
+    const slots = [bundle.uTex, bundle.uTex2, bundle.uTex3];
+    for (let index = 0; index < textures.length; index += 1) {
+      gl.activeTexture(gl.TEXTURE0 + index);
+      const texture = textures[index] ?? this.emptyTexture();
+      if (!(texture instanceof WebGLTexture)) {
+        throw new CompositorEngineError(`多 pass 第 ${index} 张纹理不是 WebGLTexture（传进来的是目标对象而不是它的 texture）。`);
+      }
+      gl.bindTexture(gl.TEXTURE_2D, texture);
+      if (slots[index]) gl.uniform1i(slots[index], index);
+    }
+    if (bundle.uTexel) gl.uniform2f(bundle.uTexel, 1 / width, 1 / height);
+    if (bundle.uParams) {
+      const values = new Float32Array(MAX_PARAMS);
+      for (let index = 0; index < Math.min(params.length, MAX_PARAMS); index += 1) {
+        values[index] = Number.isFinite(params[index]) ? params[index] : 0;
+      }
+      gl.uniform1fv(bundle.uParams, values);
+    }
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
+    gl.bindVertexArray(null);
+  }
+
+  /**
+   * 在低分辨率上做一次完整的可分离高斯（σ 大就多跑几遍），返回结果 target。
+   * key 决定用哪两块 scratch（同一帧里多个尺度互不覆盖）。
+   */
+  private gaussBlur(
+    srcTexture: WebGLTexture,
+    sigma: number,
+    width: number,
+    height: number,
+    key: string,
+  ): RenderTarget {
+    const a = this.scratchFor(`gauss.${key}.a`, width, height);
+    const b = this.scratchFor(`gauss.${key}.b`, width, height);
+    this.drawPass(a, this.passProgram('pass.identity', PASS_IDENTITY), [], [srcTexture]);
+    const { passes, perPass } = gaussPasses(sigma);
+    const taps = gaussTaps(perPass);
+    const blurH = this.passProgram('pass.gaussH', PASS_GAUSS);
+    const blurV = this.passProgram('pass.gaussV', PASS_GAUSS);
+    let src = a;
+    let dst = b;
+    for (let index = 0; index < passes; index += 1) {
+      this.drawPass(dst, blurH, [perPass, 1, 0, taps, 1 / width, 1 / height], [src.texture]);
+      this.drawPass(src, blurV, [perPass, 0, 1, taps, 1 / width, 1 / height], [dst.texture]);
+    }
+    return src;
+  }
+
+  /**
+   * 模糊（v1.142 之前只有一个 PARAM_ORDER 项、没有 shader body，节点等于直通）。
+   *
+   * 链路：线性化（预乘）→ 1/2 降采样 → 可分离高斯（σ 大就多跑几遍）→ 放大回原尺寸。
+   * 半径 64px 也只在高斯链上花 3 遍 × 1/4 的像素。
+   */
+  private renderBlurNode(
+    node: CompositorNode,
+    upstream: (UpstreamRef | null)[],
+    out: RenderTarget,
+  ): void {
+    const radius = Math.max(0, Number(paramsOf(node).radius) || 0);
+    const source = this.textureOf(upstream[0]);
+    if (!source || radius < 0.05) {
+      this.drawPass(out, this.passProgram('pass.identity', PASS_IDENTITY), [], [source]);
+      return;
+    }
+    const linear = this.scratchFor('blur.linear', this.width, this.height);
+    this.drawPass(linear, this.passProgram('pass.toLinear', PASS_TO_LINEAR), [], [source]);
+    const halfW = Math.max(1, Math.round(this.width / 2));
+    const halfH = Math.max(1, Math.round(this.height / 2));
+    const a = this.scratchFor('blur.a', halfW, halfH);
+    this.drawPass(a, this.passProgram('pass.down', PASS_DOWN), [0.5 / halfW, 0.5 / halfH], [linear.texture]);
+    // 全分辨率 σ ≈ radius / 2（高斯核的「可见半径」约 2σ），半分辨率再除 2
+    const blurred = this.gaussBlur(a.texture, Math.max(0.4, radius / 4), halfW, halfH, 'blur');
+    // 放大回原尺寸顺手解除预乘并编码（双线性放大本身就是一次插值）
+    this.drawPass(out, this.passProgram('pass.fromLinear', PASS_FROM_LINEAR), [], [blurred.texture]);
+  }
+
+  /**
+   * 眩光（v1.142）。四段：阈值（全分辨率，亮度判定不能被平均掉）→ 降采样 →
+   * 按类型做高斯辉光 / 多方向光带 / 逐圈鬼影 → 放大合成。
+   */
+  private renderGlareNode(
+    node: CompositorNode,
+    upstream: (UpstreamRef | null)[],
+    out: RenderTarget,
+  ): void {
+    const gl = this.gl;
+    const params = readGlareParams(paramsOf(node));
+    const source = this.textureOf(upstream[0]);
+    if (!source) {
+      this.drawPass(out, this.passProgram('pass.identity', PASS_IDENTITY), [], [null]);
+      return;
+    }
+    const plan = glarePlan(params, this.width, this.height);
+    const highlights = this.scratchFor('glare.highlights', this.width, this.height);
+    this.drawPass(
+      highlights,
+      this.passProgram('glare.threshold', GLARE_THRESHOLD_BODY),
+      [params.threshold, params.smoothness],
+      [source],
+    );
+    const lowW = Math.max(1, Math.round(this.width / plan.divisor));
+    const lowH = Math.max(1, Math.round(this.height / plan.divisor));
+    const small = this.scratchFor('glare.small', lowW, lowH);
+    this.drawPass(small, this.passProgram('pass.down', PASS_DOWN), [0.5 / lowW, 0.5 / lowH], [
+      highlights.texture,
+    ]);
+
+    let glareTexture: WebGLTexture = small.texture;
+    let gain = plan.gain;
+
+    if (params.type === 'bloom' || params.type === 'fog') {
+      // 两级辉光：贴着灯芯的一圈紧光晕 + 散开的一团大雾。
+      // 只做单级大高斯时能量被摊到几十像素之外，肉眼几乎看不见（真机实测 9.7/255），
+      // 所以照实拍镜头的构成拆成「紧 + 散」两级，按类型给不同权重。
+      const wanted = params.type === 'fog' ? plan.sigmaLow * 2.2 : plan.sigmaLow;
+      const tightSigma = Math.max(0.6, wanted / 5);
+      const tightWeight = params.type === 'fog' ? 0.35 : 1;
+      const wideWeight = params.type === 'fog' ? 1 : 0.55;
+      const tight = this.gaussBlur(small.texture, tightSigma, lowW, lowH, 'glare.tight');
+      const wide = this.gaussBlur(small.texture, wanted, lowW, lowH, 'glare.wide');
+      const level = this.scratchFor('glare.level', lowW, lowH);
+      this.drawPass(level, this.passProgram('pass.scale', PASS_SCALE), [wideWeight], [wide.texture]);
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.ONE, gl.ONE);
+      this.drawPass(level, this.passProgram('pass.scale', PASS_SCALE), [tightWeight], [tight.texture], false);
+      gl.disable(gl.BLEND);
+      glareTexture = level.texture;
+    } else if (params.type === 'streaks') {
+      const acc = this.scratchFor('glare.acc', lowW, lowH);
+      // 先清空累加器，再按 N 个方向叠加（加色混合）
+      this.drawPass(acc, this.passProgram('pass.identity', PASS_IDENTITY), [], [null]);
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.ONE, gl.ONE);
+      const streak = this.passProgram('glare.streak', GLARE_STREAK_BODY);
+      const stepPx = Math.max(1, params.size / 8);
+      for (let index = 0; index < plan.streakCount; index += 1) {
+        const angle = params.angle + (180 * index) / plan.streakCount;
+        this.drawPass(
+          acc,
+          streak,
+          [stepPx, params.fade, 16, angle, 1 / lowW, 1 / lowH],
+          [small.texture],
+          false,
+        );
+      }
+      gl.disable(gl.BLEND);
+      glareTexture = acc.texture;
+      // N 条各归一化过一次，累加后再除 N，亮度才不随条数暴涨
+      gain = plan.gain / plan.streakCount;
+    } else {
+      const ghost = this.scratchFor('glare.ghost', lowW, lowH);
+      this.drawPass(
+        ghost,
+        this.passProgram('glare.ghosts', GLARE_GHOSTS_BODY),
+        [plan.ghostIterations, params.colorMod, params.angle, params.size, 1 / lowW, 1 / lowH],
+        [small.texture],
+      );
+      glareTexture = ghost.texture;
+    }
+
+    this.drawPass(out, this.passProgram('glare.composite', GLARE_COMPOSITE_BODY, true), [gain], [
+      source,
+      glareTexture,
+    ]);
   }
 
   private createTarget(width: number, height: number, float = this.halfFloat): RenderTarget {
@@ -1179,7 +1429,6 @@ export class CompositorEngine {
   }
   private renderNode(node: CompositorNode, upstream: (UpstreamRef | null)[]): RenderTarget {
     const gl = this.gl;
-    const bundle = this.programFor(node.kind);
     const existing = this.targets.get(node.id);
     const next =
       existing && existing.target.width === this.width && existing.target.height === this.height
@@ -1189,6 +1438,15 @@ export class CompositorEngine {
       gl.deleteFramebuffer(existing.target.framebuffer);
       gl.deleteTexture(existing.target.texture);
     }
+    // 多 pass 效果（v1.142）：模糊 / 眩光自己调度中间 target，最后写进 next
+    if (node.kind === 'blur' || node.kind === 'glare') {
+      if (node.kind === 'blur') this.renderBlurNode(node, upstream, next);
+      else this.renderGlareNode(node, upstream, next);
+      this.targets.set(node.id, { key: this.keyOf(node, upstream), target: next, version: ++this.version });
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      return next;
+    }
+    const bundle = this.programFor(node.kind);
     gl.bindFramebuffer(gl.FRAMEBUFFER, next.framebuffer);
     gl.viewport(0, 0, this.width, this.height);
     gl.clearColor(0, 0, 0, 0);
@@ -1388,6 +1646,8 @@ export class CompositorEngine {
     this.disposed = true;
     const gl = this.gl;
     for (const bundle of this.programs.values()) gl.deleteProgram(bundle.program);
+    for (const bundle of this.passPrograms.values()) gl.deleteProgram(bundle.program);
+    this.dropScratch();
     for (const target of this.targets.values()) {
       gl.deleteFramebuffer(target.target.framebuffer);
       gl.deleteTexture(target.target.texture);
@@ -1421,6 +1681,7 @@ export class CompositorEngine {
     }
     if (this.vao) gl.deleteVertexArray(this.vao);
     this.programs.clear();
+    this.passPrograms.clear();
     this.targets.clear();
     this.inputs.clear();
     this.alphas.clear();

@@ -1060,9 +1060,9 @@ if (button) {
   await settle(30);
   const menuItems = [...doc.querySelectorAll('.cg-add-menu .cg-menu-item')];
   check(
-    // v1.140：色散两个节点（镜头 / 棱镜）加进「滤镜」，13 → 15 项
-    '点开加层菜单：15 种调整层按「颜色 / 滤镜」分组',
-    menuItems.length === 15 &&
+    // v1.142：滤镜一栏加了「眩光」，15 → 16 项
+    '点开加层菜单：16 种调整层按「颜色 / 滤镜」分组',
+    menuItems.length === 16 &&
       [...doc.querySelectorAll('.cg-add-menu .cg-menu-section')].map((item) => item.textContent).join(',') ===
         '颜色,滤镜',
     `${menuItems.length} / ${[...doc.querySelectorAll('.cg-add-menu .cg-menu-section')].map((item) => item.textContent).join(',')}`,
@@ -1189,9 +1189,9 @@ if (button) {
   check('加层菜单现在挂在 .cg-root 里（继承面板字体，不再是浏览器默认按钮）', !!doc.querySelector('.cg-root .cg-add-menu'));
   const addGrids = [...doc.querySelectorAll('.cg-add-menu .cg-menu-grid')];
   check(
-    // v1.140：滤镜一栏多了「镜头色散」「棱镜色散」，5 → 7 项
-    '加层菜单是两列网格：颜色 8 项、滤镜 7 项',
-    addGrids.map((grid) => grid.querySelectorAll('.cg-menu-item').length).join(',') === '8,7',
+    // v1.142：滤镜一栏多了「眩光」，7 → 8 项
+    '加层菜单是两列网格：颜色 8 项、滤镜 8 项',
+    addGrids.map((grid) => grid.querySelectorAll('.cg-menu-item').length).join(',') === '8,8',
     addGrids.map((grid) => grid.querySelectorAll('.cg-menu-item').length).join(','),
   );
   check(
@@ -2858,6 +2858,185 @@ if (button) {
       canvasApp.NODE_SPECS?.prismDispersion?.defaults?.dispType === 'lens',
   );
 }
+// ---------------------------------------------------------------- 7) 眩光 glare（v1.142）
+//
+// 用户 2026-12-13：「眩光节点是不是还没有做」——此前确实没有；顺带查出来「模糊」节点从
+// v1.70 起只有 PARAM_ORDER 没有 shader body（等于直通）。这一轮把多 pass 链路做出来，
+// 两个节点共用（见 compositor/passes.ts）。纯逻辑这一段先钉死：参数面、σ 换算、增益口径。
+{
+  const spec = canvasApp.NODE_SPECS?.glare;
+  check(
+    '眩光节点：登记为「滤镜 · 单入口单出口」，标题就叫「眩光」',
+    !!spec && spec.label === '眩光' && spec.category === '滤镜' && spec.inputs === 1 && spec.outputs === 1,
+    JSON.stringify(spec && { label: spec.label, category: spec.category, inputs: spec.inputs }),
+  );
+  const defaults = spec?.defaults ?? {};
+  check(
+    '眩光节点：Blender 那套参数面齐全（类型/质量/阈值/平滑/大小/混合 + 光带 + 鬼影）',
+    defaults.glareType === 'bloom' &&
+      defaults.glareQuality === 'medium' &&
+      typeof defaults.glareThreshold === 'number' &&
+      typeof defaults.glareSmoothness === 'number' &&
+      Number(defaults.glareSize) > 0 &&
+      typeof defaults.glareMix === 'number' &&
+      Number(defaults.glareStreaks) >= 1 &&
+      Number(defaults.glareIterations) >= 2,
+    JSON.stringify(defaults),
+  );
+  check(
+    '眩光可以当调整层（加层菜单里出现，和模糊/锐化同级）',
+    canvasApp.ADJUST_KINDS?.includes('glare') === true,
+    (canvasApp.ADJUST_KINDS ?? []).join(','),
+  );
+  check(
+    '眩光层默认标题是「眩光」（不是英文 kind）',
+    canvasApp.createAdjustLayer('glare').name === '眩光',
+    canvasApp.createAdjustLayer('glare').name,
+  );
+
+  const plan = (over) =>
+    canvasApp.glarePlan(canvasApp.readGlareParams({ ...defaults, ...over }), 1920, 1080);
+  const high = plan({ glareQuality: 'high', glareSize: 32 });
+  const medium = plan({ glareQuality: 'medium', glareSize: 32 });
+  const low = plan({ glareQuality: 'low', glareSize: 32 });
+  check(
+    '眩光：质量决定降采样倍率（高 2× / 中 3× / 低 4×，图越小越便宜）',
+    high.divisor === 2 && medium.divisor === 3 && low.divisor === 4,
+    `${high.divisor}/${medium.divisor}/${low.divisor}`,
+  );
+  check(
+    '眩光：大小是全分辨率 σ，低分辨率按倍率等比缩小（32px → 16 / 10.67 / 8）',
+    Math.abs(high.sigmaLow - 16) < 1e-6 &&
+      Math.abs(medium.sigmaLow - 32 / 3) < 1e-6 &&
+      Math.abs(low.sigmaLow - 8) < 1e-6,
+    `${high.sigmaLow.toFixed(2)}/${medium.sigmaLow.toFixed(2)}/${low.sigmaLow.toFixed(2)}`,
+  );
+  check(
+    '眩光：混合 −100% / 0 / +100% → 增益 0 / 0.5 / 1（Blender 的口径）',
+    plan({ glareMix: -1 }).gain === 0 &&
+      Math.abs(plan({ glareMix: 0 }).gain - 0.5) < 1e-9 &&
+      plan({ glareMix: 1 }).gain === 1,
+    `${plan({ glareMix: -1 }).gain}/${plan({ glareMix: 0 }).gain}/${plan({ glareMix: 1 }).gain}`,
+  );
+  check(
+    '眩光：σ 换出来的采样级数夹在 1..24（小 σ 不空跑、大 σ 不爆）',
+    plan({ glareSize: 0 }).taps >= 1 && plan({ glareSize: 200, glareQuality: 'high' }).taps <= 24,
+    `${plan({ glareSize: 0 }).taps}/${plan({ glareSize: 200, glareQuality: 'high' }).taps}`,
+  );
+  check(
+    '眩光：坏参数不炸（类型/质量回默认、阈值夹到 <1、条数/轮数夹回量程）',
+    (() => {
+      const bad = canvasApp.readGlareParams({
+        glareType: 'nope',
+        glareQuality: 'nope',
+        glareThreshold: 9,
+        glareStreaks: 99,
+        glareIterations: 0,
+      });
+      return (
+        bad.type === 'bloom' &&
+        bad.quality === 'medium' &&
+        bad.threshold <= 0.999 &&
+        bad.streaks === 16 &&
+        bad.iterations === 2
+      );
+    })(),
+  );
+  check(
+    '眩光：显示口径（大小 32px / 阈值 75% / 混合 0%）',
+    canvasApp.formatParam('glareSize', 32) === '32px' &&
+      canvasApp.formatParam('glareThreshold', 0.75) === '75%' &&
+      canvasApp.formatParam('glareMix', 0) === '0%',
+    `${canvasApp.formatParam('glareSize', 32)} ${canvasApp.formatParam('glareThreshold', 0.75)} ${canvasApp.formatParam('glareMix', 0)}`,
+  );
+
+  // 节点图：眩光层挂在它所属的那张图后面，参数原样进节点
+  const slots = [{ nodeId: 'n1', url: '/api/aifisher/canvas/media/proj/images/a.png', layered: false }];
+  const base = canvasApp.defaultLayers(slots);
+  const glareLayer = { ...canvasApp.createAdjustLayer('glare'), id: 'L-glare', attach: base[0].id };
+  const graph = canvasApp.buildGraph({ version: 3, layers: [base[0], glareLayer] }, slots);
+  const node = graph.nodes.find((item) => item.id === 'L-glare');
+  check(
+    '节点图：眩光层落成一个 kind=glare 的节点，默认参数原样带过去',
+    node?.kind === 'glare' && node.params?.glareType === 'bloom' && Number(node.params?.glareSize) === 32,
+    JSON.stringify(node?.params ?? null),
+  );
+  check(
+    '节点图：眩光接在源图上、再用混合按强度混回去（和模糊/锐化同一条链路）',
+    graph.edges.some((edge) => edge.toNode === 'L-glare' && edge.toPort === 0) &&
+      graph.edges.some((edge) => edge.fromNode === 'L-glare' && edge.toPort === 1),
+    JSON.stringify(graph.edges.map((edge) => `${edge.fromNode}->${edge.toNode}:${edge.toPort}`)),
+  );
+}
+
+// ---------------------------------------------------------------- 8) 眩光的参数面板（真 DOM）
+//
+// 参数面不只要「存在」，还要在面板里真的能调：类型 / 质量两个下拉 + 按类型收窄的滑块。
+// 这里开一次面板、加一层眩光、切到光带，量的是 DOM 上的标签与滑块数。
+{
+  const click = (target) =>
+    target?.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  click(doc.querySelector('[data-fisherai-open-compositor]'));
+  await settle(320);
+  check('眩光面板：重新打开合成器', !!doc.querySelector('.cg-root'));
+  click(doc.querySelector('.cg-layers [data-act="add"]'));
+  await settle(40);
+  click(
+    [...doc.querySelectorAll('.cg-add-menu .cg-menu-item')].find((item) => item.dataset.kind === 'glare'),
+  );
+  await settle(120);
+  check(
+    '眩光面板：图层面板里多了一层「眩光」',
+    canvasApp.compositorReport().layers?.some((layer) => layer.kind === 'glare') === true,
+    JSON.stringify((canvasApp.compositorReport().layers ?? []).map((layer) => layer.kind)),
+  );
+  const adjust = doc.querySelector('[data-fisherai-props="adjust"]');
+  check(
+    '眩光面板：属性栏里有「类型 / 质量」两个下拉（默认 辉光 · Bloom / 中）',
+    adjust?.querySelector('.cg-glare-type-select .cg-select-label')?.textContent === '辉光 · Bloom' &&
+      adjust?.querySelector('.cg-glare-quality-select .cg-select-label')?.textContent === '中',
+    `${adjust?.querySelector('.cg-glare-type-select .cg-select-label')?.textContent} / ${adjust?.querySelector('.cg-glare-quality-select .cg-select-label')?.textContent}`,
+  );
+  const paramKeys = () =>
+    [...(doc.querySelectorAll('[data-fisherai-props="adjust"] .cg-slider') || [])].map(
+      (slider) => slider.dataset.param,
+    );
+  check(
+    '眩光面板：辉光类型下 4 个滑块（阈值 / 平滑 / 大小 / 混合）',
+    paramKeys().join(',') === 'glareThreshold,glareSmoothness,glareSize,glareMix',
+    paramKeys().join(','),
+  );
+  // 切到「光带」：多出 条数 / 角度 / 衰减 三个滑块
+  click(doc.querySelector('.cg-glare-type-select .cg-select-button'));
+  await settle(40);
+  click(
+    [...doc.querySelectorAll('.cg-select-option')].find(
+      (option) => option.textContent === '光带 · Streaks',
+    ),
+  );
+  await settle(120);
+  check(
+    '眩光面板：切到「光带」后多出 条数 / 角度 / 衰减（7 个滑块）',
+    paramKeys().join(',') ===
+      'glareThreshold,glareSmoothness,glareSize,glareMix,glareStreaks,glareAngle,glareFade',
+    paramKeys().join(','),
+  );
+  click(doc.querySelector('.cg-glare-quality-select .cg-select-button'));
+  await settle(40);
+  click([...doc.querySelectorAll('.cg-select-option')].find((option) => option.textContent === '高 · 细'));
+  await settle(120);
+  check(
+    '眩光面板：质量切到「高 · 细」写进图层参数',
+    String(canvasApp.compositorReport().layers?.find((layer) => layer.kind === 'glare')?.params?.glareQuality) ===
+      'high',
+    String(
+      canvasApp.compositorReport().layers?.find((layer) => layer.kind === 'glare')?.params?.glareQuality,
+    ),
+  );
+  await discardClose();
+  check('眩光面板这一轮结束后合成器能关掉', !doc.querySelector('.cg-root'));
+}
+
 handle?.unmount?.();
 
 // ---------------------------------------------------------------- 收尾
