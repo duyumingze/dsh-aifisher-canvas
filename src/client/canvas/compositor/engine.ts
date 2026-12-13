@@ -32,6 +32,13 @@ import {
 } from './graph';
 import { buildCurveLut, curvesAreIdentity, type CurveParams } from './curves';
 import { colorBalanceShaderBody } from './colorBalance';
+import {
+  BOKEH_COMPOSITE_BODY,
+  BOKEH_DISC_BODY,
+  BOKEH_BLADES,
+  bokehPlan,
+  readBokehParams,
+} from './bokeh';
 import { DISPERSION_MAX_TAPS, dispersionPrelude, dispersionShaderBody, dispersionTaps } from './dispersion';
 import {
   GLARE_COMPOSITE_BODY,
@@ -155,6 +162,9 @@ const PARAM_ORDER: Partial<Record<CompositorKind, string[]>> = {
   ],
   sharpen: ['amount'],
   blur: ['radius'],
+  // 方向模糊 / 镜头畸变（v1.143）：单 pass，参数顺序即 u_p 槽位。
+  directionalBlur: ['angle', 'blurLength', 'bidirectional', 'blurFilter'],
+  lensDistortion: ['barrelAmount', 'barrelCenterX', 'barrelCenterY', 'barrelScale'],
   transform: ['translateX', 'translateY', 'scale', 'rotation', 'coords'],
   // 放置（v1.101）：x / y / 宽 / 高 都是**归一化**的（0..1，相对文档画布，y 为左下原点）
   place: ['placeX', 'placeY', 'placeWidth', 'placeHeight'],
@@ -298,6 +308,50 @@ const EFFECT_BODIES: Partial<Record<CompositorKind, string>> = {
   `,
   lensDispersion: dispersionShaderBody(),
   prismDispersion: dispersionShaderBody(),
+  /**
+   * 方向模糊（OpenToonz Directional Blur 口径）：沿 angle 方向、长 blurLength 像素采样。
+   * u_p[2] 双向（1 = 以中心向两头摊），u_p[3] 滤镜类型（0 线性 / 1 高斯 / 2 平坦）。
+   */
+  directionalBlur: `
+    float a = u_p[0] * 0.0174532925;
+    vec2 dir = vec2(cos(a), sin(a)) * u_texel * max(0.0, u_p[1]);
+    bool bi = u_p[2] > 0.5;
+    float start = bi ? -0.5 : 0.0;
+    float end = bi ? 0.5 : 1.0;
+    vec4 sum = vec4(0.0);
+    float wsum = 0.0;
+    for (int i = 0; i <= 24; i++) {
+      float t = float(i) / 24.0;
+      float x = mix(start, end, t);
+      float w = 1.0;
+      if (u_p[3] < 0.5) w = max(0.0, 1.0 - abs(x) * 2.0);
+      else if (u_p[3] < 1.5) w = exp(-(x * x) / 0.125);
+      vec4 s = texture(u_tex, clamp(v_uv + dir * x, 0.0, 1.0));
+      sum += s * w;
+      wsum += w;
+    }
+    fragColor = sum / max(wsum, 0.0001);
+  `,
+  /**
+   * 镜头畸变（OpenToonz Barrel Distortion 口径）：以中心为原点按 r² 缩放。
+   * 正值 = 桶形（边缘外凸）、负值 = 枕形；barrelScale 用于裁掉畸变后的空边。
+   */
+  lensDistortion: `
+    float aspect = max(0.0001, u_texel.y / u_texel.x);
+    vec2 center = vec2(u_p[1], u_p[2]) + 0.5;
+    vec2 p = v_uv - center;
+    p.x *= aspect;
+    float r2 = dot(p, p);
+    float k = clamp(u_p[0], -0.95, 0.95);
+    vec2 uv = p * (1.0 + k * r2) / max(0.2, u_p[3]);
+    uv.x /= aspect;
+    uv += center;
+    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
+      fragColor = vec4(0.0);
+    } else {
+      fragColor = texture(u_tex, uv);
+    }
+  `,
   sharpen: `
     vec4 texel = texture(u_tex, v_uv);
     vec3 c = srgbToLinear(texel.rgb);
@@ -922,6 +976,66 @@ export class CompositorEngine {
     ]);
   }
 
+  /**
+   * 散景（v1.143）：背景高斯柔化 + 高光压成光圈光斑。
+   * 阈值复用眩光那段 shader（同一套线性亮度判定），光斑用 BOKEH_DISC_BODY 在 1/3 分辨率采样。
+   */
+  private renderBokehNode(
+    node: CompositorNode,
+    upstream: (UpstreamRef | null)[],
+    out: RenderTarget,
+  ): void {
+    const params = readBokehParams(paramsOf(node));
+    const source = this.textureOf(upstream[0]);
+    if (!source) {
+      this.drawPass(out, this.passProgram('pass.identity', PASS_IDENTITY), [], [null]);
+      return;
+    }
+    const plan = bokehPlan(params, this.width, this.height);
+    const linear = this.scratchFor('bokeh.linear', this.width, this.height);
+    this.drawPass(linear, this.passProgram('pass.toLinear', PASS_TO_LINEAR), [], [source]);
+    const highlights = this.scratchFor('bokeh.high', this.width, this.height);
+    this.drawPass(
+      highlights,
+      this.passProgram('bokeh.threshold', GLARE_THRESHOLD_BODY),
+      [params.threshold, 0.08],
+      [source],
+    );
+    const lowW = Math.max(1, Math.round(this.width / plan.divisor));
+    const lowH = Math.max(1, Math.round(this.height / plan.divisor));
+    const small = this.scratchFor('bokeh.small', lowW, lowH);
+    this.drawPass(small, this.passProgram('pass.down', PASS_DOWN), [0.5 / lowW, 0.5 / lowH], [
+      highlights.texture,
+    ]);
+    const spots = this.scratchFor('bokeh.spots', lowW, lowH);
+    this.drawPass(
+      spots,
+      this.passProgram('bokeh.disc', BOKEH_DISC_BODY),
+      [
+        plan.radiusLow,
+        BOKEH_BLADES[params.shape],
+        params.rotation * 0.0174532925,
+        plan.taps,
+        1 / lowW,
+        1 / lowH,
+      ],
+      [small.texture],
+    );
+    const halfW = Math.max(1, Math.round(this.width / 2));
+    const halfH = Math.max(1, Math.round(this.height / 2));
+    const baseHalf = this.scratchFor('bokeh.half', halfW, halfH);
+    this.drawPass(baseHalf, this.passProgram('pass.down', PASS_DOWN), [0.5 / halfW, 0.5 / halfH], [
+      linear.texture,
+    ]);
+    const blurred = this.gaussBlur(baseHalf.texture, plan.sigmaHalf, halfW, halfH, 'bokeh');
+    this.drawPass(
+      out,
+      this.passProgram('bokeh.composite', BOKEH_COMPOSITE_BODY, true),
+      [params.gain],
+      [blurred.texture, spots.texture],
+    );
+  }
+
   private createTarget(width: number, height: number, float = this.halfFloat): RenderTarget {
     const gl = this.gl;
     const texture = gl.createTexture();
@@ -1438,10 +1552,11 @@ export class CompositorEngine {
       gl.deleteFramebuffer(existing.target.framebuffer);
       gl.deleteTexture(existing.target.texture);
     }
-    // 多 pass 效果（v1.142）：模糊 / 眩光自己调度中间 target，最后写进 next
-    if (node.kind === 'blur' || node.kind === 'glare') {
+    // 多 pass 效果（v1.142/1.143）：模糊 / 眩光 / 散景自己调度中间 target，最后写进 next
+    if (node.kind === 'blur' || node.kind === 'glare' || node.kind === 'bokeh') {
       if (node.kind === 'blur') this.renderBlurNode(node, upstream, next);
-      else this.renderGlareNode(node, upstream, next);
+      else if (node.kind === 'glare') this.renderGlareNode(node, upstream, next);
+      else this.renderBokehNode(node, upstream, next);
       this.targets.set(node.id, { key: this.keyOf(node, upstream), target: next, version: ++this.version });
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       return next;

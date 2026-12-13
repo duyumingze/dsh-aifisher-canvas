@@ -213,6 +213,43 @@ try {
   result.cases.streakRight = patch(streaks, cx + 30, cy);
   result.cases.streakUp = patch(streaks, cx, cy + 30);
 
+  // 方向模糊（v1.143）：0° 双向 30px → 只往水平方向拖
+  const dirBlur = await render(
+    'directionalBlur',
+    { angle: 0, blurLength: 30, bidirectional: true, blurFilter: 0 },
+    dot,
+  );
+  result.cases.dirRight = patch(dirBlur, cx + 8, cy);
+  result.cases.dirUp = patch(dirBlur, cx, cy + 8);
+
+  // 镜头畸变（v1.143）：桶形把边角采样推到画面外 → 角落 alpha 掉到 0
+  const lensOff = await render(
+    'lensDistortion',
+    { barrelAmount: 0, barrelCenterX: 0, barrelCenterY: 0, barrelScale: 1 },
+    dot,
+  );
+  const lensOn = await render(
+    'lensDistortion',
+    { barrelAmount: 60, barrelCenterX: 0, barrelCenterY: 0, barrelScale: 1 },
+    dot,
+  );
+  result.cases.cornerOff = lensOff.pixels[at(lensOff, 2, 2) + 3];
+  result.cases.cornerOn = lensOn.pixels[at(lensOn, 2, 2) + 3];
+
+  // 散景（v1.143）：强度 200% 时白点周围出现光圈光斑
+  const bokehOff = await render(
+    'bokeh',
+    { bokehRadius: 30, bokehThreshold: 0.4, bokehGain: 0, bokehShape: 0, bokehRotation: 0 },
+    dot,
+  );
+  const bokehOn = await render(
+    'bokeh',
+    { bokehRadius: 30, bokehThreshold: 0.4, bokehGain: 2, bokehShape: 0, bokehRotation: 0 },
+    dot,
+  );
+  result.cases.bokehOffRing = patch(bokehOff, cx + 24, cy);
+  result.cases.bokehOnRing = patch(bokehOn, cx + 24, cy);
+
   const grayGlare = await render('glare', { ...glareParams, glareThreshold: 0.75 }, gray);
   const grayPlain = await render('glare', { ...glareParams, glareMix: -1, glareThreshold: 0.75 }, gray);
   result.cases.grayPlain = patch(grayPlain, cx, cy);
@@ -474,6 +511,21 @@ try {
     '眩光阈值：中灰（128）在阈值 75% 下不起光晕（亮度不变）',
     Math.abs(c.grayGlare - c.grayPlain) < 2.5,
     `${Number(c.grayPlain).toFixed(1)} → ${Number(c.grayGlare).toFixed(1)}`,
+  );
+  check(
+    '方向模糊：0° / 双向 / 30px → 水平拖开、垂直方向不动',
+    c.dirRight > c.dirUp * 3 && c.dirRight > 5,
+    `右 ${Number(c.dirRight).toFixed(2)} / 上 ${Number(c.dirUp).toFixed(2)}`,
+  );
+  check(
+    '镜头畸变：桶形 60% 把画面角推到画外（角落 alpha 255 → 0）',
+    c.cornerOff > 200 && c.cornerOn < 40,
+    `alpha ${c.cornerOff} → ${c.cornerOn}`,
+  );
+  check(
+    '散景：光斑强度 200% 时白点周围被光斑提亮（强度 0 时只有背景模糊）',
+    c.bokehOnRing > 5 && c.bokehOnRing > c.bokehOffRing * 1.4,
+    `环上 ${Number(c.bokehOffRing).toFixed(2)} → ${Number(c.bokehOnRing).toFixed(2)}`,
   );
 
   if (result.demo) {

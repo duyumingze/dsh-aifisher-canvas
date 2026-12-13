@@ -38,6 +38,9 @@ export type CompositorKind =
   | 'vignette'
   | 'grain'
   | 'glare'
+  | 'bokeh'
+  | 'directionalBlur'
+  | 'lensDistortion'
   | 'lensDispersion'
   | 'prismDispersion'
   | 'transform'
@@ -338,6 +341,41 @@ export const NODE_SPECS: Record<CompositorKind, CompositorNodeSpec> = {
     defaults: { amount: 0.5, softness: 0.5, roundness: 0.5 },
   },
   grain: { label: '颗粒', category: '滤镜', inputs: 1, outputs: 1, defaults: { amount: 0.15 } },
+  bokeh: {
+    label: '散景',
+    category: '滤镜',
+    inputs: 1,
+    outputs: 1,
+    defaults: {
+      bokehRadius: 24,
+      bokehThreshold: 0.7,
+      bokehGain: 1,
+      bokehShape: 0,
+      bokehRotation: 0,
+    },
+  },
+  /**
+   * 方向模糊（v1.143）：OpenToonz「Directional Blur」的四项（角度 / 长度 / 双向 / 滤镜类型）。
+   * 与高斯不同，它是**沿一条线**采样：单向 = 从起点拖到尾，双向 = 以中心向两头摊开。
+   */
+  directionalBlur: {
+    label: '方向模糊',
+    category: '滤镜',
+    inputs: 1,
+    outputs: 1,
+    defaults: { angle: 0, blurLength: 24, bidirectional: false, blurFilter: 0 },
+  },
+  /**
+   * 镜头畸变（v1.143）：OpenToonz「Barrel Distortion」的口径——桶形 / 枕形 + 中心 + 缩放补偿。
+   * 与「镜头色散」不冲突：那边是颜色分开，这边是几何弯折。
+   */
+  lensDistortion: {
+    label: '镜头畸变',
+    category: '滤镜',
+    inputs: 1,
+    outputs: 1,
+    defaults: { barrelAmount: 20, barrelCenterX: 0, barrelCenterY: 0, barrelScale: 1 },
+  },
   /**
    * 眩光（v1.142）：Blender 5.x 合成器 Glare 的四种类型。
    *

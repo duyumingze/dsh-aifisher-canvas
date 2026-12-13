@@ -1060,9 +1060,9 @@ if (button) {
   await settle(30);
   const menuItems = [...doc.querySelectorAll('.cg-add-menu .cg-menu-item')];
   check(
-    // v1.142：滤镜一栏加了「眩光」，15 → 16 项
-    '点开加层菜单：16 种调整层按「颜色 / 滤镜」分组',
-    menuItems.length === 16 &&
+    // v1.143：滤镜又加了散景 / 方向模糊 / 镜头畸变，16 → 19 项
+    '点开加层菜单：19 种调整层按「颜色 / 滤镜」分组',
+    menuItems.length === 19 &&
       [...doc.querySelectorAll('.cg-add-menu .cg-menu-section')].map((item) => item.textContent).join(',') ===
         '颜色,滤镜',
     `${menuItems.length} / ${[...doc.querySelectorAll('.cg-add-menu .cg-menu-section')].map((item) => item.textContent).join(',')}`,
@@ -1189,9 +1189,9 @@ if (button) {
   check('加层菜单现在挂在 .cg-root 里（继承面板字体，不再是浏览器默认按钮）', !!doc.querySelector('.cg-root .cg-add-menu'));
   const addGrids = [...doc.querySelectorAll('.cg-add-menu .cg-menu-grid')];
   check(
-    // v1.142：滤镜一栏多了「眩光」，7 → 8 项
-    '加层菜单是两列网格：颜色 8 项、滤镜 8 项',
-    addGrids.map((grid) => grid.querySelectorAll('.cg-menu-item').length).join(',') === '8,8',
+    // v1.143：滤镜一栏多了「散景」「方向模糊」「镜头畸变」，8 → 11 项
+    '加层菜单是两列网格：颜色 8 项、滤镜 11 项',
+    addGrids.map((grid) => grid.querySelectorAll('.cg-menu-item').length).join(',') === '8,11',
     addGrids.map((grid) => grid.querySelectorAll('.cg-menu-item').length).join(','),
   );
   check(
@@ -3035,6 +3035,91 @@ if (button) {
   );
   await discardClose();
   check('眩光面板这一轮结束后合成器能关掉', !doc.querySelector('.cg-root'));
+}
+
+// ---------------------------------------------------------------- 8.5) 散景 / 方向模糊 / 镜头畸变（v1.143）
+//
+// 用户 2026-12-13：「和 OpenToonz」——这三个节点的参数面照 OpenToonz 的
+// Directional Blur / Bokeh / Barrel Distortion 来（BSD-3，可照做）。
+{
+  const checkNode = (kind, label, inputs) => {
+    const spec = canvasApp.NODE_SPECS?.[kind];
+    check(
+      `${label}：登记为滤镜节点（${inputs} 入 1 出）`,
+      !!spec && spec.label === label && spec.category === '滤镜' && spec.inputs === inputs && spec.outputs === 1,
+      JSON.stringify(spec && { label: spec.label, inputs: spec.inputs }),
+    );
+    return spec?.defaults ?? {};
+  };
+
+  const blurDefaults = checkNode('directionalBlur', '方向模糊', 1);
+  check(
+    '方向模糊：OpenToonz 那四项都在（角度 / 长度 / 双向 / 滤镜类型）',
+    typeof blurDefaults.angle === 'number' &&
+      Number(blurDefaults.blurLength) > 0 &&
+      typeof blurDefaults.bidirectional === 'boolean' &&
+      Number(blurDefaults.blurFilter) === 0,
+    JSON.stringify(blurDefaults),
+  );
+
+  const lensDefaults = checkNode('lensDistortion', '镜头畸变', 1);
+  check(
+    '镜头畸变：桶形/枕形 + 中心 + 缩放补偿',
+    typeof lensDefaults.barrelAmount === 'number' &&
+      Number(lensDefaults.barrelScale) > 0 &&
+      typeof lensDefaults.barrelCenterX === 'number',
+    JSON.stringify(lensDefaults),
+  );
+
+  const bokehDefaults = checkNode('bokeh', '散景', 1);
+  check(
+    '散景：半径 / 高光阈值 / 光斑强度 / 光圈形状 / 旋转',
+    Number(bokehDefaults.bokehRadius) > 0 &&
+      Number(bokehDefaults.bokehThreshold) > 0 &&
+      Number(bokehDefaults.bokehGain) > 0 &&
+      Number(bokehDefaults.bokehShape) === 0,
+    JSON.stringify(bokehDefaults),
+  );
+  check(
+    '三者在加层菜单里都是调整层（能和模糊 / 眩光并列）',
+    ['bokeh', 'directionalBlur', 'lensDistortion'].every((kind) => canvasApp.ADJUST_KINDS?.includes(kind)),
+    (canvasApp.ADJUST_KINDS ?? []).join(','),
+  );
+
+  const plan = (over) =>
+    canvasApp.bokehPlan(canvasApp.readBokehParams({ ...bokehDefaults, ...over }), 1920, 1080);
+  check(
+    '散景：光斑在 1/3 分辨率做、半径按倍率缩（24px → 8）',
+    plan({}).divisor === 3 && Math.abs(plan({}).radiusLow - 8) < 1e-6,
+    `${plan({}).divisor}× / ${plan({}).radiusLow}`,
+  );
+  check(
+    '散景：背景柔化 σ 是半径的一半分辨率换算（24 → 6）',
+    Math.abs(plan({}).sigmaHalf - 6) < 1e-6,
+    String(plan({}).sigmaHalf),
+  );
+  check(
+    '散景：坏形状不会算出穿（夹回 0..2），半径有上限',
+    canvasApp.readBokehParams({ bokehShape: 9, bokehRadius: 999 }).shape === 0 &&
+      canvasApp.readBokehParams({ bokehRadius: 999 }).radius === 120,
+    JSON.stringify(canvasApp.readBokehParams({ bokehShape: 9, bokehRadius: 999 })),
+  );
+
+  // 节点图：三个新调整层都真的落成节点
+  const slots = [{ nodeId: 'n1', url: '/api/aifisher/canvas/media/proj/images/a.png', layered: false }];
+  const base = canvasApp.defaultLayers(slots);
+  const layers = [base[0]];
+  for (const [index, kind] of ['directionalBlur', 'lensDistortion', 'bokeh'].entries()) {
+    layers.push({ ...canvasApp.createAdjustLayer(kind), id: `L-${kind}`, attach: base[0].id });
+  }
+  const graph = canvasApp.buildGraph({ version: 3, layers }, slots);
+  check(
+    '节点图：方向模糊 / 镜头畸变 / 散景都真的建了节点',
+    ['directionalBlur', 'lensDistortion', 'bokeh'].every((kind) =>
+      graph.nodes.some((node) => node.id === `L-${kind}` && node.kind === kind),
+    ),
+    graph.nodes.map((node) => `${node.id}:${node.kind}`).join(','),
+  );
 }
 
 handle?.unmount?.();

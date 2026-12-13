@@ -6,6 +6,25 @@
 > 对不上的（v1.70–v1.76 调色面板迭代、v1.82–v1.83 整页扩图）按批次合并并保留日期，
 > 不再写「未发布」这种既不是版本也不是日期的标题。
 
+## v1.143.0 — 2026-12-13
+
+### 新：散景 / 方向模糊 / 镜头畸变（照 OpenToonz 的参数面）
+
+用户 2026-12-13：「和 OpenToonz」——这三个节点按 OpenToonz 的 `stdfx`（BSD-3，可照做）
+口径炼化，补齐「滤镜」分类：
+
+- **方向模糊**（OpenToonz Directional Blur，`iwa_directionalblurfx.cpp`）：角度、长度、
+  双向、滤镜类型（线性 / 高斯 / 平坦）。沿一条线采样 25 个点，单向从起点拖到尾、
+  双向以中心向两头摊。
+- **镜头畸变**（OpenToonz Barrel Distortion，`iwa_barreldistortfx.cpp`）：畸变（正桶形 /
+  负枕形）、中心 X/Y、缩放补偿。按 r² 缩放采样坐标，畸变后的画面外一律透明。
+- **散景**（OpenToonz Bokeh Fx 的「光圈形状」思路）：半径、高光阈值、光斑强度、
+  光圈形状（圆 / 六边形 / 八边形）、旋转。OpenToonz 那边是参照图驱动（`iwa_bokehreffx.cpp`），
+  画布没有 Z 通道也没有第二输入口，所以走镜头模型：背景高斯柔化 + 高光压成光圈光斑（多 pass）。
+- 证据：`test-canvas-compositor` 294 → 305 项；真机 GPU（`scripts/verify-compositor-glare.mjs`，
+  现在覆盖 5 个效果）10 项全 PASS：方向模糊水平 44.3 / 垂直 0.0、镜头畸变角落 alpha 255 → 0、
+  散景环上 19.6 → 35.4（强度 0 → 200%）。
+
 ## v1.142.0 — 2026-12-13
 
 ### 新：眩光节点（Glare，四种类型）+ 多 pass 引擎 + 修好「模糊」节点

@@ -428,6 +428,15 @@ export {
   readGlareParams,
 } from './compositor/glare';
 export type { GlareParams, GlarePlan, GlareQuality, GlareType } from './compositor/glare';
+/** v1.143：散景的参数口径与 pass 计划（纯函数，回归直接断言）。 */
+export {
+  BOKEH_BLADES,
+  BOKEH_SHAPES,
+  BOKEH_SHAPE_LABELS,
+  bokehPlan,
+  readBokehParams,
+} from './compositor/bokeh';
+export type { BokehParams, BokehPlan, BokehShape } from './compositor/bokeh';
 /**
  * v1.142：把引擎类本身开出来 —— 真机 GPU 验收脚本（scripts/verify-compositor-glare.mjs）
  * 要在一个空白页里直接建引擎、跑模糊/眩光的多 pass、读回像素，不经过整块画布 UI。

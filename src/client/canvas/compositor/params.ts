@@ -105,6 +105,16 @@ export const PARAM_META: Record<string, ParamMeta> = {
   glareFade: { label: '衰减', min: 5, max: 100, step: 1, scale: 100, unit: '%', digits: 0 },
   glareIterations: { label: '鬼影轮数', min: 2, max: 5, step: 1, digits: 0 },
   glareColorMod: { label: '色彩调制', min: 0, max: 100, step: 1, scale: 100, unit: '%', digits: 0 },
+  // ---- 散景 / 方向模糊 / 镜头畸变（v1.143）------------------------------------
+  bokehRadius: { label: '半径', min: 0, max: 120, step: 1, unit: 'px', digits: 0 },
+  bokehThreshold: { label: '高光阈值', min: 0, max: 100, step: 1, scale: 100, unit: '%', digits: 0 },
+  bokehGain: { label: '光斑强度', min: 0, max: 300, step: 1, scale: 100, unit: '%', digits: 0 },
+  bokehRotation: { label: '旋转', min: 0, max: 360, step: 1, unit: '°', digits: 0 },
+  blurLength: { label: '长度', min: 0, max: 200, step: 1, unit: 'px', digits: 0 },
+  barrelAmount: { label: '畸变', min: -100, max: 100, step: 1, scale: 100, unit: '%', digits: 0 },
+  barrelCenterX: { label: '中心 X', min: -100, max: 100, step: 1, scale: 100, unit: '%', digits: 0 },
+  barrelCenterY: { label: '中心 Y', min: -100, max: 100, step: 1, scale: 100, unit: '%', digits: 0 },
+  barrelScale: { label: '缩放', min: 100, max: 200, step: 1, scale: 100, unit: '%', digits: 0 },
 };
 
 /** 没有登记的参数用旧口径兜底（-1..1），别让新参数把界面搞崩。 */

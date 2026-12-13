@@ -3514,6 +3514,54 @@ export function openCompositorEditor(options: OpenCompositorOptions): void {
       );
       bodyElement.append(typeRow.element);
     }
+    // 方向模糊（v1.143）：OpenToonz 的滤镜类型菜单（线性 / 高斯 / 平坦），其余交给通用滑块。
+    if (adjustKind === 'directionalBlur') {
+      const filterRow = paramRow('滤镜类型');
+      filterRow.control.append(
+        createDropdown(
+          [
+            { value: '0', label: '线性' },
+            { value: '1', label: '高斯' },
+            { value: '2', label: '平坦' },
+          ],
+          String(Number(paramsFor(layer).blurFilter ?? 0)),
+          (next) => {
+            const before = cloneSnapshot();
+            setLayerParam(layer, 'blurFilter', Number(next));
+            session_.edited = true;
+            commitHistory(before);
+            renderInspector();
+            schedule();
+          },
+          'cg-blurfilter-select',
+        ),
+      );
+      bodyElement.append(filterRow.element);
+    }
+    // 散景（v1.143）：光圈形状（圆 / 六边形 / 八边形）。
+    if (adjustKind === 'bokeh') {
+      const shapeRow = paramRow('光圈');
+      shapeRow.control.append(
+        createDropdown(
+          [
+            { value: '0', label: '圆形 · 全开' },
+            { value: '1', label: '六边形 · 6 叶' },
+            { value: '2', label: '八边形 · 8 叶' },
+          ],
+          String(Number(paramsFor(layer).bokehShape ?? 0)),
+          (next) => {
+            const before = cloneSnapshot();
+            setLayerParam(layer, 'bokehShape', Number(next));
+            session_.edited = true;
+            commitHistory(before);
+            renderInspector();
+            schedule();
+          },
+          'cg-bokehshape-select',
+        ),
+      );
+      bodyElement.append(shapeRow.element);
+    }
     // 眩光（v1.142）：先给类型 / 质量两个下拉，数值参数按类型收窄（Blender 也是换类型换面板）。
     if (adjustKind === 'glare') {
       const current = paramsFor(layer);
