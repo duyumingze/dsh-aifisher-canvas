@@ -1060,9 +1060,9 @@ if (button) {
   await settle(30);
   const menuItems = [...doc.querySelectorAll('.cg-add-menu .cg-menu-item')];
   check(
-    // v1.144：滤镜又加了「局部模糊」，19 → 20 项
-    '点开加层菜单：20 种调整层按「颜色 / 滤镜」分组',
-    menuItems.length === 20 &&
+    // v1.145：滤镜又加了「光斑」「流动模糊」，20 → 22 项
+    '点开加层菜单：22 种调整层按「颜色 / 滤镜」分组',
+    menuItems.length === 22 &&
       [...doc.querySelectorAll('.cg-add-menu .cg-menu-section')].map((item) => item.textContent).join(',') ===
         '颜色,滤镜',
     `${menuItems.length} / ${[...doc.querySelectorAll('.cg-add-menu .cg-menu-section')].map((item) => item.textContent).join(',')}`,
@@ -1189,9 +1189,9 @@ if (button) {
   check('加层菜单现在挂在 .cg-root 里（继承面板字体，不再是浏览器默认按钮）', !!doc.querySelector('.cg-root .cg-add-menu'));
   const addGrids = [...doc.querySelectorAll('.cg-add-menu .cg-menu-grid')];
   check(
-    // v1.144：滤镜一栏多了「局部模糊」，11 → 12 项
-    '加层菜单是两列网格：颜色 8 项、滤镜 12 项',
-    addGrids.map((grid) => grid.querySelectorAll('.cg-menu-item').length).join(',') === '8,12',
+    // v1.145：滤镜一栏多了「光斑」「流动模糊」，12 → 14 项
+    '加层菜单是两列网格：颜色 8 项、滤镜 14 项',
+    addGrids.map((grid) => grid.querySelectorAll('.cg-menu-item').length).join(',') === '8,14',
     addGrids.map((grid) => grid.querySelectorAll('.cg-menu-item').length).join(','),
   );
   check(
@@ -3105,6 +3105,26 @@ if (button) {
     `${canvasApp.localBlurSigma(24)} / ${JSON.stringify(canvasApp.readLocalBlurParams({ localBlurRadius: 999, localBlurStrength: 9 }))}`,
   );
 
+  // 光斑 / 流动模糊（v1.145）
+  const spotDefaults = checkNode('lightSpot', '光斑', 1);
+  check(
+    '光斑：中心 / 半径 / 强度 / 柔边都在（默认打在画面中心）',
+    Number(spotDefaults.spotX) === 0 &&
+      Number(spotDefaults.spotY) === 0 &&
+      Number(spotDefaults.spotRadius) > 0 &&
+      Number(spotDefaults.spotIntensity) > 0 &&
+      Number(spotDefaults.spotSoftness) > 0,
+    JSON.stringify(spotDefaults),
+  );
+  const flowDefaults = checkNode('flowBlur', '流动模糊', 1);
+  check(
+    '流动模糊：角度 / 长度 / 扰动 / 种子都在',
+    Number(flowDefaults.blurLength) > 0 &&
+      typeof flowDefaults.flowJitter === 'number' &&
+      typeof flowDefaults.flowSeed === 'number',
+    JSON.stringify(flowDefaults),
+  );
+
   const plan = (over) =>
     canvasApp.bokehPlan(canvasApp.readBokehParams({ ...bokehDefaults, ...over }), 1920, 1080);
   check(
@@ -3128,13 +3148,20 @@ if (button) {
   const slots = [{ nodeId: 'n1', url: '/api/aifisher/canvas/media/proj/images/a.png', layered: false }];
   const base = canvasApp.defaultLayers(slots);
   const layers = [base[0]];
-  for (const [index, kind] of ['directionalBlur', 'lensDistortion', 'bokeh', 'localBlur'].entries()) {
+  for (const [index, kind] of [
+    'directionalBlur',
+    'lensDistortion',
+    'bokeh',
+    'localBlur',
+    'lightSpot',
+    'flowBlur',
+  ].entries()) {
     layers.push({ ...canvasApp.createAdjustLayer(kind), id: `L-${kind}`, attach: base[0].id });
   }
   const graph = canvasApp.buildGraph({ version: 3, layers }, slots);
   check(
-    '节点图：方向模糊 / 镜头畸变 / 散景 / 局部模糊都真的建了节点',
-    ['directionalBlur', 'lensDistortion', 'bokeh', 'localBlur'].every((kind) =>
+    '节点图：方向模糊 / 镜头畸变 / 散景 / 局部模糊 / 光斑 / 流动模糊都真的建了节点',
+    ['directionalBlur', 'lensDistortion', 'bokeh', 'localBlur', 'lightSpot', 'flowBlur'].every((kind) =>
       graph.nodes.some((node) => node.id === `L-${kind}` && node.kind === kind),
     ),
     graph.nodes.map((node) => `${node.id}:${node.kind}`).join(','),

@@ -120,6 +120,15 @@ export const PARAM_META: Record<string, ParamMeta> = {
   localBlurSoftness: { label: '柔化', min: 0, max: 100, step: 1, scale: 100, unit: '%', digits: 0 },
   localBlurStrength: { label: '强度', min: 0, max: 100, step: 1, scale: 100, unit: '%', digits: 0 },
   localBlurInvert: { label: '反相', min: 0, max: 1, step: 1, digits: 0 },
+  // 光斑（v1.145）：中心相对画面中心 ±100%，半径是短边的百分比。
+  spotX: { label: '中心 X', min: -100, max: 100, step: 1, scale: 100, unit: '%', digits: 0 },
+  spotY: { label: '中心 Y', min: -100, max: 100, step: 1, scale: 100, unit: '%', digits: 0 },
+  spotRadius: { label: '半径', min: 0, max: 200, step: 1, scale: 100, unit: '%', digits: 0 },
+  spotIntensity: { label: '强度', min: 0, max: 300, step: 1, scale: 100, unit: '%', digits: 0 },
+  spotSoftness: { label: '柔边', min: 0, max: 100, step: 1, scale: 100, unit: '%', digits: 0 },
+  // 流动模糊（v1.145）：扰动是每级偏移的横向散开量，种子换一条纹路。
+  flowJitter: { label: '扰动', min: 0, max: 100, step: 1, scale: 100, unit: '%', digits: 0 },
+  flowSeed: { label: '种子', min: 0, max: 99, step: 1, digits: 0 },
 };
 
 /** 没有登记的参数用旧口径兜底（-1..1），别让新参数把界面搞崩。 */

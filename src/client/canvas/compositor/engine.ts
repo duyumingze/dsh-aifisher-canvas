@@ -170,6 +170,9 @@ const PARAM_ORDER: Partial<Record<CompositorKind, string[]>> = {
   // 方向模糊 / 镜头畸变（v1.143）：单 pass，参数顺序即 u_p 槽位。
   directionalBlur: ['angle', 'blurLength', 'bidirectional', 'blurFilter'],
   lensDistortion: ['barrelAmount', 'barrelCenterX', 'barrelCenterY', 'barrelScale'],
+  // 光斑 / 流动模糊（v1.145）：都是单 pass。
+  lightSpot: ['spotX', 'spotY', 'spotRadius', 'spotIntensity', 'spotSoftness'],
+  flowBlur: ['angle', 'blurLength', 'flowJitter', 'flowSeed'],
   transform: ['translateX', 'translateY', 'scale', 'rotation', 'coords'],
   // 放置（v1.101）：x / y / 宽 / 高 都是**归一化**的（0..1，相对文档画布，y 为左下原点）
   place: ['placeX', 'placeY', 'placeWidth', 'placeHeight'],
@@ -336,6 +339,43 @@ const EFFECT_BODIES: Partial<Record<CompositorKind, string>> = {
       wsum += w;
     }
     fragColor = sum / max(wsum, 0.0001);
+  `,
+  /**
+   * 光斑（v1.145）：以中心为原点加一团光，软边按半径百分比收。
+   * 加色叠在线性域，所以叠在夜景上就是灯晕，不会把黑位提灰。
+   */
+  lightSpot: `
+    float aspect = max(0.0001, u_texel.y / u_texel.x);
+    vec2 p = v_uv - (vec2(u_p[0], u_p[1]) + 0.5);
+    p.x *= aspect;
+    float radius = max(0.01, u_p[2] * 0.5);
+    float soft = clamp(u_p[4], 0.0, 1.0) * radius;
+    float d = length(p);
+    float core = 1.0 - smoothstep(radius - soft, radius, d);
+    vec4 texel = texture(u_tex, v_uv);
+    vec3 c = srgbToLinear(texel.rgb);
+    vec3 glow = vec3(1.0, 0.96, 0.88) * core * max(0.0, u_p[3]);
+    fragColor = vec4(linearToSrgb(c + glow), texel.a);
+  `,
+  /**
+   * 流动模糊（v1.145）：沿方向拖影，每一级偏移按确定性噪声横向抖一点，
+   * 拖影边缘会散成「流动」的丝，而不是方向模糊那种干净的一条。
+   */
+  flowBlur: `
+    float a = u_p[0] * 0.0174532925;
+    vec2 dir = vec2(cos(a), sin(a)) * u_texel * max(0.0, u_p[1]);
+    float jitter = max(0.0, u_p[2]) * 0.08;
+    float seed = u_p[3];
+    vec4 sum = texture(u_tex, v_uv);
+    float wsum = 1.0;
+    for (int i = 1; i <= 16; i++) {
+      float t = float(i) / 16.0;
+      float n = fract(sin(float(i) * 12.9898 + seed * 78.233) * 43758.5453) - 0.5;
+      vec2 off = dir * (t - 0.5) + vec2(n, -n) * u_texel * jitter * float(i);
+      sum += texture(u_tex, clamp(v_uv + off, 0.0, 1.0));
+      wsum += 1.0;
+    }
+    fragColor = sum / wsum;
   `,
   /**
    * 镜头畸变（OpenToonz Barrel Distortion 口径）：以中心为原点按 r² 缩放。

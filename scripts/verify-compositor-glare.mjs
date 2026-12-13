@@ -291,6 +291,24 @@ try {
   );
   result.cases.lbInvertDark = patch(localBlurInvert, cx - 6, cy);
 
+  // 光斑（v1.145）：中灰底上打一团光 → 中心变亮
+  const spot = await render(
+    'lightSpot',
+    { spotX: 0, spotY: 0, spotRadius: 0.5, spotIntensity: 1, spotSoftness: 0.5 },
+    gray,
+  );
+  result.cases.spotCenter = patch(spot, cx, cy);
+  result.cases.spotCorner = patch(spot, 4, 4);
+
+  // 流动模糊（v1.145）：0° 拖影 → 水平散开、垂直不动
+  const flow = await render(
+    'flowBlur',
+    { angle: 0, blurLength: 36, flowJitter: 0.5, flowSeed: 3 },
+    dot,
+  );
+  result.cases.flowRight = patch(flow, cx + 8, cy);
+  result.cases.flowUp = patch(flow, cx, cy + 8);
+
   const grayGlare = await render('glare', { ...glareParams, glareThreshold: 0.75 }, gray);
   const grayPlain = await render('glare', { ...glareParams, glareMix: -1, glareThreshold: 0.75 }, gray);
   result.cases.grayPlain = patch(grayPlain, cx, cy);
@@ -577,6 +595,16 @@ try {
     '局部模糊：开反相后反过来（暗的一侧被糊）',
     c.lbInvertDark > 20,
     `暗侧 ${Number(c.lbInvertDark).toFixed(1)}`,
+  );
+  check(
+    '光斑：中灰底中心被提亮、画面角不受影响',
+    c.spotCenter > 190 && c.spotCorner < 150,
+    `中心 ${Number(c.spotCenter).toFixed(1)} / 角 ${Number(c.spotCorner).toFixed(1)}`,
+  );
+  check(
+    '流动模糊：0° / 36px → 水平散开、垂直方向不动',
+    c.flowRight > c.flowUp * 3 && c.flowRight > 5,
+    `右 ${Number(c.flowRight).toFixed(2)} / 上 ${Number(c.flowUp).toFixed(2)}`,
   );
 
   if (result.demo) {

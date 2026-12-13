@@ -40,6 +40,8 @@ export type CompositorKind =
   | 'glare'
   | 'bokeh'
   | 'localBlur'
+  | 'lightSpot'
+  | 'flowBlur'
   | 'directionalBlur'
   | 'lensDistortion'
   | 'lensDispersion'
@@ -354,6 +356,28 @@ export const NODE_SPECS: Record<CompositorKind, CompositorNodeSpec> = {
       bokehShape: 0,
       bokehRotation: 0,
     },
+  },
+  /**
+   * 光斑（v1.145）：OpenToonz `targetspotfx.cpp` 那类「在画面上打一团光」的效果。
+   * 中心 + 半径 + 强度 + 柔边，加色叠在画面上（夜景台灯、门缝光、丁达尔都能用）。
+   */
+  lightSpot: {
+    label: '光斑',
+    category: '滤镜',
+    inputs: 1,
+    outputs: 1,
+    defaults: { spotX: 0, spotY: 0, spotRadius: 0.5, spotIntensity: 1, spotSoftness: 0.5 },
+  },
+  /**
+   * 流动模糊（v1.145）：OpenToonz `iwa_flowblurfx.cpp` 的单输入版——沿一条方向拖影，
+   * 但每一级的偏移带一点确定性噪声，拖影会「散开」而不是一条干净的直线。
+   */
+  flowBlur: {
+    label: '流动模糊',
+    category: '滤镜',
+    inputs: 1,
+    outputs: 1,
+    defaults: { angle: 0, blurLength: 36, flowJitter: 0.5, flowSeed: 0 },
   },
   /**
    * 局部模糊（v1.144）：OpenToonz Local Blur 的「参照图控模糊量」思路，单输入版——
