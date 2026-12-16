@@ -24,6 +24,24 @@ export interface CanvasToolArgs {
   command?: unknown;
 }
 
+/** models 的 type：接受 Image/Video/Audio/Text 及小写别名；无效返回 null。 */
+export function normalizeModelType(value: unknown): 'Image' | 'Video' | 'Audio' | 'Text' | null {
+  if (typeof value !== 'string') return null;
+  const key = value.trim().toLowerCase();
+  switch (key) {
+    case 'image':
+      return 'Image';
+    case 'video':
+      return 'Video';
+    case 'audio':
+      return 'Audio';
+    case 'text':
+      return 'Text';
+    default:
+      return null;
+  }
+}
+
 /**
  * 逃生舱放行的动作。
  *
@@ -114,10 +132,12 @@ export function buildCanvasCommand(args: CanvasToolArgs): Record<string, unknown
     case 'undo': {
       const revision = typeof args.revision === 'string' ? args.revision : '';
       const operationId = typeof args.operationId === 'string' ? args.operationId : '';
-      if (!revision || !operationId) {
-        return 'undo 需要 revision 与 operationId（两者都在上一次 edit 的返回里，read 也能拿到最新 revision）。';
+      if (!operationId) {
+        return 'undo 需要 operationId（上一次 edit 的返回里有；revision 可省略，host 会自动补）。';
       }
-      return { action: 'undo', revision, operationId };
+      return revision
+        ? { action: 'undo', revision, operationId }
+        : { action: 'undo', operationId };
     }
 
     case 'projects': {
@@ -135,8 +155,11 @@ export function buildCanvasCommand(args: CanvasToolArgs): Record<string, unknown
     }
 
     case 'models': {
-      const type = typeof args.type === 'string' ? args.type : '';
-      if (!type) return 'models 需要 type（Image / Video / Audio / Text）。';
+      // P0：缺省 type 按 Image；大小写/小写别名也认（image/video/audio/text）。
+      const type = normalizeModelType(args.type === undefined || args.type === null || args.type === '' ? 'Image' : args.type);
+      if (!type) {
+        return 'models 的 type 需要 Image / Video / Audio / Text（可写小写 image/video/audio/text）。';
+      }
       const command: Record<string, unknown> = { action: 'models', type };
       if (typeof args.name === 'string' && args.name) command.model = args.name;
       return command;
@@ -152,19 +175,23 @@ export function buildCanvasCommand(args: CanvasToolArgs): Record<string, unknown
     case 'cancelTask': {
       const revision = typeof args.revision === 'string' ? args.revision : '';
       const nodeIds = stringList(args.nodeIds);
-      if (!revision || !nodeIds || nodeIds.length !== 1) {
-        return 'cancelTask 需要 revision 与恰好一个 nodeIds（要取消的任务节点）。';
+      if (!nodeIds || nodeIds.length !== 1) {
+        return 'cancelTask 需要恰好一个 nodeIds（要取消的任务节点）；revision 可省略。';
       }
-      return { action: 'cancelTask', revision, nodeId: nodeIds[0] };
+      return revision
+        ? { action: 'cancelTask', revision, nodeId: nodeIds[0] }
+        : { action: 'cancelTask', nodeId: nodeIds[0] };
     }
 
     case 'prepareGeneration': {
       const revision = typeof args.revision === 'string' ? args.revision : '';
       const nodeIds = stringList(args.nodeIds);
-      if (!revision || !nodeIds || nodeIds.length === 0) {
-        return 'prepareGeneration 需要 revision 与 nodeIds（要生成的目标节点）。';
+      if (!nodeIds || nodeIds.length === 0) {
+        return 'prepareGeneration 需要 nodeIds（要生成的目标节点）；revision 可省略，host 会自动补。';
       }
-      return { action: 'prepareGeneration', revision, nodeIds };
+      return revision
+        ? { action: 'prepareGeneration', revision, nodeIds }
+        : { action: 'prepareGeneration', nodeIds };
     }
 
     // media / workflow / product 等「参数多、用得少」的动作不再做成平坦参数（v1.70），

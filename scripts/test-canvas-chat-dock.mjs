@@ -41,7 +41,7 @@ const check = (name, condition, extra = '') => {
 // ---------------------------------------------------------------- 1) jsdom + client 产物
 
 const host = await startHost();
-const { window } = await createCanvasDom({ dispatch: host.dispatch });
+const { window, fetchCalls } = await createCanvasDom({ dispatch: host.dispatch });
 
 const clientSrc = readFileSync(join(ROOT, 'lib/client/apply.js'), 'utf8');
 let registration;
@@ -128,6 +128,15 @@ const sessionsStub = {
     }),
   },
   open: (id) => sessionCalls.push({ type: 'sessions.open', id }),
+  create: async (opts) => {
+    sessionCalls.push({
+      type: 'sessions.create',
+      workspaceId: opts?.workspaceId,
+      sessionId: opts?.sessionId,
+      agentPreset: opts?.agentPreset,
+    });
+    return connectResult;
+  },
 };
 const workspacesStub = {
   list: {
@@ -136,16 +145,16 @@ const workspacesStub = {
       recentWorkspaceId: 'ws-1',
     }),
   },
-  connectWorkspace: async (workspaceId) => {
-    sessionCalls.push({ type: 'connectWorkspace', workspaceId });
+  connectWorkspace: async (workspaceId, options) => {
+    sessionCalls.push({ type: 'connectWorkspace', workspaceId, agentPreset: options?.agentPreset });
     return connectResult;
   },
 };
 const uiWorkspaceStub = {
   openSession: (id) => sessionCalls.push({ type: 'uiWorkspace.openSession', id }),
   // DSH 0.2.x：建空白会话的入口在 uiWorkspace 上（ctx.workspaces 上没有）。
-  connectWorkspace: async (workspaceId) => {
-    sessionCalls.push({ type: 'uiWorkspace.connectWorkspace', workspaceId });
+  connectWorkspace: async (workspaceId, options) => {
+    sessionCalls.push({ type: 'uiWorkspace.connectWorkspace', workspaceId, agentPreset: options?.agentPreset });
     return connectResult;
   },
 };
@@ -223,7 +232,12 @@ function standardSessionProps(options = {}) {
     ids: ['session-dock-test', 'session-other', 'session-blank-other', 'session-sub', 'session-archived'],
     current: sessionId,
     byId: {
-      'session-dock-test': { displayTitle: '测试会话', blank: false, updatedAt: 1_700_000_000_000 },
+      'session-dock-test': {
+        displayTitle: '测试会话',
+        blank: false,
+        updatedAt: 1_700_000_000_000,
+        projectionValues: { agentPreset: 'aifisher-canvas' },
+      },
       'session-other': { displayTitle: '另一个会话', blank: false, updatedAt: 1_700_000_100_000 },
       'session-blank-other': { displayTitle: '新会话', blank: true, updatedAt: 1_700_000_200_000 },
       'session-sub': { displayTitle: '子代理会话', blank: false, parentId: 'session-dock-test', updatedAt: 1_700_000_300_000 },
@@ -300,6 +314,55 @@ async function renderShell({ props = {}, storage = {} } = {}) {
     JSON.stringify(factoryCalls[0] ?? null),
   );
   check('dock 头部显示的是当前会话标题', (container.textContent ?? '').includes('测试会话'), (container.textContent ?? '').slice(0, 40));
+  const presetToggle = container.querySelector('[data-dsh-aifisher-chat="preset-toggle"]');
+  check(
+    '对话栏头部有预设开关（当前：画布助手）',
+    presetToggle !== null &&
+      presetToggle.getAttribute('role') === 'switch' &&
+      presetToggle.getAttribute('aria-checked') === 'true' &&
+      (presetToggle.textContent ?? '').includes('画布助手'),
+    presetToggle?.textContent ?? '(none)',
+  );
+  sessionCalls.length = 0;
+  if (presetToggle) {
+    presetToggle.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+    await settle(250);
+    const after = container.querySelector('[data-dsh-aifisher-chat="preset-toggle"]');
+    const switched = sessionCalls.find((call) => call.type === 'sessions.create');
+    check(
+      '点击开关 → 以当前会话 id 请求原生预设（空白原地换、开聊后宿主新建）',
+      after?.getAttribute('aria-checked') === 'false' &&
+        (after.textContent ?? '').includes('原生对话') &&
+        switched?.sessionId === 'session-dock-test' &&
+        switched?.workspaceId === 'ws-1' &&
+        switched?.agentPreset === undefined,
+      JSON.stringify({ text: after?.textContent, call: switched }),
+    );
+    const newButtonTitle =
+      container.querySelector('[data-dsh-aifisher-chat="session-new"]')?.getAttribute('title') ?? '';
+    check('原生模式下「新对话」沿用原生预设', newButtonTitle.includes('原生对话'), newButtonTitle);
+    after?.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+    await settle(250);
+    const back = container.querySelector('[data-dsh-aifisher-chat="preset-toggle"]');
+    const createCalls = sessionCalls.filter((call) => call.type === 'sessions.create');
+    check(
+      '再点一次切回画布助手（请求 aifisher-canvas 预设）',
+      back?.getAttribute('aria-checked') === 'true' &&
+        (back.textContent ?? '').includes('画布助手') &&
+        createCalls[1]?.sessionId === 'session-dock-test' &&
+        createCalls[1]?.agentPreset === 'aifisher-canvas',
+      JSON.stringify({ text: back?.textContent, calls: createCalls }),
+    );
+  } else {
+    check('点击开关 → 以当前会话 id 请求原生预设（空白原地换、开聊后宿主新建）', false);
+    check('原生模式下「新对话」沿用原生预设', false);
+    check('再点一次切回画布助手（请求 aifisher-canvas 预设）', false);
+  }
+  check(
+    'dock 头部下方有状态条（默认提示新对话保留项目记忆）',
+    (container.querySelector('[data-dsh-aifisher-chat="status-strip"]')?.textContent ?? '').includes('新对话保留项目记忆'),
+    (container.querySelector('[data-dsh-aifisher-chat="status-strip"]')?.textContent ?? '').slice(0, 80),
+  );
   check(
     'dock 标出了当前会话 id（真机回归/排障钩子）',
     container.querySelector('[data-dsh-aifisher-chat="dock"]')?.getAttribute('data-dsh-aifisher-session') === 'session-dock-test',
@@ -484,7 +547,41 @@ async function renderShell({ props = {}, storage = {} } = {}) {
     JSON.stringify(sessionCalls),
   );
   check('connectWorkspace 用的是当前会话所属工作区', sessionCalls[0]?.workspaceId === 'ws-1', JSON.stringify(sessionCalls[0] ?? null));
+  check(
+    '新建画布会话请求专属 preset（aifisher-canvas）',
+    sessionCalls[0]?.agentPreset === 'aifisher-canvas',
+    JSON.stringify(sessionCalls[0] ?? null),
+  );
   check('新会话打开后主面板仍是画布', panelCalls[panelCalls.length - 1] === 'aifisher-canvas', JSON.stringify(panelCalls));
+
+  // 宿主不认 aifisher-canvas preset：用默认 preset 再建一次并照常导航（旧 DSH 回退）。
+  {
+    const savedConnect = uiWorkspaceStub.connectWorkspace;
+    uiWorkspaceStub.connectWorkspace = async (workspaceId, options) => {
+      sessionCalls.push({ type: 'uiWorkspace.connectWorkspace', workspaceId, agentPreset: options?.agentPreset });
+      if (options?.agentPreset) throw new Error('agent-preset/not-found: aifisher-canvas');
+      return connectResult;
+    };
+    sessionCalls.length = 0;
+    panelCalls.length = 0;
+    newButton?.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+    await settle(250);
+    const connects = sessionCalls.filter((call) => call.type === 'uiWorkspace.connectWorkspace');
+    check(
+      'preset 不存在时回退默认 preset 再建会话',
+      connects.length === 2 &&
+        connects[0]?.agentPreset === 'aifisher-canvas' &&
+        connects[1]?.agentPreset === undefined,
+      JSON.stringify(sessionCalls),
+    );
+    check(
+      'preset 回退后仍导航到新会话并留在画布',
+      panelCalls[panelCalls.length - 1] === 'aifisher-canvas' &&
+        sessionCalls.some((call) => call.type === 'uiWorkspace.openSession'),
+      JSON.stringify({ panels: panelCalls, calls: sessionCalls.map((call) => call.type) }),
+    );
+    uiWorkspaceStub.connectWorkspace = savedConnect;
+  }
 
   // 旧版宿主（uiWorkspace 上没有 connectWorkspace）要退回 ctx.workspaces.connectWorkspace
   {
@@ -719,6 +816,21 @@ async function renderShell({ props = {}, storage = {} } = {}) {
   check(
     'vendor 的 CanvasSidePanels 保持原样（agent 面板仍由上游渲染，只是被 CSS 压掉）',
     sidePanels.includes('components.AgentLauncher') && sidePanels.includes('components.Agent'),
+  );
+}
+
+// 画布在场心跳（P0-1）：dock 挂载时向 host 登记、卸载时注销。
+{
+  const presenceCalls = fetchCalls.filter((line) => line.includes('/api/aifisher/canvas/dock/presence'));
+  check(
+    'CanvasChatDock 挂载后向 host 发送 dock presence 心搏',
+    presenceCalls.some((line) => line.startsWith('PUT /api/aifisher/canvas/dock/presence')),
+    presenceCalls.slice(0, 4).join(' | '),
+  );
+  check(
+    'CanvasChatDock 卸载时发送 DELETE 注销在场',
+    presenceCalls.some((line) => line.startsWith('DELETE /api/aifisher/canvas/dock/presence')),
+    presenceCalls.slice(0, 6).join(' | '),
   );
 }
 

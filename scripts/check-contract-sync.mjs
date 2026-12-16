@@ -29,6 +29,13 @@ const check = (name, ok, extra = '') => {
 const indexTs = read('src/host/index.ts');
 const contract = read('docs/canvas-agent-contract.md');
 const mappingTs = read('src/host/canvas/commandMapping.ts');
+const actionCatalogTs = read('src/host/canvas/actionCatalog.ts');
+const guideTs = read('src/host/canvas/guide.ts');
+const readSummaryTs = read('src/host/canvas/readSummary.ts');
+const generationEventsTs = read('src/host/canvas/generationEvents.ts');
+const skillsRouterTs = read('src/host/skills/skillsRouter.ts');
+const editDiagnosticsTs = read('src/host/canvas/editDiagnostics.ts');
+const skillBuildTs = read('scripts/build-canvas-skills.mjs');
 const pkg = JSON.parse(read('package.json'));
 const readme = read('README.md');
 
@@ -84,18 +91,55 @@ const unknownMentioned = [...mentioned].filter(
 );
 check('契约提到的动作都在 enum / 白名单 / 拒绝表里', unknownMentioned.length === 0, unknownMentioned.join(',') || '(none)');
 
+// ---------------------------------------------------------------- 3.5 actionCatalog / guide
+const catalogActions = new Set(
+  [...actionCatalogTs.matchAll(/\n\s*name:\s*'([a-zA-Z]+)',/g)].map((m) => m[1]),
+);
+const notInCatalog = enumActions.filter((name) => !catalogActions.has(name));
+check('enum 每个动作都在 actionCatalog 里', notInCatalog.length === 0, notInCatalog.join(',') || '(none)');
+const guideTopics = [
+  ...actionCatalogTs.matchAll(/\{\s*name:\s*'([a-z]+)',\s*title:/g),
+].map((m) => m[1]);
+const missingGuide = guideTopics.filter((topic) => !guideTs.includes(`${topic}: \``));
+check(
+  'guide 主题与手册条目一一对应',
+  guideTopics.length >= 8 && missingGuide.length === 0,
+  `${guideTopics.length} topics; missing ${missingGuide.join(',') || '(none)'}`,
+);
+check(
+  '工具描述不引用开发文档路径',
+  !indexTs.slice(indexTs.indexOf('操作当前 AIFISHER'), indexTs.indexOf('parameters:', indexTs.indexOf('操作当前 AIFISHER'))).includes('docs/canvas-agent-contract.md'),
+);
+
+// ---------------------------------------------------------------- 3.6 输出边界 / 错误诊断
+check('read 默认节点上限 30', /READ_NODE_LIMIT\s*=\s*30/.test(readSummaryTs));
+check('digest 节点上限 60', /DIGEST_NODE_LIMIT\s*=\s*60/.test(readSummaryTs));
+check('生成事件正文 ≤500 字符', /GENERATION_EVENT_MAX_CHARS\s*=\s*500/.test(generationEventsTs));
+check('skill references 单文件 ≤80K', /SKILL_FILE_LIMIT_BYTES\s*=\s*80_000/.test(skillsRouterTs));
+check(
+  'edit 诊断带 operationIndex/kind/field/expected/example/hint',
+  ['operationIndex', 'field', 'expected', 'example', 'hint'].every((key) => editDiagnosticsTs.includes(key)),
+);
+for (const code of ['NO_OPEN_CANVAS', 'PENDING_BATCH_EXISTS', 'TOO_MANY_NODES', 'SKILL_FILE_TOO_LARGE']) {
+  check(`错误矩阵文档含 ${code}`, contract.includes(code));
+}
+check(
+  '模块技能只追加契约指针（不再整段拼 5 份旧适配层）',
+  skillBuildTs.includes('CONTRACT_POINTER') &&
+    !skillBuildTs.includes('path.join(ROOT, entry.adapter)'),
+);
+
 // ---------------------------------------------------------------- 4. 描述预算
-const start = indexTs.indexOf('Operate the active AIFISHER');
-const end = indexTs.indexOf('docs/canvas-agent-contract.md.', start);
+const start = indexTs.indexOf('操作当前 AIFISHER 无限画布');
 const descStart = start < 0 ? -1 : indexTs.lastIndexOf('description:', start);
-if (start < 0 || end < 0 || descStart < 0) {
+const paramsAt = descStart < 0 ? -1 : indexTs.indexOf('parameters:', descStart);
+if (start < 0 || paramsAt < 0 || descStart < 0) {
   check('能在源码里定位工具描述', false);
 } else {
-  // 末尾多切 8 个字符：最后一段字符串以 `docs/canvas-agent-contract.md.` 开头，
-  // 它的收尾引号落在定位点之后，不补就会被截断（实测会少数 348 字符）。
-  const literal = indexTs.slice(descStart, end + 'docs/canvas-agent-contract.md.'.length + 8);
+  // 描述是一串相邻的单引号字符串字面量；截到 parameters 之前再统计，避免依赖结尾标点。
+  const literal = indexTs.slice(descStart, paramsAt);
   const chars = [...literal.matchAll(/'([^']*)'/g)].map((m) => m[1]).join('').length;
-  check('工具描述 ≤ 3000 字符（每会话都要付）', chars > 0 && chars <= 3000, `${chars} 字符`);
+  check('工具描述 ≤ 2400 字符（每会话都要付；P0 目标 1.5–2K）', chars > 0 && chars <= 2400, `${chars} 字符`);
 }
 
 // ---------------------------------------------------------------- 5. 版本

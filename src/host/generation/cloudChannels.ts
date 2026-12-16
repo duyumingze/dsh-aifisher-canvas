@@ -851,11 +851,19 @@ export function ecloudVideoProfile(modelId: string): ChannelVideoProfile | null 
  *   ③ 一次请求产出「1 张底图 + 最多 16 个透明图层」，**按实际输出张数计费**（实测 11 张 ¥1.232），
  *      所以「生成数量」对它没有意义 —— 叫 N 次就是 N 次翻倍的钱。
  */
-const ZZAI_LAYER_DECOMPOSITION_PATTERN = /-layer-decomposition$/i;
+const ZZAI_LAYER_DECOMPOSITION_PATTERN = /-layer-decomposition(?:-lowprice)?$/i;
 
 /** 是不是 ZZAI 的图层拆分模型（只有 zhenzhen 方言走这套请求体）。 */
 export function isLayerDecompositionModel(modelId: unknown): boolean {
   return typeof modelId === 'string' && ZZAI_LAYER_DECOMPOSITION_PATTERN.test(modelId.trim());
+}
+
+/** 是不是 Nano Banana 3 的图层拆分（它的请求体与 Seedream 那批不同，见 buildChannelRequest）。 */
+const ZZAI_NB3_LAYER_DECOMPOSITION_PATTERN =
+  /^zhenzhen-image-nb-3-layer-decomposition(?:-lowprice)?$/i;
+
+export function isZzaiNb3LayerDecompositionModel(modelId: unknown): boolean {
+  return typeof modelId === 'string' && ZZAI_NB3_LAYER_DECOMPOSITION_PATTERN.test(modelId.trim());
 }
 
 /**
@@ -875,6 +883,12 @@ export interface ChannelImageProfile {
    */
   qualities?: string[];
   defaultQuality?: string;
+  /**
+   * 规划强度词表（GPT Image 2.6 Flare / Sunburst：`low`/`medium`/`high`）。
+   * 有它 → 界面上出一个「规划强度」下拉，值直接进请求体的 `complexity`。
+   */
+  complexities?: string[];
+  defaultComplexity?: string;
   /** 输出格式词表（`png`/`jpeg`/`webp`；SVG/GIF 只给文生图，画布不收）。 */
   outputFormats?: string[];
   /**
@@ -887,6 +901,18 @@ export interface ChannelImageProfile {
    * Nano Banana 全系只收 14 张，多连的图会被端点忽略/400，所以界面按它放行。
    */
   maxImages?: number;
+  /**
+   * 这个模型真收的宽高比词表（图像侧）：有它界面就直接用，压过方言默认 ——
+   * qwen-image 异步接口收 1:8 到 8:1，比可灵那三档宽得多。
+   */
+  aspectRatios?: string[];
+  /**
+   * 「生成数量」上限（端点 n 的最大值）：qwen-image 异步接口是 1–6。
+   * 缺省时界面沿用方言默认（百炼 9）。
+   */
+  maxCount?: number;
+  /** 自定义说明（下拉里模型名下的那句话）；不填用通用自配通道文案。 */
+  description?: string;
   /** 画布下拉里的显示名（不填就退到「通道名 · 模型 ID」）。 */
   label?: string;
   /**
@@ -945,7 +971,7 @@ export const ZZAI_LAYER_DECOMPOSITION_PROFILE: ChannelImageProfile = Object.free
  * SVG / GIF 只给文生图且要额外字段（`svg.model` / `frame_count` / `size=auto`），
  * 画布的结果链路只收静态图，一并关掉 —— 给了入口就有人点，点了就是「提交成功、画布上没有图」。
  */
-const ZZAI_GPT_IMAGE_PATTERN = /^zhenzhen-image-g-v2\.(?:5-(?:lowprice|sunburst|flare)|6-lowprice)$/i;
+const ZZAI_GPT_IMAGE_PATTERN = /^zhenzhen-image-g-v2\.(?:5-(?:lowprice|sunburst|flare)|6-(?:lowprice|flare|sunburst))$/i;
 
 /** 是不是 ZZAI 的 GPT Image「g」系（只有它们走顶层 size/resolution/quality 那一套）。 */
 export function isZzaiGptImageModel(modelId: unknown): boolean {
@@ -954,6 +980,7 @@ export function isZzaiGptImageModel(modelId: unknown): boolean {
 
 const ZZAI_GPT_IMAGE_RESOLUTIONS = ['1K', '2K', '4K'];
 const ZZAI_GPT_IMAGE_QUALITIES = ['auto', 'low', 'medium', 'high', 'xhigh', 'max'];
+const ZZAI_GPT_IMAGE_COMPLEXITIES = ['low', 'medium', 'high'];
 const ZZAI_GPT_IMAGE_OUTPUT_FORMATS = ['png', 'jpeg', 'webp'];
 
 /** GPT Image 2.6 低价版的参数表（v1.105 的默认档；导出给旧调用方与纯函数回归）。 */
@@ -1004,11 +1031,50 @@ const ZZAI_GPT_IMAGE_V25_FLARE_PROFILE: ChannelImageProfile = Object.freeze({
   outputNote: '每次出 1 张；价格随画质浮动',
 });
 
+/**
+ * GPT Image 2.6 的**官方 Flare / Sunburst**（2026-12-16 接，定价页
+ * https://www.zzai.app/pricing?kind=image&sort=hottest ）。
+ *
+ * 与 2.6 低价版共用 `/v1/image/generations` 的顶层参数，但多两档 SKU 与一个 `complexity`：
+ *   - `flare`：快，适合草稿/批量（单次约 ¥0.13–3.25）；
+ *   - `sunburst`：精修，定点编辑与小字排版更稳（单次约 ¥0.15–4.27）；
+ *   - `complexity`：`low` / `medium` / `high`（模型出图前的规划强度，默认 `high`）。
+ * 端点 `n` 收 1–4，但画布沿用「一次一张、要几张就点几次」的口径（避免生成数量变成多笔扣费）。
+ * 蒙版/标注（`mask_url` / `markup_url`）画布暂未暴露。
+ */
+const ZZAI_GPT_IMAGE_V26_FLARE_PROFILE: ChannelImageProfile = Object.freeze({
+  label: 'GPT Image 2.6 Flare 快速版',
+  resolutions: [...ZZAI_GPT_IMAGE_RESOLUTIONS],
+  qualities: [...ZZAI_GPT_IMAGE_QUALITIES],
+  defaultQuality: 'auto',
+  complexities: [...ZZAI_GPT_IMAGE_COMPLEXITIES],
+  defaultComplexity: 'high',
+  outputFormats: [...ZZAI_GPT_IMAGE_OUTPUT_FORMATS],
+  fixedCount: true,
+  priceNote: '按「档位 × 画质 × 有无参考图」结算：单次约 ¥0.13–3.25/张。',
+  outputNote: '每次出 1 张；2.6 快速档，支持画质 / 输出格式 / 规划强度',
+});
+
+const ZZAI_GPT_IMAGE_V26_SUNBURST_PROFILE: ChannelImageProfile = Object.freeze({
+  label: 'GPT Image 2.6 Sunburst 精修版',
+  resolutions: [...ZZAI_GPT_IMAGE_RESOLUTIONS],
+  qualities: [...ZZAI_GPT_IMAGE_QUALITIES],
+  defaultQuality: 'auto',
+  complexities: [...ZZAI_GPT_IMAGE_COMPLEXITIES],
+  defaultComplexity: 'high',
+  outputFormats: [...ZZAI_GPT_IMAGE_OUTPUT_FORMATS],
+  fixedCount: true,
+  priceNote: '按「档位 × 画质 × 有无参考图」结算：单次约 ¥0.15–4.27/张。',
+  outputNote: '每次出 1 张；2.6 精修档，定点编辑与小字排版最稳',
+});
+
 const ZZAI_GPT_IMAGE_PROFILES: Readonly<Record<string, ChannelImageProfile>> = Object.freeze({
   'zhenzhen-image-g-v2.5-lowprice': ZZAI_GPT_IMAGE_V25_LOWPRICE_PROFILE,
   'zhenzhen-image-g-v2.5-sunburst': ZZAI_GPT_IMAGE_V25_SUNBURST_PROFILE,
   'zhenzhen-image-g-v2.5-flare': ZZAI_GPT_IMAGE_V25_FLARE_PROFILE,
   'zhenzhen-image-g-v2.6-lowprice': ZZAI_GPT_IMAGE_PROFILE,
+  'zhenzhen-image-g-v2.6-flare': ZZAI_GPT_IMAGE_V26_FLARE_PROFILE,
+  'zhenzhen-image-g-v2.6-sunburst': ZZAI_GPT_IMAGE_V26_SUNBURST_PROFILE,
 });
 
 /**
@@ -1045,6 +1111,25 @@ const ZZAI_NANO_BANANA_PATTERN = /^zhenzhen-image-nb-(?:flash|2-lite|2\.1-lowpri
 /** 是不是 ZZAI 的 Nano Banana（香蕉）系列。 */
 export function isZzaiNanoBananaModel(modelId: unknown): boolean {
   return typeof modelId === 'string' && ZZAI_NANO_BANANA_PATTERN.test(modelId.trim());
+}
+
+/**
+ * Nano Banana 3（2026-12-16 接，定价页 https://www.zzai.app/pricing?kind=image&sort=hottest ）：
+ * `zhenzhen-image-nb-3` / `zhenzhen-image-nb-3-lowprice`。
+ *
+ * 与上面七条旧 NB 共用 `/v1/image/generations`，但**请求形状不同**（照上游 ComfyUI_Seedance
+ * 的 NB3 节点实现，2026-12-16 复读）：
+ *   { model, prompt, images?[≤14],
+ *     aspect_ratio:'1:1'|'1:4'|…|'21:9'|'auto'（仅低价版收 auto）,
+ *     resolution:'1K'|'2K'|'4K'（低价版多一档 '8K'） }
+ * 也就是档位/比例都在**顶层**（旧 NB 是 metadata.resolution + 顶层 size），且都是大写 K；
+ * 不传 n / quality / output_format。上限：普通档提示词 10000 字，低价档 5000 字。
+ */
+const ZZAI_NB3_PATTERN = /^zhenzhen-image-nb-3(?:-lowprice)?$/i;
+
+/** 是不是 ZZAI 的 Nano Banana 3（不含它的图层拆分款）。 */
+export function isZzaiNanoBanana3Model(modelId: unknown): boolean {
+  return typeof modelId === 'string' && ZZAI_NB3_PATTERN.test(modelId.trim());
 }
 
 /** 这七条共用的参考图上限（官方文档：`images` 最多 14 张）。 */
@@ -1135,9 +1220,73 @@ const ZZAI_NANO_BANANA_PROFILES: Readonly<Record<string, ChannelImageProfile>> =
   'zhenzhen-image-nb-flash': ZZAI_NANO_BANANA_FLASH_PROFILE,
 });
 
+/** Nano Banana 3 的 14 种画幅（含 1:4 / 4:1 / 1:8 / 8:1 四个极端比例）。 */
+const ZZAI_NB3_ASPECT_RATIOS = [
+  '1:1', '1:4', '1:8', '2:3', '3:2', '3:4', '4:1', '4:3',
+  '4:5', '5:4', '8:1', '9:16', '16:9', '21:9',
+];
+const ZZAI_NB3_RESOLUTIONS = ['1K', '2K', '4K'];
+const ZZAI_NB3_LOWPRICE_RESOLUTIONS = ['1K', '2K', '4K', '8K'];
+
+/** Nano Banana 3 标准档：1K/2K/4K，按实际消耗结算。 */
+const ZZAI_NANO_BANANA_3_PROFILE: ChannelImageProfile = Object.freeze({
+  label: 'Nano Banana 3',
+  resolutions: [...ZZAI_NB3_RESOLUTIONS],
+  fixedCount: true,
+  maxImages: ZZAI_NANO_BANANA_MAX_IMAGES,
+  aspectRatios: [...ZZAI_NB3_ASPECT_RATIOS],
+  priceNote: ZZAI_NANO_USAGE_NOTE,
+  outputNote: '每次出 1 张；1K/2K/4K、14 种画幅、最多 14 张参考图',
+});
+
+/** Nano Banana 3 低价版：比标准档便宜，多一档 8K 与「自动画幅」，高峰期排队更久。 */
+const ZZAI_NANO_BANANA_3_LOWPRICE_PROFILE: ChannelImageProfile = Object.freeze({
+  label: 'Nano Banana 3 低价版',
+  resolutions: [...ZZAI_NB3_LOWPRICE_RESOLUTIONS],
+  fixedCount: true,
+  maxImages: ZZAI_NANO_BANANA_MAX_IMAGES,
+  // ComfyUI 侧的 RATIOS 把 auto 放第一位；这里也给出，纯文生图时可当 1:1 用。
+  aspectRatios: ['auto', ...ZZAI_NB3_ASPECT_RATIOS],
+  priceNote: '按实际用量结算：单次约 ¥0.09–0.16（1K–8K 随档位涨）；高峰期排队可能更久，失败退费。',
+  outputNote: '每次出 1 张；多一档 8K 与自动画幅',
+});
+
+/**
+ * Nano Banana 3 图层拆分（普通/低价）：一次把源图拆成 3–6 张同尺寸 PNG
+ * （第一层是不透明底图，前景带透明通道），按实际输出张数计费。
+ * 请求体与 Seedream 那批不同：档位大写、metadata 带 aspect_ratio（默认 auto）、
+ * 用 num_layers 指定层数（这里固定默认 4），没有 output_format。
+ */
+const ZZAI_NANO_BANANA_3_LAYER_PROFILE: ChannelImageProfile = Object.freeze({
+  layerDecomposition: true,
+  label: '图层拆分 · Nano Banana 3',
+  resolutions: [...ZZAI_NB3_RESOLUTIONS],
+  aspectRatios: ['auto', ...ZZAI_NB3_ASPECT_RATIOS],
+  outputNote: '一次产出 3–6 张同尺寸 PNG（底图 + 透明前景），按实际输出张数计费',
+});
+
+const ZZAI_NANO_BANANA_3_LAYER_LOWPRICE_PROFILE: ChannelImageProfile = Object.freeze({
+  layerDecomposition: true,
+  label: '图层拆分 · Nano Banana 3 低价版',
+  resolutions: [...ZZAI_NB3_RESOLUTIONS],
+  aspectRatios: ['auto', ...ZZAI_NB3_ASPECT_RATIOS],
+  priceNote: '按实际输出张数计费，失败退费；高峰期排队可能更久。',
+  outputNote: '一次产出 3–6 张同尺寸 PNG（底图 + 透明前景）',
+});
+
+const ZZAI_NANO_BANANA_3_PROFILES: Readonly<Record<string, ChannelImageProfile>> = Object.freeze({
+  'zhenzhen-image-nb-3': ZZAI_NANO_BANANA_3_PROFILE,
+  'zhenzhen-image-nb-3-lowprice': ZZAI_NANO_BANANA_3_LOWPRICE_PROFILE,
+  'zhenzhen-image-nb-3-layer-decomposition': ZZAI_NANO_BANANA_3_LAYER_PROFILE,
+  'zhenzhen-image-nb-3-layer-decomposition-lowprice':
+    ZZAI_NANO_BANANA_3_LAYER_LOWPRICE_PROFILE,
+});
+
 /** 该图像模型在这家端点上的参数表；认不出来回 null = 走普通图像分支。 */
 export function zzaiImageProfile(modelId: string): ChannelImageProfile | null {
   const id = modelId.trim().toLowerCase();
+  const nb3 = ZZAI_NANO_BANANA_3_PROFILES[id];
+  if (nb3) return nb3;
   const nb = ZZAI_NANO_BANANA_PROFILES[id];
   if (nb) return nb;
   const gpt = ZZAI_GPT_IMAGE_PROFILES[id];
@@ -1736,6 +1885,36 @@ export function zzaiNanoBananaResolution(body: Record<string, unknown> | null): 
 }
 
 /**
+ * Nano Banana 3 的档位：顶层 `resolution` 且**大写**（`1K` / `2K` / `4K` / 低价版 `8K`）。
+ * 认不出来按 `1K`（文档默认、也是最便宜的一档）；8K 是否合法由调用方按模型档位表再夹一次。
+ */
+export function zzaiNb3Resolution(body: Record<string, unknown> | null): string {
+  const raw = typeof body?.resolution === 'string' ? body.resolution.trim().toLowerCase() : '';
+  if (raw === '8k') return '8K';
+  if (raw === '4k') return '4K';
+  if (raw === '2k' || raw === '1440p' || raw === '1080p') return '2K';
+  return '1K';
+}
+
+/**
+ * Nano Banana 3 的画幅：顶层 `aspect_ratio`（与旧 NB 的 `size` 不同）。
+ * 只有模型参数表里列了 `auto` 的（低价版 / 图层拆分）才允许 `auto`；缺省/不认得的按 fallback。
+ */
+export function zzaiNb3AspectRatio(
+  body: Record<string, unknown> | null,
+  profile: ChannelImageProfile | null,
+  fallback: string,
+): string {
+  const allowed = profile?.aspectRatios?.length ? profile.aspectRatios : [];
+  const raw = typeof body?.aspectRatio === 'string' ? body.aspectRatio.trim().toLowerCase() : '';
+  if (raw === 'auto' && allowed.includes('auto')) return 'auto';
+  const ratio = channelAspectRatio(body);
+  if (ratio && (!allowed.length || allowed.includes(ratio))) return ratio;
+  if (allowed.includes(fallback)) return fallback;
+  return allowed[0] ?? fallback;
+}
+
+/**
  * 画质：`auto` / `low` / `medium` / `high` / `xhigh` / `max`。
  *
  * 画布的图片节点上 `quality` 字段默认是 `auto`（vendor 的 buildImageRequest 兜底写的），
@@ -1745,6 +1924,18 @@ export function zzaiImageQuality(body: Record<string, unknown> | null): string {
   const raw = typeof body?.quality === 'string' ? body.quality.trim().toLowerCase() : '';
   const allowed = ZZAI_GPT_IMAGE_PROFILE.qualities ?? ['auto'];
   return allowed.find((item) => item === raw) ?? 'auto';
+}
+
+/** 规划强度：`low` / `medium` / `high`（GPT Image 2.6 Flare / Sunburst 的 `complexity`）。 */
+export function zzaiImageComplexity(
+  body: Record<string, unknown> | null,
+  profile: ChannelImageProfile | null = null,
+): string {
+  const raw = typeof body?.complexity === 'string' ? body.complexity.trim().toLowerCase() : '';
+  const allowed = profile?.complexities?.length
+    ? profile.complexities
+    : ZZAI_GPT_IMAGE_COMPLEXITIES;
+  return allowed.find((item) => item === raw) ?? 'high';
 }
 
 /** 输出格式：只收 `png` / `jpeg` / `webp`（`jpg` 是别名的兼容写法，这里统一成 `jpeg`）。 */
@@ -2049,7 +2240,8 @@ export async function writeCloudChannels(
   const file = cloudChannelsPath(dataDir);
   const tmp = `${file}.tmp`;
   const body = JSON.stringify({ version: 1, channels }, null, 2);
-  await writeFile(tmp, body, 'utf8');
+  // 密钥明文落盘：POSIX 上把文件权限收紧到仅本人可读写（Windows 继承用户目录 ACL）
+  await writeFile(tmp, body, { encoding: 'utf8', mode: 0o600 });
   await rename(tmp, file);
 }
 
@@ -2189,12 +2381,15 @@ export function publicChannel(channel: CloudChannel): Record<string, unknown> {
       const sharesVideoProfiles = zhenzhen || dialectOfChannel === 'workfisher';
       if (model.kind === 'video') {
         // 移动云 MoMA 是另一张表（Seedance 2.0/2.5：480p–1080p、4–15s / 4–30s、ratio 7 档）。
+        // 百炼只翻了万相3.0（wan3.0-video / -prime）：2–30s、7 档比例（含 adaptive）、参考图 10 张。
         const profile =
           dialectOfChannel === 'ecloud'
             ? ecloudVideoProfile(model.id)
             : sharesVideoProfiles
               ? zzaiVideoProfile(model.id)
-              : null;
+              : dialectOfChannel === 'dashscope'
+                ? wan3VideoProfile(model.id)
+                : null;
         return profile ? { ...model, videoProfile: profile } : model;
       }
       // 图像侧同理：图层拆分模型要带档位表（`auto`/`1k`/`1.5k`/`2k`）与「只吃一张图」的语义，
@@ -2203,7 +2398,13 @@ export function publicChannel(channel: CloudChannel): Record<string, unknown> {
         // Midjourney 的动作参数表（要不要任务号/序号/方向、收不收提示词）由 host 统一下发，
         // 免得界面自己再抄一份 16 行的表、两边慢慢对不上（v1.112）。
         const mj = channelDialect(channel) === 'midjourney' ? midjourneyActionSpec(model.id) : null;
-        const profile = zhenzhen ? zzaiImageProfile(model.id) : null;
+        // Qwen-Image（百炼异步文生图 3.0/2.1）也有一张自己的参数表：1K/2K 两档、八档宽高比、
+        // n≤6、每档参考价 —— 不下发的话界面会按可灵那套给它 1K/2K/4K + 三档比例 + n≤9。
+        const profile = zhenzhen
+          ? zzaiImageProfile(model.id)
+          : dialectOfChannel === 'dashscope'
+            ? dashscopeImageProfile(model.id)
+            : null;
         return {
           ...model,
           ...(profile ? { imageProfile: profile } : {}),
@@ -2649,6 +2850,204 @@ export function dashscopeCount(body: Record<string, unknown> | null): number {
   return Number.isFinite(raw) && raw > 1 ? Math.min(Math.trunc(raw), 9) : 1;
 }
 
+// ------------------------------------------------------------------ 百炼 Qwen-Image（异步文生图 3.0 / 2.1 系列）
+
+/**
+ * 百炼「Qwen-Image」异步文生图接口（3.0 / 2.1 系列，2026-12-14 接入，
+ * 文档：platform.qianwenai.com「Qwen — 异步图像生成（3.0 与 2.1 系列）」）。
+ *
+ *   POST {base}/api/v1/services/aigc/image-generation/generation   ← 与可灵 v3 同一条路径
+ *   X-DashScope-Async: enable
+ *   { model, input:{messages:[{role:'user', content:[{text}]}]},   ← content 有且只有一个 text（items:1–1）
+ *     parameters:{ n:1-6, size:'宽*高', prompt_extend?=true, prompt_extend_mode?,
+ *                  negative_prompt?（仅 3.0 系）, watermark?=false, enable_thinking?=true, seed? } }
+ *   → { output:{ task_id, task_status:'PENDING' }, request_id }
+ *   GET {base}/api/v1/tasks/{task_id}
+ *   → SUCCEEDED：output.results[] = [{orig_prompt, actual_prompt, url}]   ← 不是可灵的 choices[].image
+ *
+ * 与同路径的可灵分支有三处不同（错一处就是 400 或静默错）：
+ *   ① 分辨率走 `size`（"宽*高"，总像素 512*512 到 2048*2048、宽高比 1:8 到 8:1），
+ *      **不是** `aspect_ratio` / `resolution` 档位词；
+ *   ② `n` 是 1–6（可灵是 1–9）；
+ *   ③ content 不收参考图 —— router 会先用可操作的 422（CHANNEL_REFERENCE_UNSUPPORTED）拦下，
+ *      公网直链也一样拒（这套接口根本不要图）。
+ *
+ * 结果在 `output.results[].url`：通用收集器（collectResultRefs）本来就遍历 results + url，
+ * 那边不用动；签名链接 24 小时过期，照旧走 localizeCloudResult 立刻转存。
+ * prompt_extend / watermark / enable_thinking 全走端点默认（true / false / true），
+ * 画布没有对应开关，就不发 —— 少一个字段少一处 400 的可能。
+ */
+const QWEN_IMAGE_ASYNC_MODEL_IDS: readonly string[] = Object.freeze([
+  'qwen-image-3.0-pro',
+  'qwen-image-3.0',
+  'qwen-image-2.1-pro',
+  'qwen-image-2.1-turbo',
+]);
+
+/** 是否走 Qwen-Image 异步文生图分支（端点模型枚举就这四个；2.0 系是另一套接口，不在内）。 */
+export function isQwenImageAsyncModel(modelId: string): boolean {
+  return QWEN_IMAGE_ASYNC_MODEL_IDS.includes(String(modelId ?? '').trim().toLowerCase());
+}
+
+/** 画布常用的八档宽高比（接口实际收 1:8 到 8:1，画布只放这八档）。 */
+const QWEN_IMAGE_ASPECT_RATIOS: readonly string[] = Object.freeze([
+  '1:1', '2:3', '3:2', '3:4', '4:3', '9:16', '16:9', '21:9',
+]);
+
+const QWEN_IMAGE_PROFILES: Readonly<Record<string, ChannelImageProfile>> = Object.freeze({
+  'qwen-image-3.0-pro': Object.freeze({
+    resolutions: ['1K', '2K'],
+    aspectRatios: [...QWEN_IMAGE_ASPECT_RATIOS],
+    maxCount: 6,
+    // 定价页（model-prices）：1k 0.25 元/张、2k 0.5 元/张（输入图另计 0.02 元/张）。
+    cost: { '1K': 0.25, '2K': 0.5 },
+    description:
+      '百炼通道 · 千问旗舰生图：4.5k token 输入，报纸/分镜/菜单/试卷等密集排版、10px 小字精准渲染。'
+      + '异步接口只收文字提示词（一次 1–6 张，不收参考图）。',
+  }),
+  'qwen-image-3.0': Object.freeze({
+    resolutions: ['1K', '2K'],
+    aspectRatios: [...QWEN_IMAGE_ASPECT_RATIOS],
+    maxCount: 6,
+    // 定价页：1k / 2k 都是 0.18 元/张。
+    cost: { '1K': 0.18, '2K': 0.18 },
+    description:
+      '百炼通道 · 千问图像 3.0：密集排版与小字渲染强，比 Pro 便宜（两档都 ¥0.18/张）。'
+      + '异步接口只收文字提示词（一次 1–6 张，不收参考图）。',
+  }),
+  'qwen-image-2.1-pro': Object.freeze({
+    resolutions: ['1K', '2K'],
+    aspectRatios: [...QWEN_IMAGE_ASPECT_RATIOS],
+    maxCount: 6,
+    // 定价页按张一价（不分档）：0.25 元/张 —— 档位不影响价，cost 表放不下，写进说明。
+    description:
+      '百炼通道 · 千问图像 2.1 Pro：高质量档（¥0.25/张，不分档）。'
+      + '异步接口只收文字提示词（一次 1–6 张，不收参考图）。',
+  }),
+  'qwen-image-2.1-turbo': Object.freeze({
+    resolutions: ['1K', '2K'],
+    aspectRatios: [...QWEN_IMAGE_ASPECT_RATIOS],
+    maxCount: 6,
+    description:
+      '百炼通道 · 千问图像 2.1 Turbo：快速便宜档（¥0.1/张），适合试稿。'
+      + '异步接口只收文字提示词（一次 1–6 张，不收参考图）。',
+  }),
+});
+
+/** 该百炼图像模型的参数表；认不出来回 null = 走可灵那套普通分支。 */
+export function dashscopeImageProfile(modelId: string): ChannelImageProfile | null {
+  return QWEN_IMAGE_PROFILES[String(modelId ?? '').trim().toLowerCase()] ?? null;
+}
+
+/**
+ * Qwen-Image 的生成张数：端点收 1–6（可灵收 1–9）。
+ * 用户填 9 却只出 6 张是那种「没有任何报错」的失望，所以按端点自己的范围夹。
+ */
+export function qwenImageCount(body: Record<string, unknown> | null): number {
+  const raw = Number(body?.generateCount);
+  return Number.isFinite(raw) && raw > 1 ? Math.min(Math.trunc(raw), 6) : 1;
+}
+
+/** 总像素上下限（文档：512*512 到 2048*2048）。 */
+const QWEN_IMAGE_MIN_PIXELS = 512 * 512;
+const QWEN_IMAGE_MAX_PIXELS = 2048 * 2048;
+
+/**
+ * 画布档位（1K/2K）+ 宽高比 → `size`（"宽*高"）。
+ *
+ * 端点不收 `aspect_ratio` / `resolution` 档位词（那是可灵那套），只收像素尺寸：
+ * 长边 1K=1024 / 2K=2048，短边按比例算、取 8 的倍数；总像素出界时按比例缩回
+ * （画布八档比例在这两档下都不会出界，这里是保险）。
+ * 比例给不出（Auto / 空）就不发 size —— 文档说不指定时由模型自动推荐分辨率。
+ */
+export function qwenImageSize(body: Record<string, unknown> | null): string | null {
+  const ratio = channelAspectRatio(body);
+  if (!ratio) return null;
+  const match = /^(\d+):(\d+)$/.exec(ratio);
+  if (!match) return null;
+  const a = Number(match[1]);
+  const b = Number(match[2]);
+  if (!(a > 0 && b > 0)) return null;
+  const raw = typeof body?.resolution === 'string' ? body.resolution.trim().toLowerCase() : '';
+  // 档位缺省按 1K（与画布新节点的默认档一致）；4K 也折到 2048（端点最大就这档）。
+  const longSide = raw.startsWith('2') || raw.startsWith('4') ? 2048 : 1024;
+  const round8 = (value: number) => Math.max(8, Math.round(value / 8) * 8);
+  let width = a >= b ? longSide : round8((longSide * a) / b);
+  let height = a >= b ? round8((longSide * b) / a) : longSide;
+  for (let i = 0; i < 4; i += 1) {
+    const area = width * height;
+    if (area > QWEN_IMAGE_MAX_PIXELS) {
+      const f = Math.sqrt(QWEN_IMAGE_MAX_PIXELS / area);
+      width = round8(width * f);
+      height = round8(height * f);
+    } else if (area < QWEN_IMAGE_MIN_PIXELS) {
+      const f = Math.sqrt(QWEN_IMAGE_MIN_PIXELS / area);
+      width = round8(width * f);
+      height = round8(height * f);
+    } else {
+      break;
+    }
+  }
+  return `${width}*${height}`;
+}
+
+// ------------------------------------------------------------------ 百炼 Wanxiang-3.0 视频（wan3.0-video / -prime）
+
+/**
+ * 百炼「万相3.0」视频生成（2026-12-14 接入，文档：
+ * platform.qianwenai.com「wan3.0-video 视频生成」create-task 参考）。
+ *
+ *   POST {base}/api/v1/services/aigc/video-generation/video-synthesis
+ *   X-DashScope-Async: enable
+ *   { model:'wan3.0-video'|'wan3.0-video-prime',
+ *     input:{ prompt?, media?:[{ type:'first_frame'|'last_frame'|'reference_image'|…, url }] },
+ *     parameters:{ resolution:'480P|720P|1080P', ratio:'adaptive|21:9|…|9:16',
+ *                  duration:2-30 或 -1, audio?=true, watermark?=false, prompt_extend?=true, seed? } }
+ *   → { output:{ task_id, task_status:'PENDING' } }
+ *   GET {base}/api/v1/tasks/{task_id}   ← 与百炼图像任务同一条轮询口
+ *   → SUCCEEDED：output.video_url（24 小时有效，host 照常立刻转存）
+ *
+ * 与百炼图像那套的四处不同（错一处就是 400 或静默错）：
+ *   ① 路径是 `video-generation/video-synthesis`，不是 image-generation；
+ *   ② 素材走 `input.media[]`（{type,url}），**不是** input.messages；
+ *      `media[].url` 明确收 base64（`data:{MIME};base64,…`）—— 画布本机素材不用图床；
+ *   ③ 档位/比例/时长全在 `parameters` 里，且 resolution 是**大写 P**（480P/720P/1080P）；
+ *   ④ 首帧/尾帧与参考类素材互斥（first_frame/last_frame 不能与 reference_xx 混用）。
+ *
+ * 没翻的：reference_video / reference_audio / file / link（视频编辑与延长要传视频，
+ * 画布的视频参考模式只给 workfisher 方言开；音频参考本机文件内联会顶爆请求体）。
+ * prompt_extend / seed 走端点默认（true / 随机），画布没有对应开关就不发。
+ *
+ * 价格（model-prices，无免费额度，失败不计费）：wan3.0-video 480P/720P/1080P =
+ * ¥0.3/0.6/1.2 每秒；prime = ¥0.45/0.9/1.8 每秒（资源紧张时个别 prime 任务降级成
+ * wan3.0-video 推理、按后者单价计费，以 usage.served_model 为准）。
+ */
+const WAN3_VIDEO_PATTERN = /^wan3\.0-video(?:-prime)?$/i;
+
+/** 是否走万相3.0 视频分支（端点模型枚举就这两个）。 */
+export function isWan3VideoModel(modelId: string): boolean {
+  return WAN3_VIDEO_PATTERN.test(String(modelId ?? '').trim());
+}
+
+const WAN3_VIDEO_PROFILE: ChannelVideoProfile = Object.freeze({
+  resolutions: ['480p', '720p', '1080p'],
+  aspectRatios: ['adaptive', '21:9', '16:9', '4:3', '1:1', '3:4', '9:16'],
+  minSeconds: 2,
+  maxSeconds: 30,
+  // 参考图最多 10 张（文档）；画布「多图参考」模式本来就只放 9 张。
+  maxImages: 10,
+  maxAudios: 0,
+  maxVideos: 0,
+  seed: false,
+  // 首帧/尾帧是原生语义（media[].type），不是 ComfyUI 工作流那套 <Picture n> 点名。
+  pictureMentions: false,
+});
+
+/** 该模型在百炼上的视频参数表；认不出来（别家视频模型）回 null。 */
+export function wan3VideoProfile(modelId: string): ChannelVideoProfile | null {
+  return isWan3VideoModel(modelId) ? WAN3_VIDEO_PROFILE : null;
+}
+
 /** 画布的宽高比 → `16:9` 这种串（FisherAI 的 `size` 就收它；给不出 / 是 Auto 就不带）。 */
 export function channelAspectRatio(body: Record<string, unknown> | null): string | null {
   const raw = typeof body?.aspectRatio === 'string' ? body.aspectRatio.trim() : '';
@@ -2863,6 +3262,43 @@ export function buildChannelPayload(input: {
      * 分辨率词是 400，所以这里只发它列过的 `1k` / `2k` / `4k`）。
      * 参考图同样只收公网直链，调用方已经过 `/files/upload` 换好链接。
      */
+    if (isZzaiNb3LayerDecompositionModel(model.id)) {
+      /**
+       * Nano Banana 3 图层拆分（2026-12-16 接；契约照上游 ComfyUI_Seedance 的 dec09 节点）：
+       *
+       *   POST {base}/v1/image/generations
+       *   { model, images:[恰好一张公网直链],
+       *     metadata:{ resolution:'1K|2K|4K', aspect_ratio:'auto|比例', num_layers:3–6 },
+       *     prompt?: '可选整体拆分要求', seed?: 非负整数 }
+       *   → data.data.content.image_urls（按 zindex 排好：底图 → 前景图层）共 3–6 张。
+       *
+       * 与 Seedream 图层拆分（下面那条）的差别：档位是**大写**的 1K/2K/4K（不是 auto/1.5k），
+       * metadata 里带 `aspect_ratio`（默认 auto）、用 `num_layers` 指定层数、且**没有** output_format。
+       * 画布节点只有一个提示词框，所以层数固定用上游默认 4 层；提示词可留空。
+       */
+      if (!images.length) {
+        throw new ChannelRequestError(
+          '图层拆分需要一张待拆分的图片（这个模型不会凭空画图）。',
+          422,
+          'CHANNEL_LAYER_INPUT_REQUIRED',
+          '把任意图片节点（或上传图片）连到图层拆分节点的输入端，再点生成。',
+        );
+      }
+      const profile = zzaiImageProfile(model.id);
+      const resolution = zzaiNb3Resolution(body);
+      const metadata: Record<string, unknown> = {
+        resolution: profile?.resolutions?.includes(resolution) ? resolution : '1K',
+        aspect_ratio: zzaiNb3AspectRatio(body, profile, 'auto'),
+        num_layers: 4,
+      };
+      const text = prompt.trim().slice(0, 10000);
+      return {
+        model: model.id,
+        images: [images[0]],
+        metadata,
+        ...(text ? { prompt: text } : {}),
+      };
+    }
     if (isLayerDecompositionModel(model.id)) {
       /**
        * 图层拆分（2026-11-21 实测通过，官方 docs/llms.txt 与定价页同一套）：
@@ -2915,9 +3351,20 @@ export function buildChannelPayload(input: {
       // 少一个字段就少一处 400 的可能。sunburst / flare 才带。
       if (gptProfile.qualities?.length) payload.quality = zzaiImageQuality(body);
       if (gptProfile.outputFormats?.length) payload.output_format = zzaiImageOutputFormat(body);
+      if (gptProfile.complexities?.length) payload.complexity = zzaiImageComplexity(body, gptProfile);
       // n 固定 1（n=2 是 400）；参考图最多 16 张（多出来的由 router 在提交前拦）。
       payload.n = 1;
       if (images.length) payload.images = [...images.slice(0, 16)];
+      return payload;
+    }
+    // Nano Banana 3（两条）：档位与比例都在**顶层**且档位用大写 K（旧 NB 在 metadata / size）；
+    // 参考图 ≤14 张、每次固定 1 张、不收 quality / output_format。
+    if (isZzaiNanoBanana3Model(model.id)) {
+      const profile = zzaiImageProfile(model.id);
+      const resolution = zzaiNb3Resolution(body);
+      payload.aspect_ratio = zzaiNb3AspectRatio(body, profile, '1:1');
+      payload.resolution = profile?.resolutions?.includes(resolution) ? resolution : '1K';
+      if (images.length) payload.images = [...images.slice(0, 14)];
       return payload;
     }
     // Nano Banana（香蕉）七条：**档位在 metadata.resolution**（g 系在顶层），比例走顶层
@@ -2955,6 +3402,30 @@ export function buildChannelPayload(input: {
     return { ...payload, ...referenceFields(dialect, images) };
   }
   if (kind === 'image' && dialect === 'dashscope') {
+    /**
+     * Qwen-Image 异步文生图（3.0/2.1 系列）：同路径、同异步头、同 input.messages 形状，
+     * 但 parameters 与可灵不同 —— `size`（"宽*高"）替代 aspect_ratio/resolution，n 是 1–6。
+     * content 有且只有一个 text（items:1–1）：参考图已被 router 用 422 拦在前面；
+     * 真到了这里还带着图就抛错（不静默丢、也不发一张必然 400 的图）。
+     */
+    if (isQwenImageAsyncModel(model.id)) {
+      if (images.length) {
+        throw new ChannelRequestError(
+          'Qwen-Image 异步文生图只收文字提示词，参考图不能进请求。',
+          422,
+          'CHANNEL_REFERENCE_UNSUPPORTED',
+          '断开参考图当纯文生图用；要改图请换可灵 v3（收参考图，公网直链）或支持参考图编辑的通道。',
+        );
+      }
+      const qwenParameters: Record<string, unknown> = { n: qwenImageCount(body) };
+      const size = qwenImageSize(body);
+      if (size) qwenParameters.size = size;
+      return {
+        model: model.id,
+        input: { messages: [{ role: 'user', content: [{ text: prompt }] }] },
+        parameters: qwenParameters,
+      };
+    }
     /**
      * 百炼（DashScope）异步图像任务 —— 与前面三套方言没有一处相同：
      *
@@ -3090,6 +3561,101 @@ export function buildChannelPayload(input: {
     }
     if (Object.keys(metadata).length) payload.metadata = metadata;
     return payload;
+  }
+  if (kind === 'video' && dialect === 'dashscope' && isWan3VideoModel(model.id)) {
+    /**
+     * 万相3.0 视频（wan3.0-video / -prime）：异步提交 + `/api/v1/tasks/{id}` 轮询，
+     * 与百炼图像任务共用那套轮询/状态机；分叉的只有提交路径与请求体（见上方契约段）。
+     *
+     * 素材映射照 ecloud 的语义走，但形状不同：
+     *   - 首尾帧 / 首帧模式 → media[].type = first_frame / last_frame（原生语义，
+     *     不补 `<Picture n>` 点名，profile.pictureMentions=false）；
+     *   - 其余（多图参考）→ 全部 reference_image（最多 10 张）；
+     *   - 文档明确 `media[].url` 收 base64，router 已经把本机素材内联成 data URL。
+     *
+     * 档位大写 P（480P/720P/1080P）；画布传来的是小写 p / K 口径，先折成 p 再取最近档。
+     * audio / watermark 只在画布显式给了布尔值时才发（端点默认 true / false，
+     * 「生成视频音频」开关关掉才需要发 audio:false）。
+     */
+    const profile = wan3VideoProfile(model.id);
+    if (!profile) {
+      throw new ChannelRequestError(
+        `「${model.label ?? model.id}」不是万相3.0 视频模型。`,
+        422,
+        'CHANNEL_WAN3_MODEL_UNSUPPORTED',
+        '百炼的视频任务目前只翻了 wan3.0-video / wan3.0-video-prime。',
+      );
+    }
+    const mode = videoModeOf(body).toLowerCase();
+    const text = prompt.trim();
+    const media: Array<Record<string, unknown>> = [];
+    const firstLast = mode === 'i2v-first-last-frame';
+    const firstFrame = firstLast || mode === 'first-frame' || mode === 'omni-image-to-video';
+    if (firstLast) {
+      if (images.length < 2) {
+        throw new ChannelRequestError(
+          `「${model.label ?? model.id}」的首尾帧模式要连接两张图（首帧 + 尾帧），现在连了 ${images.length} 张。`,
+          422,
+          'CHANNEL_WAN3_FRAMES_REQUIRED',
+          '把首帧与尾帧两张图都连到视频节点上；只想用一张就切「首帧」模式。',
+        );
+      }
+      media.push({ type: 'first_frame', url: images[0] });
+      media.push({ type: 'last_frame', url: images[1] });
+    } else if (firstFrame) {
+      if (!images.length) {
+        throw new ChannelRequestError(
+          `「${model.label ?? model.id}」选了${mode === 'first-frame' ? '首帧' : '图生视频'}模式，但节点上没有连图片。`,
+          422,
+          'CHANNEL_WAN3_FRAME_REQUIRED',
+          '连一张图作首帧，或把模式切回「文生视频」。',
+        );
+      }
+      media.push({ type: 'first_frame', url: images[0] });
+    } else {
+      for (const url of images.slice(0, profile.maxImages)) {
+        media.push({ type: 'reference_image', url });
+      }
+    }
+    if (!text && !media.length) {
+      throw new ChannelRequestError(
+        '万相3.0 的视频任务至少要有提示词或一张素材图。',
+        422,
+        'CHANNEL_WAN3_INPUT_EMPTY',
+        '在节点里写提示词，或连一张图（首帧 / 参考图）。',
+      );
+    }
+    const input: Record<string, unknown> = {};
+    if (text) input.prompt = text;
+    if (media.length) input.media = media;
+    const parameters: Record<string, unknown> = {};
+    // 档位：画布下拉只给 480p/720p/1080p，但 agent 直连时可能传 `2K`/`4K`；
+    // 先把 K 口径折成 p 长边（与 ecloud 分支同一套折法），认不出的词按 720p。
+    const rawResolution =
+      typeof body?.resolution === 'string' ? body.resolution.trim().toLowerCase() : '';
+    const tierMatch = /^(\d+(?:\.\d+)?)\s*k$/.exec(rawResolution);
+    const resolutionHint = tierMatch ? `${Number(tierMatch[1]) * 540}p` : rawResolution;
+    const resolutionKnown = !rawResolution || /^\d+(?:\.\d+)?\s*[pk]$/.test(rawResolution);
+    parameters.resolution = (
+      resolutionKnown
+        ? (closestVideoResolution(resolutionHint, profile.resolutions) ?? '720p')
+        : '720p'
+    ).toUpperCase();
+    const rawRatio = typeof body?.aspectRatio === 'string' ? body.aspectRatio.trim().toLowerCase() : '';
+    if (rawRatio === 'adaptive') {
+      parameters.ratio = 'adaptive';
+    } else {
+      const ratio = closestAspectRatio(
+        rawRatio,
+        profile.aspectRatios.filter((value) => value !== 'adaptive'),
+      );
+      if (ratio) parameters.ratio = ratio;
+    }
+    const seconds = clampSeconds(body?.duration, profile);
+    if (seconds !== null) parameters.duration = seconds;
+    if (typeof body?.generate_audio === 'boolean') parameters.audio = body.generate_audio;
+    if (typeof body?.watermark === 'boolean') parameters.watermark = body.watermark;
+    return { model: model.id, input, parameters };
   }
   if (kind === 'video' && dialect === 'ecloud') {
     /**
@@ -3554,6 +4120,13 @@ export function dashscopeImagePath(baseUrl: string): string {
   return `${prefix}/services/aigc/image-generation/generation`;
 }
 
+/** 百炼万相3.0 视频任务的提交路径（相对 Base URL；轮询与图像任务同走 /api/v1/tasks/{id}）。 */
+export function dashscopeVideoPath(baseUrl: string): string {
+  const base = baseUrl.replace(/\/+$/u, '');
+  const prefix = /\/api\/v1$/i.test(base) ? '' : '/api/v1';
+  return `${prefix}/services/aigc/video-generation/video-synthesis`;
+}
+
 /**
  * 移动云 MoMA 的网关根（`…/api/v3`）。
  *
@@ -3592,8 +4165,12 @@ export function channelPath(channel: CloudChannel, kind: CloudKind, modelId?: st
     return `/midjourney/generations${spec?.action ? `/${spec.action}` : ''}`;
   }
   // 百炼的图像路径依赖 baseUrl 是否已经带 /api/v1，必须按实例算（见 dashscopeImagePath）；
+  // 万相3.0 视频是另一条路径（video-generation/video-synthesis），同样按实例算；
   // 文本走兼容模式，路径固定。
   if (dialect === 'dashscope' && kind === 'image') return dashscopeImagePath(channel.baseUrl);
+  if (dialect === 'dashscope' && kind === 'video' && isWan3VideoModel(modelId ?? '')) {
+    return dashscopeVideoPath(channel.baseUrl);
+  }
   // 移动云 MoMA：视频任务统一挂 /api/v3/contents/generations/tasks，Base URL 已带 /api/v3 就不叠。
   if (dialect === 'ecloud') return ecloudTaskPath(channel.baseUrl);
   // ZZAI 的路径同样取决于 baseUrl 有没有带 /v1（见 zhenzhenApiPath），必须按实例算。

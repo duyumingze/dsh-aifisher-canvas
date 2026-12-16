@@ -142,7 +142,7 @@ export function buildCanvasNodeCandidates(
 }
 
 /** 画布当前打开的项目 id（画布自己把 resume 状态存进 sessionStorage）。 */
-function currentCanvasProjectId(): string | undefined {
+export function currentCanvasProjectId(): string | undefined {
   try {
     const holder = window as unknown as {
       __FISHERAI_CANVAS_SESSION__?: { load?: () => { workflowId?: unknown } | null };
@@ -152,6 +152,14 @@ function currentCanvasProjectId(): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+/**
+ * 给 dock presence 用的项目 id：只有画布视图真的开着（项目库/设置页不算）才报。
+ * 项目库视图里 resume 状态还是上一个项目，照它报会在「没打开项目」时挂上过期项目。
+ */
+export function currentCanvasProjectIdForDock(): string | undefined {
+  return canvasViewOpen() ? currentCanvasProjectId() : undefined;
 }
 
 /** 画布视图是否真的开着（项目库视图里没有 #canvas-background）。 */

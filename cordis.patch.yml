@@ -6,3 +6,17 @@
 - insert:
     - id: dsh-aifisher-canvas
       name: dsh-aifisher-canvas
+
+# 画布专属 Agent Preset（P0-2）：新画布对话从第一句起就是画布 Agent。
+# 不设为全局默认（用户仍可手动选）。
+#
+# 注意：**不要**在这里直接写 `name: '@deepseek-ai/dsh-agent-preset'`。插件自带的 patch 行
+# 由 profile 解析，`@deepseek-ai/*` 未必在 profile 的 node_modules 里；真实 profile 实测会
+# failed-to-import，导致 preset 根本不出现。这里用本包自己的模块（profile 一定能解析），
+# 在 apply 里调用 `ctx.agentPresets.register(definition)`——与 dsh-agent-preset 包内部一致；
+# 子插件名由 registry 按 DSH 安装目录解析。
+# 旧版 DSH 没有 agentPresets 服务时这一行只会等待依赖，不会让宿主启动失败；客户端
+# connectWorkspace 的 agent-preset 失败分支会回退到默认 preset + canvas:mode 系统段。
+- insert:
+    - id: preset-aifisher-canvas
+      name: dsh-aifisher-canvas/preset-declaration

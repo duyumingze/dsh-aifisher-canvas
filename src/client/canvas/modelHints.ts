@@ -41,7 +41,23 @@ export const MODEL_HINT_BRIDGE = '__FISHERAI_MODEL_HINT__';
  * 说明表。**顺序有意义**：先具体后笼统，第一条命中即返回。
  */
 export const MODEL_HINT_RULES: readonly ModelHintRule[] = Object.freeze([
+  {
+    // 必须排在最前面：图层拆分的显示名里也会带「Nano Banana 3」「Seedream 5.0 Pro」，
+    // 但它要干的事（拆图层）和文生图完全不同。
+    match: /图层拆分/i,
+    hint: '把一张图拆成前景/人物/背景等图层，交给后期',
+  },
+
   // ---------------------------------------------------------------- 图片：GPT Image 系列
+  {
+    // 2.6 的 Flare / Sunburst 两条要有各自的说明，别被下面笼统的 2.6 规则吃掉。
+    match: /GPT[- ]?Image[- ]?2\.6.*sunburst/i,
+    hint: '2.6 精修档：定点编辑与小字排版最稳，价格最高',
+  },
+  {
+    match: /GPT[- ]?Image[- ]?2\.6.*flare/i,
+    hint: '2.6 快速档：出图快，适合试稿与批量',
+  },
   {
     // FisherAI 的 Sunburst 档（「GPT-Image-2.5-Sunburst 高精度成品版」）
     match: /GPT[- ]?Image[- ]?2\.5.*sunburst/i,
@@ -75,6 +91,15 @@ export const MODEL_HINT_RULES: readonly ModelHintRule[] = Object.freeze([
   },
 
   // ---------------------------------------------------------------- 图片：Nano Banana 系列
+  {
+    // 3 代必须排在 2.1 / Pro 之前：显示名「Nano Banana 3 低价版」也会被更笼统的规则接住。
+    match: /nano[- ]?banana[- ]?3.*(?:低价|lowprice)/i,
+    hint: '3 代低价档：便宜快、多一档 8K 与自动画幅；高峰期排队更久',
+  },
+  {
+    match: /nano[- ]?banana[- ]?3/i,
+    hint: '3 代：改图更准、原生图层与 8K，按实际用量计费',
+  },
   {
     match: /nano[- ]?banana[- ]?pro/i,
     hint: '参考图改图最强档：人物一致性、局部替换都稳',
@@ -133,12 +158,6 @@ export const MODEL_HINT_RULES: readonly ModelHintRule[] = Object.freeze([
 
   // ---------------------------------------------------------------- 图片：Seedream / 豆包
   {
-    // 必须排在下面的 Seedream 规则之前：图层拆分的显示名里也带「Seedream 5.0 Pro」，
-    // 而它要干的事（拆图层）和文生图完全不同。
-    match: /图层拆分/i,
-    hint: '把一张图拆成前景/人物/背景等图层，交给后期',
-  },
-  {
     match: /豆包图片5\.0-pro|seedream\s*v?5.*pro/i,
     hint: '中文提示词友好、人像与国风质感好，细节足',
   },
@@ -156,6 +175,24 @@ export const MODEL_HINT_RULES: readonly ModelHintRule[] = Object.freeze([
   },
 
   // ---------------------------------------------------------------- 图片：开源 / 可灵 / 图层拆分
+  // 百炼 Qwen-Image（异步文生图 3.0/2.1 系列，2026-12-14 接）：必须排在下面
+  // 「开源文生图」那条通用规则之前（先具体后笼统，第一条命中即返回）。
+  {
+    match: /qwen-image-3\.0-pro/i,
+    hint: '千问旗舰生图：密集排版与小字最强；只收文字，不收参考图',
+  },
+  {
+    match: /qwen-image-3\.0/i,
+    hint: '千问图像 3.0：复杂排版强、比 Pro 便宜；只收文字',
+  },
+  {
+    match: /qwen-image-2\.1-pro/i,
+    hint: '千问图像 2.1 Pro：高质量档；只收文字',
+  },
+  {
+    match: /qwen-image-2\.1-turbo/i,
+    hint: '千问图像 2.1 Turbo：快而便宜，试稿用；只收文字',
+  },
   {
     match: /qwen[-/_ ]?[il]mage/i,
     hint: '开源文生图：改图、局部编辑听话且便宜；大场景弱一点',
@@ -166,6 +203,15 @@ export const MODEL_HINT_RULES: readonly ModelHintRule[] = Object.freeze([
   },
 
   // ---------------------------------------------------------------- 视频：H3 各档（先具体后笼统）
+  // 百炼万相3.0（2026-12-14 接）：prime 必须排在普通版之前（先具体后笼统）。
+  {
+    match: /wan3\.0-video-prime/i,
+    hint: '万相3.0 高质档：¥0.45–1.8/秒；音画一致性强，复杂运镜更稳',
+  },
+  {
+    match: /wan3\.0-video/i,
+    hint: '万相3.0：2–30s 有声视频，首尾帧/全模态参考；¥0.3–1.2/秒',
+  },
   {
     match: /H3.*漫剧|H3.*WF/i,
     hint: '漫剧分镜专用工作流：15 步，画质比通用档细',

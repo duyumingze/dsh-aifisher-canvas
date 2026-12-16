@@ -217,6 +217,12 @@ export async function startHost(options = {}) {
       if (name === 'sessionController') return sessionController;
       // 模型清单的「来源有没有配密钥」探测（v1.13）：只有显式传了才生效，否则不过滤。
       if (name === 'llm') return options.llm;
+      // P0：systemPrompt / agentPresets 可选桩（测 canvas:mode 系统段与统一判定）。
+      if (name === 'systemPrompt') return options.systemPrompt;
+      if (name === 'agentPresets') return options.agentPresets;
+      // P1：上下文压力读数（tokenMeter）与 live agent 查找（agents）。
+      if (name === 'agents') return options.agents;
+      if (name === 'tokenMeter') return options.tokenMeter;
       if (name === 'settings') return options.settings;
       if (name === 'credentials') return options.credentials;
       return undefined;
@@ -339,6 +345,8 @@ export async function startHost(options = {}) {
     // 画布对话用：假 sessionController 记录 + 流式帧注入 + 宿主事件直调
     chat,
     sessionController,
+    systemPrompt: options.systemPrompt,
+    agentPresets: options.agentPresets,
     emitStream,
     emitSessionEvent,
     emitInboxClaimed,

@@ -51,6 +51,10 @@ export const SUITES = [
     file: 'scripts/test-cloud-channels-ecloud.mjs',
     note: 'v1.120 移动云 MoMA 方言（Seedance 2.0/2.5 视频，/api/v3/contents/generations/tasks）',
   },
+  {
+    file: 'scripts/test-cloud-channels-wan3.mjs',
+    note: 'v1.147 百炼万相3.0 视频（wan3.0-video/-prime，video-synthesis 异步 + base64 素材）',
+  },
   { file: 'scripts/test-canvas-cloud-generation.mjs' },
   { file: 'scripts/test-canvas-ui-services.mjs' },
   { file: 'scripts/test-canvas-grid.mjs' },
@@ -87,6 +91,10 @@ export const SUITES = [
   { file: 'scripts/verify-canvas-ui.mjs' },
   { file: 'scripts/test-canvas-p2.mjs' },
   { file: 'scripts/test-canvas-crew.mjs' },
+  { file: 'scripts/test-canvas-p0.mjs', ci: true, note: 'v1.148 P0：输出裁剪 / 参数错误 / 画布在场' },
+  { file: 'scripts/test-canvas-p1-p2.mjs', ci: true, note: 'v1.149 P1/P2：skills references / canvas-shots / 账本 / 提醒与 fallback' },
+  { file: 'scripts/eval-canvas-agent.mjs', ci: true, note: 'v1.149 P2 确定性 mock 评测（10 任务 × 3 行为档）' },
+  { file: 'scripts/test-canvas-security.mjs', ci: true, note: 'v1.150 安全边界：路径编码 / 同源 / SSRF / 导入 / 归档恢复 / 密钥 / 系统段' },
 ];
 
 /**

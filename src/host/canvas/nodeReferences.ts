@@ -27,8 +27,8 @@ const MAX_MENTIONS = 8;
 const MAX_TEXT = 4000;
 /** 模板（prompt）的单节上限。 */
 const MAX_TEMPLATE = 1000;
-/** 整条快照的上限（字符）。 */
-const MAX_SNAPSHOT = 20_000;
+/** 整条快照的上限（字符）；P0 起 20K → 8K，避免 @ 一次引用把上下文撑爆。 */
+const MAX_SNAPSHOT = 8_000;
 
 const MENTION_PATTERN = /@\[([^\]\n]{1,200})\]\(aifisher-node:([0-9A-Za-z-]{1,64})\)/g;
 

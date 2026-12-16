@@ -126,12 +126,21 @@ export interface ChannelImageProfileLike {
   /** 画质词表（GPT Image 2.6 系：auto/low/medium/high/xhigh/max）→ 节点上的「画质」下拉。 */
   qualities?: string[];
   defaultQuality?: string;
+  /** 规划强度词表（GPT Image 2.6 Flare/Sunburst：low/medium/high）→「规划强度」下拉。 */
+  complexities?: string[];
+  defaultComplexity?: string;
   /** 输出格式词表（png/jpeg/webp）→ 节点上的「输出格式」下拉。 */
   outputFormats?: string[];
   /** true = 端点 n 固定 1：不给「生成数量」，免得以为能一次出多张。 */
   fixedCount?: boolean;
   /** 这个模型真收的参考图张数上限（Nano Banana 全系 14；缺省按 fixedCount 16 / 其它 14）。 */
   maxImages?: number;
+  /** 这个模型真收的宽高比词表：有就直接用，压过方言默认（qwen-image 异步接口收八档）。 */
+  aspectRatios?: string[];
+  /** 「生成数量」上限（端点 n 最大值；qwen-image 异步接口是 6）。缺省沿用方言默认。 */
+  maxCount?: number;
+  /** 自定义说明（模型名下的那句话）；不填用通用自配通道文案。 */
+  description?: string;
   /** 画布下拉里的显示名（host 参数表自带；不填退回模型 label / 「通道名 · 模型 ID」）。 */
   label?: string;
   /** 每档参考价（¥/张）→ 模型条目上的价格提示。 */
@@ -402,6 +411,9 @@ function imageEntry(
       : '价格按端点实际结算，失败退款。');
   return {
     ...baseEntry(name, channelLabel),
+    // host 参数表自带的说明优先（qwen-image 那套要写清「只收文字、不收参考图」，
+    // 通用文案会让人以为连上参考图也能改图）。放在最前：layer / fixedCount / MJ 的专用文案还能压过它。
+    ...(profile?.description ? { description: profile.description } : {}),
     ...(layer
       ? {
           description:
@@ -429,8 +441,9 @@ function imageEntry(
                 + '参考图走垫图（公网直链，插件自动上传并缓存 12h）。',
         }
       : {}),
-    // 有档位价的模型给画布一个「每张多少钱」的估算（按 host 参数表；没有价就不瞎给）
-    ...(fixedCount && !layer && profile?.cost ? { cost: { ...profile.cost } } : {}),
+    // 有档位价的模型给画布一个「每张多少钱」的估算（按 host 参数表；没有价就不瞎给）。
+    // 不再限 fixedCount：qwen-image 这类「n 可大于 1」的按档价模型同样该显示每档单价。
+    ...(!layer && profile?.cost ? { cost: { ...profile.cost } } : {}),
     maxInputs: layer ? 11 : midjourney ? Math.max(1, midjourneyInputs.image) : referenceCap,
     // composer 的「没提示词不让生成」那道门按这个放行（vendor 补丁 3.13）：
     // 图层拆分与 MJ 的无提示词动作（upscale / zoom / pan / blend / reroll …）都要放行。
@@ -445,6 +458,7 @@ function imageEntry(
         ? ['1K']
         : ['1K', '2K', '4K'],
     // 可灵 v3-omni 的 aspect_ratio 只有 16:9 / 9:16 / 1:1；选别的会被端点 400。
+    // host 参数表自带宽高比时直接用它（qwen-image 异步接口收 1:8–8:1，画布放八档）。
     // Midjourney 收 MJ 自己的宽高比词表（与 vendor 内置的 Midjourney 条目同口径）。
     // 图层拆分的画幅由输入图决定（端点不收 ratio），所以只给一个不参与请求的默认值。
     aspectRatios: midjourney
@@ -453,11 +467,13 @@ function imageEntry(
         // 节点上给一个不参与请求的值，别让人以为选了 16:9 就能改比例。
         ? ['1:1']
         : ['1:1', '2:3', '3:2', '3:4', '4:3', '9:16', '16:9']
-      : dashscope
-        ? ['16:9', '9:16', '1:1']
-        : layer
-          ? ['1:1']
-          : ['1:1', '2:3', '3:2', '3:4', '4:3', '9:16', '16:9', '21:9'],
+      : profile?.aspectRatios?.length
+        ? [...profile.aspectRatios]
+        : dashscope
+          ? ['16:9', '9:16', '1:1']
+          : layer
+            ? ['1:1']
+            : ['1:1', '2:3', '3:2', '3:4', '4:3', '9:16', '16:9', '21:9'],
     // ★ 必需：没有 imageModes 时 composer 会认为「当前模型不支持文生图」，生成按钮直接禁用
     imageModes: layer
       ? [
@@ -506,6 +522,20 @@ function imageEntry(
                     },
                   ]
                 : []),
+              ...(profile?.complexities?.length
+                ? [
+                    {
+                      key: 'complexity',
+                      label: '规划强度',
+                      type: 'select',
+                      default: profile.defaultComplexity ?? profile.complexities[0],
+                      options: profile.complexities.map((complexity) => ({
+                        label: complexity,
+                        value: complexity,
+                      })),
+                    },
+                  ]
+                : []),
               ...(profile?.outputFormats?.length
                 ? [
                     {
@@ -531,8 +561,9 @@ function imageEntry(
                 default: 1,
                 min: 1,
                 step: 1,
+                // host 参数表给了 n 上限就按它（qwen-image 异步接口收 1–6）；
                 // 可灵的 n 收 1–9；别的方言 host 侧统一夹在 8，这里只对百炼放到 9
-                ...(dashscope ? { max: 9 } : {}),
+                ...(profile?.maxCount ? { max: profile.maxCount } : dashscope ? { max: 9 } : {}),
               },
             ],
   };

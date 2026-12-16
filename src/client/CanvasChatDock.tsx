@@ -81,9 +81,36 @@
  * （见 README「产物格式」与 scripts/test-panel-exit.mjs 的断言）。
  */
 import * as React from 'react';
+import { currentCanvasProjectIdForDock } from './canvasReferences';
 
 /** 本文件的会话槽位名，必须与 apply.ts 里 `main` 面板声明的 children 键一致。 */
 export const CANVAS_CHAT_SLOT = 'aifisher-canvas.chat';
+
+/** 画布对话栏的两种预设：原生 DSH 对话 / 上一轮修改过的『画布助手』预设。 */
+export type CanvasChatMode = 'native' | 'canvas';
+const CANVAS_CHAT_PRESET_ID = 'aifisher-canvas';
+
+/**
+ * 最近一次由本插件确定的会话预设模式。
+ *
+ * Host 的 `session.create` 响应只带回新会话 id，客户端会先插入一条没有
+ * `projectionValues.agentPreset` 的占位行；等投影追上之前用它兜底，避免新建/切换后
+ * 开关先闪回默认的「画布助手」。投影一到仍以投影为准。
+ */
+const KNOWN_CHAT_MODES = new Map<string, CanvasChatMode>();
+
+export function rememberChatMode(sessionId: string | undefined, mode: CanvasChatMode): void {
+  if (!sessionId) return;
+  if (KNOWN_CHAT_MODES.size > 500 && !KNOWN_CHAT_MODES.has(sessionId)) {
+    const oldest = KNOWN_CHAT_MODES.keys().next().value;
+    if (oldest !== undefined) KNOWN_CHAT_MODES.delete(oldest);
+  }
+  KNOWN_CHAT_MODES.set(sessionId, mode);
+}
+
+export function knownChatMode(sessionId: string | undefined): CanvasChatMode | undefined {
+  return sessionId ? KNOWN_CHAT_MODES.get(sessionId) : undefined;
+}
 
 /**
  * 会话切换动作的结果。
@@ -91,7 +118,9 @@ export const CANVAS_CHAT_SLOT = 'aifisher-canvas.chat';
  * 失败**不抛异常**：槽位条目里的异常会被内核的错误边界吃掉，用户只看到一块死格子
  * （`<div data-slot-error>`），既没有原因也没法重试。所以动作一律回结果，界面就地显示原因。
  */
-export type CanvasSessionResult = { ok: true; sessionId?: string } | { ok: false; message: string };
+export type CanvasSessionResult =
+  | { ok: true; sessionId?: string; presetFallback?: true; mode?: CanvasChatMode }
+  | { ok: false; message: string };
 
 /**
  * 由 apply.ts 注入的会话导航动作（见文件头「本栏的会话切换」）。
@@ -99,10 +128,15 @@ export type CanvasSessionResult = { ok: true; sessionId?: string } | { ok: false
  * 两个都保证**不把主区域切走**：画布面板在动作结束后仍是激活面板。
  */
 export interface CanvasSessionActions {
-  /** 新建（或复用同工作区的空白）会话并切到它，留在画布。 */
-  create(): Promise<CanvasSessionResult>;
+  /** 新建（或复用同工作区的空白）会话并切到它，留在画布。mode 省略 = 画布助手。 */
+  create(mode?: CanvasChatMode): Promise<CanvasSessionResult>;
   /** 切到另一个已有会话，留在画布。 */
   open(sessionId: string): CanvasSessionResult;
+  /**
+   * 切换当前对话的预设：空白会话原地换；已经开始过的会话由宿主新建一条所选预设的对话。
+   * 返回值里的 sessionId 是宿主实际使用的会话 id。
+   */
+  switchMode?(mode: CanvasChatMode): Promise<CanvasSessionResult>;
 }
 
 /**
@@ -180,6 +214,24 @@ const HEAD_STYLE: React.CSSProperties = {
   fontSize: 12,
 };
 
+const STATUS_STRIP_STYLE: React.CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  flexWrap: 'wrap',
+  gap: 8,
+  flex: '0 0 auto',
+  minHeight: 22,
+  padding: '3px 12px',
+  borderBottom: '1px solid var(--dsw-alias-border-l1, rgba(255,255,255,0.06))',
+  color: 'var(--dsw-alias-label-tertiary, #8f95a3)',
+  fontSize: 11,
+  lineHeight: 1.35,
+};
+
+const STATUS_WARN_STYLE: React.CSSProperties = {
+  color: 'var(--dsw-alias-label-warning, #f0b35a)',
+};
+
 const BODY_STYLE: React.CSSProperties = {
   position: 'relative',
   flex: '1 1 auto',
@@ -237,6 +289,56 @@ const HEAD_ICON_BUTTON_BUSY_STYLE: React.CSSProperties = {
   ...HEAD_ICON_BUTTON_STYLE,
   opacity: 0.5,
   cursor: 'default',
+};
+
+/** 头部「原生对话 / 画布助手」预设开关：小胶囊 + 拨动轨道。 */
+const MODE_TOGGLE_STYLE: React.CSSProperties = {
+  flex: '0 0 auto',
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: 5,
+  height: 24,
+  padding: '0 6px',
+  borderRadius: 6,
+  border: '1px solid var(--dsw-alias-border-l1, rgba(255,255,255,0.12))',
+  background: 'transparent',
+  color: 'inherit',
+  font: 'inherit',
+  fontSize: 11,
+  lineHeight: 1,
+  whiteSpace: 'nowrap',
+  cursor: 'pointer',
+};
+
+const MODE_TRACK_STYLE: React.CSSProperties = {
+  position: 'relative',
+  flex: '0 0 auto',
+  width: 22,
+  height: 12,
+  borderRadius: 999,
+  background: 'rgba(255,255,255,0.16)',
+  transition: 'background 120ms ease',
+};
+
+const MODE_TRACK_ON_STYLE: React.CSSProperties = {
+  ...MODE_TRACK_STYLE,
+  background: '#5eead4',
+};
+
+const MODE_KNOB_STYLE: React.CSSProperties = {
+  position: 'absolute',
+  top: 2,
+  left: 2,
+  width: 8,
+  height: 8,
+  borderRadius: 999,
+  background: '#fff',
+  transition: 'transform 120ms ease',
+};
+
+const MODE_KNOB_ON_STYLE: React.CSSProperties = {
+  ...MODE_KNOB_STYLE,
+  transform: 'translateX(10px)',
 };
 
 const MENU_STYLE: React.CSSProperties = {
@@ -615,6 +717,42 @@ function ChatDockBody(props: CanvasChatDockProps) {
   const [query, setQuery] = React.useState('');
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState<string | undefined>(undefined);
+  const [usage, setUsage] = React.useState<{
+    pressureTokens?: number | null;
+    contextWindow?: number | null;
+    ratio?: number | null;
+  } | null>(null);
+  const [spend, setSpend] = React.useState<{
+    committedCny?: number;
+    budgetCny?: number | null;
+    overBudget?: boolean;
+    unknownItems?: number;
+  } | null>(null);
+  /**
+   * 当前对话的预设来自会话列表的 `agentPreset` 投影：
+   *   - `aifisher-canvas` → 上一轮修改过的『画布助手』；
+   *   - 其它（DSH 默认预设）→ 原生对话。
+   * 切换预设不能中途改已聊会话（DSH 锁定），由 sessionActions.switchMode 处理：
+   * 空白会话原地换；开聊过的会话新建一条所选预设的对话。
+   */
+  const sessionRow = sessionId === undefined ? undefined : (list as any)?.byId?.[sessionId];
+  const projectedPreset = (sessionRow as { projectionValues?: { agentPreset?: unknown } } | undefined)
+    ?.projectionValues?.agentPreset;
+  const projectedMode: CanvasChatMode | undefined =
+    projectedPreset === null
+      ? 'native'
+      : typeof projectedPreset === 'string'
+        ? projectedPreset === CANVAS_CHAT_PRESET_ID
+          ? 'canvas'
+          : 'native'
+        : undefined;
+  /** 切换成功后先乐观显示目标；等投影追上来再让投影接管。 */
+  const [modeOverride, setModeOverride] = React.useState<CanvasChatMode | null>(null);
+  const [modeBusy, setModeBusy] = React.useState(false);
+  const [modeError, setModeError] = React.useState<string | undefined>(undefined);
+  const chatMode: CanvasChatMode = modeOverride ?? projectedMode ?? knownChatMode(sessionId) ?? 'canvas';
+  const chatModeRef = React.useRef<CanvasChatMode>(chatMode);
+  chatModeRef.current = chatMode;
   const menuRef = React.useRef<HTMLDivElement | null>(null);
   const triggerRef = React.useRef<HTMLButtonElement | null>(null);
 
@@ -634,6 +772,165 @@ function ChatDockBody(props: CanvasChatDockProps) {
   inputActionsRef.current = props.inputActions ?? null;
   sessionIdRef.current = sessionId;
 
+  /**
+   * 画布在场心跳（P0-1）：告诉 host「这个 DSH 会话现在被画布右侧栏持有、项目是哪个」。
+   *
+   * host 用它判定 isCanvasSession（模型切换/压缩后仍在的 canvas:mode 系统段、项目记忆/
+   * 进度注入都靠它）。挂载/换会话时立即报，之后 60s 心跳；项目切换不是 React 状态，
+   * 所以再用一个 15s 的轻量轮询比对当前项目 id，变了就重报；卸载/换会话时 DELETE。
+   * 所有网络失败都静默吞掉：在场记录是增强信息，不能影响对话。
+   */
+  React.useEffect(() => {
+    if (!sessionId || typeof window === 'undefined' || typeof fetch !== 'function') return undefined;
+    const endpoint = '/api/aifisher/canvas/dock/presence';
+    let lastProject: string | undefined = currentCanvasProjectIdForDock();
+    const send = (): void => {
+      const projectId = currentCanvasProjectIdForDock() ?? lastProject;
+      if (projectId) lastProject = projectId;
+      try {
+        void fetch(endpoint, {
+          method: 'PUT',
+          credentials: 'same-origin',
+          headers: { 'content-type': 'application/json', accept: 'application/json' },
+          body: JSON.stringify({ sessionId, ...(projectId ? { projectId } : {}) }),
+        }).catch(() => {});
+      } catch {
+        /* 在场心跳失败不影响画布/对话 */
+      }
+    };
+    const onFocus = (): void => send();
+    const onVisibility = (): void => {
+      try {
+        if (document.visibilityState === 'visible') send();
+      } catch {
+        /* ignore */
+      }
+    };
+    send();
+    const heartbeat = setInterval(send, 60_000);
+    const projectWatch = setInterval(() => {
+      const projectId = currentCanvasProjectIdForDock();
+      if ((projectId ?? '') !== (lastProject ?? '')) {
+        lastProject = projectId;
+        send();
+      }
+    }, 15_000);
+    window.addEventListener('focus', onFocus);
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      clearInterval(heartbeat);
+      clearInterval(projectWatch);
+      window.removeEventListener('focus', onFocus);
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility);
+      try {
+        void fetch(endpoint, {
+          method: 'DELETE',
+          credentials: 'same-origin',
+          headers: { 'content-type': 'application/json', accept: 'application/json' },
+          body: JSON.stringify({ sessionId }),
+          keepalive: true,
+        }).catch(() => {});
+      } catch {
+        /* ignore */
+      }
+    };
+  }, [sessionId]);
+
+  /** 切换当前对话的预设；已开聊时由宿主新建一条对话，旧对话保留。 */
+  const onToggleChatMode = () => {
+    const switchMode = sessionActions?.switchMode;
+    if (!sessionId || typeof switchMode !== 'function' || modeBusy) return;
+    const next: CanvasChatMode = chatMode === 'canvas' ? 'native' : 'canvas';
+    setModeBusy(true);
+    setModeError(undefined);
+    void switchMode(next)
+      .then(
+        (result) => {
+          if (!result.ok) {
+            setModeError(result.message);
+            return;
+          }
+          setModeOverride(result.mode ?? next);
+          if (result.presetFallback) {
+            setModeError('画布助手预设不可用，已落回原生对话。');
+          }
+        },
+        (reason: unknown) => {
+          setModeError(reason instanceof Error ? reason.message : String(reason));
+        },
+      )
+      .finally(() => {
+        setModeBusy(false);
+      });
+  };
+
+  // 换会话：清掉上一次的乐观模式与错误（投影会接管当前会话的真实预设）。
+  React.useEffect(() => {
+    setModeOverride(null);
+    setModeError(undefined);
+    setModeBusy(false);
+  }, [sessionId]);
+
+  // 投影追上乐观值后交还控制权；之后预设若在别处被改，界面也能跟着变。
+  React.useEffect(() => {
+    if (modeOverride !== null && projectedMode === modeOverride) setModeOverride(null);
+  }, [modeOverride, projectedMode]);
+
+  // 投影拿到后记一份，之后同会话短暂失去投影（占位行等）时还有兜底。
+  React.useEffect(() => {
+    if (sessionId && projectedMode) rememberChatMode(sessionId, projectedMode);
+  }, [sessionId, projectedMode]);
+
+  /**
+   * 状态条（P1 成本治理）：上下文压力来自 host tokenMeter；生成估算/软预算来自项目账本。
+   * 两者的获取失败都只是隐藏对应数字，不影响对话。
+   */
+  React.useEffect(() => {
+    if (!sessionId || typeof window === 'undefined' || typeof fetch !== 'function') return undefined;
+    let disposed = false;
+    const readUsage = async (): Promise<void> => {
+      try {
+        const response = await fetch(
+          `/api/aifisher/canvas/session/usage?sessionId=${encodeURIComponent(sessionId)}`,
+          { credentials: 'same-origin', headers: { accept: 'application/json' } },
+        );
+        if (!response.ok) return;
+        const body = (await response.json()) as any;
+        if (!disposed) setUsage(body?.available === true ? body : null);
+      } catch {
+        /* 用量读不到就不显示 */
+      }
+    };
+    const readSpend = async (): Promise<void> => {
+      const projectId = currentCanvasProjectIdForDock();
+      if (!projectId) {
+        if (!disposed) setSpend(null);
+        return;
+      }
+      try {
+        const response = await fetch(
+          `/api/aifisher/canvas/spend?projectId=${encodeURIComponent(projectId)}&entries=1`,
+          { credentials: 'same-origin', headers: { accept: 'application/json' } },
+        );
+        if (!response.ok) return;
+        const body = (await response.json()) as any;
+        if (!disposed) setSpend(body?.ok === true ? body : null);
+      } catch {
+        /* 账本读不到就不显示 */
+      }
+    };
+    void readUsage();
+    void readSpend();
+    const timer = setInterval(() => {
+      void readUsage();
+      void readSpend();
+    }, 30_000);
+    return () => {
+      disposed = true;
+      clearInterval(timer);
+    };
+  }, [sessionId]);
+
   React.useEffect(() => {
     if (typeof window === 'undefined') return undefined;
     const holder = window as unknown as {
@@ -646,7 +943,7 @@ function ChatDockBody(props: CanvasChatDockProps) {
         if (!sessionActions || typeof sessionActions.create !== 'function') {
           return { ok: false, message: '画布没有暴露新建会话的动作（sessionActions）' };
         }
-        const created = await sessionActions.create();
+        const created = await sessionActions.create(chatModeRef.current);
         if (!created || created.ok !== true) {
           return { ok: false, message: created?.message ?? '新建会话失败' };
         }
@@ -742,9 +1039,13 @@ function ChatDockBody(props: CanvasChatDockProps) {
     if (!sessionActions || busy) return;
     setBusy(true);
     setError(undefined);
-    sessionActions.create().then(
+    sessionActions.create(chatModeRef.current).then(
       (result) => {
         setBusy(false);
+        if (result.ok && result.mode) {
+          setModeOverride(result.mode);
+          if (result.presetFallback) setModeError('画布助手预设不可用，已落回原生对话。');
+        }
         if (!result.ok) {
           setError(result.message);
           setMenuOpen(true);
@@ -795,13 +1096,41 @@ function ChatDockBody(props: CanvasChatDockProps) {
           {
             type: 'button',
             'data-dsh-aifisher-chat': 'session-new',
-            'aria-label': '新建会话（留在画布）',
-            title: busy ? '正在新建会话…' : '新建会话（留在画布，不切走）',
+            'aria-label': '新建对话（保留项目记忆，留在画布）',
+            title: busy
+              ? '正在新建对话…'
+              : `新建对话（沿用当前「${chatMode === 'canvas' ? '画布助手' : '原生对话'}」预设，留在画布）`,
             disabled: busy,
             onClick: onNewSession,
             style: busy ? HEAD_ICON_BUTTON_BUSY_STYLE : HEAD_ICON_BUTTON_STYLE,
           },
           PlusIcon(),
+        )
+      : null,
+    hasSession && sessionActions && typeof sessionActions.switchMode === 'function'
+      ? React.createElement(
+          'button',
+          {
+            type: 'button',
+            'data-dsh-aifisher-chat': 'preset-toggle',
+            'data-mode': chatMode,
+            role: 'switch',
+            'aria-checked': chatMode === 'canvas',
+            'aria-label': '对话预设（原生对话 / 画布助手）',
+            title:
+              chatMode === 'canvas'
+                ? '当前：画布助手（上一轮修改的预设，本地+联网已放开）。点击切到原生对话；已开聊时会新建一条对话。'
+                : '当前：原生对话（DSH 默认预设）。点击切到画布助手；已开聊时会新建一条对话。',
+            disabled: modeBusy,
+            onClick: onToggleChatMode,
+            style: modeBusy ? { ...MODE_TOGGLE_STYLE, opacity: 0.5, cursor: 'default' } : MODE_TOGGLE_STYLE,
+          },
+          React.createElement(
+            'span',
+            { style: chatMode === 'canvas' ? MODE_TRACK_ON_STYLE : MODE_TRACK_STYLE, 'aria-hidden': 'true' },
+            React.createElement('span', { style: chatMode === 'canvas' ? MODE_KNOB_ON_STYLE : MODE_KNOB_STYLE }),
+          ),
+          React.createElement('span', null, chatMode === 'canvas' ? '画布助手' : '原生对话'),
         )
       : null,
     React.createElement(CloseButton, { onClose }),
@@ -875,6 +1204,75 @@ function ChatDockBody(props: CanvasChatDockProps) {
           detail: '当前 DSH 版本的 slots 渲染器没有给本面板 renderFactorySlot，会话无法嵌入；画布本身不受影响。',
         });
 
+  const statusParts: React.ReactNode[] = [];
+  if (modeError) {
+    statusParts.push(
+      React.createElement(
+        'span',
+        { key: 'mode-error', 'data-dsh-aifisher-chat': 'mode-error', role: 'alert', style: STATUS_WARN_STYLE },
+        `对话模式切换：${modeError}`,
+      ),
+    );
+  }
+  const usageRatio =
+    typeof usage?.ratio === 'number'
+      ? usage.ratio
+      : typeof usage?.pressureTokens === 'number' &&
+          typeof usage?.contextWindow === 'number' &&
+          usage.contextWindow > 0
+        ? usage.pressureTokens / usage.contextWindow
+        : null;
+  if (usageRatio !== null) {
+    statusParts.push(
+      React.createElement(
+        'span',
+        { key: 'usage', 'data-dsh-aifisher-chat': 'usage', title: '当前会话上下文压力（tokenMeter）' },
+        `上下文 ${Math.round(usageRatio * 100)}%`,
+      ),
+    );
+  }
+  if (spend) {
+    const committed = Number(spend.committedCny) || 0;
+    const hasBudget = typeof spend.budgetCny === 'number';
+    if (committed > 0 || hasBudget || (spend.unknownItems ?? 0) > 0) {
+      statusParts.push(
+        React.createElement(
+          'span',
+          {
+            key: 'spend',
+            'data-dsh-aifisher-chat': 'spend',
+            title: '项目生成估算账本（不是供应商账单；含未知价目项时只是下限）',
+          },
+          `生成估算 ¥${committed.toFixed(2)}${hasBudget ? ` / 预算 ¥${Number(spend.budgetCny).toFixed(2)}` : ''}` +
+            ((spend.unknownItems ?? 0) > 0 ? '（部分未定价）' : ''),
+        ),
+      );
+    }
+    if (spend.overBudget) {
+      statusParts.push(
+        React.createElement(
+          'span',
+          { key: 'budget-warn', 'data-dsh-aifisher-chat': 'spend-warning', style: STATUS_WARN_STYLE },
+          '⚠ 软预算告警（仅提示，确认仍在画布 UI）',
+        ),
+      );
+    }
+  }
+  if (statusParts.length === 0) {
+    statusParts.push(
+      React.createElement(
+        'span',
+        { key: 'memory', 'data-dsh-aifisher-chat': 'memory-hint' },
+        '新对话保留项目记忆',
+      ),
+    );
+  }
+  const statusStrip = React.createElement(
+    'div',
+    { 'data-dsh-aifisher-chat': 'status-strip', style: STATUS_STRIP_STYLE },
+    ...statusParts,
+  );
+
   return React.createElement(
     'div',
     {
@@ -893,6 +1291,7 @@ function ChatDockBody(props: CanvasChatDockProps) {
     React.createElement(SessionRowStyle, null),
     header,
     menu,
+    statusStrip,
     React.createElement('div', { 'data-dsh-aifisher-chat': 'body', style: BODY_STYLE }, body),
   );
 }

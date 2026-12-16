@@ -64,10 +64,13 @@ import {
   inlineChannelReferences,
   isConnectLevelFetchFailure,
   isLayerDecompositionModel,
+  isQwenImageAsyncModel,
   isVideoUpscaler,
+  isWan3VideoModel,
   isWorkfisherVoiceCloneModel,
   isZzaiGptImageModel,
   isZzaiNanoBananaModel,
+  isZzaiNanoBanana3Model,
   isZzaiSpeechModel,
   isSunoMusicModel,
   layerResultUrls,
@@ -481,16 +484,29 @@ async function handleChannelGeneration(
   // 端点在 2026-11-24 直接回 400 `minimax voice clone requires exactly one audio_url`。
   const audioReferences = kind === 'video' || kind === 'audio' ? urlList(body?.audios) : [];
   const dialect = channelDialect(channel);
-  // 百炼方言目前只翻了图像（可灵 v3 系）与文本（兼容模式）两条路；视频/音频的提交形状不同，
-  // 与其打到 `/videos/generations` 拿一个 404，不如在这里说清楚。
-  if (dialect === 'dashscope' && kind !== 'image' && kind !== 'text') {
+  // 百炼方言翻了图像（可灵 v3 系 + Qwen-Image）、视频（万相3.0）与文本（兼容模式）三条路；
+  // 音频的提交形状不同，与其打到不存在的路径拿一个 404，不如在这里说清楚。
+  if (dialect === 'dashscope' && kind !== 'image' && kind !== 'text' && kind !== 'video') {
     sendJson(res, 422, {
-      error: `通道「${channel.label}」的请求方言是阿里云百炼（DashScope），目前只支持图像生成；${KIND_LABELS[kind]}节点请换别的通道。`,
+      error: `通道「${channel.label}」的请求方言是阿里云百炼（DashScope），目前只支持图像与视频生成；${KIND_LABELS[kind]}节点请换别的通道。`,
       code: 'CHANNEL_KIND_UNSUPPORTED',
       channel: channel.id,
       channelLabel: channel.label,
       model: model.id,
-      hint: '可灵 v3 系目前只有图像任务；百炼的视频任务（万相/MiniMax-H3）提交形状不同，还没翻。',
+      hint: '百炼已翻：可灵 v3 系图像、Qwen-Image 3.0/2.1 异步文生图、万相3.0 视频；音频任务还没翻。',
+    });
+    return true;
+  }
+  // 百炼的视频只翻了万相3.0（wan3.0-video / -prime）：别的视频模型提交形状不同，
+  // 打到 video-synthesis 路径上只会拿一个看不懂的 400。
+  if (dialect === 'dashscope' && kind === 'video' && !isWan3VideoModel(model.id)) {
+    sendJson(res, 422, {
+      error: `通道「${channel.label}」的百炼方言目前只翻了万相3.0 的视频任务；${model.id} 不是这套接口。`,
+      code: 'CHANNEL_KIND_UNSUPPORTED',
+      channel: channel.id,
+      channelLabel: channel.label,
+      model: model.id,
+      hint: '把这条模型换成 wan3.0-video（或 wan3.0-video-prime），视频请换 FisherAI / ZZAI / 移动云通道。',
     });
     return true;
   }
@@ -520,6 +536,21 @@ async function handleChannelGeneration(
     });
     return true;
   }
+  // 百炼 Qwen-Image（异步文生图 3.0/2.1 接口）：content 有且只有一个 text 对象，参考图在端点是 400。
+  // 在这里先给可操作的 422 —— 别放进 publicChannelReferences 拿一条可灵口径的「请给公网直链」：
+  // 这套接口根本不要图，公网直链也一样拒。
+  if (dialect === 'dashscope' && kind === 'image' && isQwenImageAsyncModel(model.id) && references.length) {
+    sendJson(res, 422, {
+      error: `通道「${channel.label}」的 ${model.id} 异步文生图只收文字提示词，这次连的参考图不能提交。`,
+      code: 'CHANNEL_REFERENCE_UNSUPPORTED',
+      channel: channel.id,
+      channelLabel: channel.label,
+      model: model.id,
+      hint: 'qwen-image-3.0 / 2.1 异步接口的 content 有且只有一个 text。要改图：断开参考图当纯文生图用，'
+        + '或换可灵 v3（收参考图，公网直链）/ 支持参考图编辑的通道。',
+    });
+    return true;
+  }
 
   let images: string[] = [];
   let videos: string[] = [];
@@ -540,8 +571,10 @@ async function handleChannelGeneration(
     if (references.length && (kind === 'image' || kind === 'video')) {
       // FisherAI 只收公网直链：data URL / 本站素材要先 /files/upload 换链接；
       // 魔搭/OpenAI 兼容要的是内联（或原样带公网链接）；
-      // 百炼（可灵）同样只收公网直链，但它没有自己的上传口 —— 本机素材直接给可操作的 422，
+      // 百炼**图像**（可灵）同样只收公网直链，但它没有自己的上传口 —— 本机素材直接给可操作的 422，
       // 不把 data URL 发过去被当成「没传参考图」。
+      // 百炼**视频**（万相3.0）不一样：文档明确 media[].url 收 base64（data:{MIME};base64,…），
+      // 本机素材走内联，不需要图床。
       // Midjourney 与 FisherAI 同一个网关，`image_urls` 同样只认公网直链，走同一个上传口。
       // ZZAI 也有自己的 `/v1/files/upload`（multipart 的 `file`，回 `{url}`，24 小时有效）。
       images = uploadReferences
@@ -549,7 +582,7 @@ async function handleChannelGeneration(
             ...(deps.mediaStore ? { mediaStore: deps.mediaStore } : {}),
             fetcher,
           })
-        : dialect === 'dashscope'
+        : dialect === 'dashscope' && kind === 'image'
           ? await publicChannelReferences(references, {
               ...(deps.mediaStore ? { mediaStore: deps.mediaStore } : {}),
             })
@@ -860,7 +893,9 @@ async function handleChannelGeneration(
     // GPT Image「g」系：端点 n 只收 1（n=2 是 400），「生成数量」不能变成多次付费提交
     (kind === 'image' && isZzaiGptImageModel(model.id)) ||
     // Nano Banana 同理（n 只收 1，按张计费）：旧节点上残留的 generateCount>1 也只提交一次
-    (kind === 'image' && isZzaiNanoBananaModel(model.id));
+    (kind === 'image' && isZzaiNanoBananaModel(model.id)) ||
+    // Nano Banana 3：每次固定 1 张（旧 NB 与它同属按张计费），同样不能按生成数量重复提交
+    (kind === 'image' && isZzaiNanoBanana3Model(model.id));
   const wanted = singleShot ? 1 : channelRequestCount(body);
   // 魔搭与 FisherAI 都不认「一次多张」：魔搭忽略 n，FisherAI 的低价扩展版一个任务只回一张；
   // ZZAI 的这批工作流同样是一任务一结果（n 不参与），所以叫了几张就真的提交几次，再合并 ——

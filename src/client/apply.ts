@@ -27,8 +27,8 @@
 import type { Context } from '@deepseek-ai/cordis';
 import * as React from 'react';
 
-import { CanvasChatDock, CANVAS_CHAT_SLOT } from './CanvasChatDock';
-import type { CanvasSessionActions } from './CanvasChatDock';
+import { CanvasChatDock, CANVAS_CHAT_SLOT, rememberChatMode } from './CanvasChatDock';
+import type { CanvasChatMode, CanvasSessionActions } from './CanvasChatDock';
 import { CanvasShell } from './CanvasShell';
 import { CreativeLibraryPanel } from './library/CreativeLibraryPanel';
 import {
@@ -73,7 +73,12 @@ interface SessionsLike {
   /** 把某个会话设为当前（不动主面板）。 */
   open?(id: string): void;
   /** 老版本 DSH 的 `ctx.workspaces` 没有 connectWorkspace 时，最后的兜底是直接建会话。 */
-  create?(opts: { workspaceId?: string; cwd?: string }): Promise<string>;
+  create?(opts: {
+    workspaceId?: string;
+    cwd?: string;
+    sessionId?: string;
+    agentPreset?: string;
+  }): Promise<string>;
 }
 
 interface WorkspacesLike {
@@ -85,7 +90,7 @@ interface WorkspacesLike {
     };
   };
   /** 连到工作区可复用的空白会话，没有就新建 —— **不导航**（返回 id 由调用方决定怎么开）。 */
-  connectWorkspace?(workspaceId: string): Promise<string>;
+  connectWorkspace?(workspaceId: string, options?: { agentPreset?: string }): Promise<string>;
 }
 
 /** `ctx.uiWorkspace`（dsh-client-ui-workspace 的 UiWorkspaceService）里本插件用到的成员。 */
@@ -102,7 +107,7 @@ interface UiWorkspaceLike {
    * （0.1.x 的 `IWorkspaces.connectWorkspace` 在 0.2.x 已经没了，只剩运行时内部的
    * `connectBlank`）。所以这里是首选来源，`ctx.workspaces.connectWorkspace` 只作旧版兜底。
    */
-  connectWorkspace?(workspaceId: string): Promise<string>;
+  connectWorkspace?(workspaceId: string, options?: { agentPreset?: string }): Promise<string>;
 }
 
 /**
@@ -148,6 +153,16 @@ function createServiceResolver(ctx: unknown): (name: string) => unknown {
 /** 动作失败时给用户看的一句话（异常对象只取 message，别把栈糊到界面上）。 */
 function reasonText(reason: unknown): string {
   if (reason instanceof Error && reason.message) return reason.message;
+  // 浏览器 iframe / vm 沙箱里抛来的 Error 可能不是本 realm 的 Error 实例：
+  // 只要对象带非空 message 就当错误文案（DSH 的错误对象也常是这种形状）。
+  if (
+    reason &&
+    typeof reason === 'object' &&
+    typeof (reason as { message?: unknown }).message === 'string' &&
+    (reason as { message: string }).message
+  ) {
+    return (reason as { message: string }).message;
+  }
   if (typeof reason === 'string' && reason) return reason;
   return '未知错误';
 }
@@ -214,6 +229,19 @@ function createSessionActions(resolveService: (name: string) => unknown, keepCan
   const sessions = () => resolveService('sessions') as SessionsLike | undefined;
   const workspaces = () => resolveService('workspaces') as WorkspacesLike | undefined;
   const uiWorkspace = () => resolveService('uiWorkspace') as UiWorkspaceLike | undefined;
+  const CANVAS_PRESET_ID = 'aifisher-canvas';
+  const presetOfMode = (mode: CanvasChatMode): string | undefined =>
+    mode === 'canvas' ? CANVAS_PRESET_ID : undefined;
+  const isAgentPresetFailure = (reason: unknown): boolean => {
+    const text = reasonText(reason);
+    const code =
+      reason && typeof reason === 'object' && 'code' in reason
+        ? String((reason as { code?: unknown }).code ?? '')
+        : '';
+    return /agent[-_/ ]?preset|aifisher-canvas|preset.*(not[-_ ]?found|unknown|invalid)/i.test(
+      `${code} ${text}`,
+    );
+  };
 
   /**
    * 切到某个会话，并保证动作结束时画布还是激活面板。
@@ -249,7 +277,7 @@ function createSessionActions(resolveService: (name: string) => unknown, keepCan
       }
     },
 
-    async create() {
+    async create(mode: CanvasChatMode = 'canvas') {
       const service = sessions();
       const workspaceService = workspaces();
       const ui = uiWorkspace();
@@ -261,11 +289,14 @@ function createSessionActions(resolveService: (name: string) => unknown, keepCan
        */
       const connectWorkspace =
         typeof ui?.connectWorkspace === 'function'
-          ? (workspaceId: string) => ui.connectWorkspace!(workspaceId)
+          ? (workspaceId: string, options?: { agentPreset?: string }) =>
+              ui.connectWorkspace!(workspaceId, options)
           : typeof workspaceService?.connectWorkspace === 'function'
-            ? (workspaceId: string) => workspaceService.connectWorkspace!(workspaceId)
+            ? (workspaceId: string, options?: { agentPreset?: string }) =>
+                workspaceService.connectWorkspace!(workspaceId, options)
             : typeof service?.create === 'function'
-              ? (workspaceId: string) => service.create!({ workspaceId })
+              ? (workspaceId: string, options?: { agentPreset?: string }) =>
+                  service.create!({ workspaceId, ...(options ?? {}) })
               : undefined;
       if (!service?.list || !workspaceService?.list || connectWorkspace === undefined) {
         // 真机排查入口：服务拿不到时把「到底缺哪一段」打出来（用户看到的仍是人话一句）。
@@ -286,15 +317,6 @@ function createSessionActions(resolveService: (name: string) => unknown, keepCan
       const list = service.list.getSnapshot();
       const current = typeof list?.current === 'string' ? list.current : undefined;
       const currentRow = current === undefined ? undefined : list?.byId?.[current];
-      // 当前已经是空白会话：它本身就是「新会话」，再建一个只会让左栏多一条重复的空行。
-      if (current !== undefined && currentRow?.blank === true) {
-        try {
-          navigate(current);
-          return { ok: true, sessionId: current };
-        } catch (reason) {
-          return { ok: false, message: `打开当前会话失败：${reasonText(reason)}` };
-        }
-      }
 
       // 目标工作区按 DSH 自己的口径找：当前会话所属工作区 → 最近活跃工作区 → 第一个。
       const workspace = workspaceService.list.getSnapshot();
@@ -306,24 +328,180 @@ function createSessionActions(resolveService: (name: string) => unknown, keepCan
         workspace?.recentWorkspaceId ??
         items[0]?.workspaceId;
       if (workspaceId === undefined) {
+        // 没有工作区但当前已经是空白会话：它本身就是「新会话」，直接打开即可。
+        if (current !== undefined && currentRow?.blank === true) {
+          try {
+            navigate(current);
+            return { ok: true, sessionId: current };
+          } catch (reason) {
+            return { ok: false, message: `打开当前会话失败：${reasonText(reason)}` };
+          }
+        }
         return { ok: false, message: '还没有工作区：先在左侧栏新建一个工作区，再回来开新会话。' };
       }
 
+      /**
+       * 画布助手预设（上一轮修改版）优先；宿主不认这个 preset 时退回默认 preset
+       * （原生对话）。原生对话模式本身就不传 agentPreset。
+       *
+       * 不能用「先探测再建」把创建拖成两次往返：直接带 `{agentPreset:'aifisher-canvas'}`
+       * 调 connectWorkspace（0.3.0-rc.2 的签名就是 options 第二参；旧版多传一个参数会被
+       * JS 忽略）。只有错误明确是 agent-preset 相关（not-found/invalid）才回退；
+       * 工作区/网络错误照常报给用户，不掩盖。
+       */
+      const targetPreset = presetOfMode(mode);
       let sessionId: string;
+      let presetFallback = false;
       try {
-        sessionId = await connectWorkspace(workspaceId);
+        sessionId = await connectWorkspace(
+          workspaceId,
+          targetPreset ? { agentPreset: targetPreset } : undefined,
+        );
       } catch (reason) {
-        return { ok: false, message: `新建会话失败：${reasonText(reason)}` };
+        if (!targetPreset || !isAgentPresetFailure(reason)) {
+          return { ok: false, message: `新建会话失败：${reasonText(reason)}` };
+        }
+        // 旧版 DSH / preset 行未激活：退回默认 preset，画布模式仍由 host 的系统段兜底。
+        try {
+          sessionId = await connectWorkspace(workspaceId);
+          presetFallback = true;
+        } catch (fallbackReason) {
+          return { ok: false, message: `新建会话失败：${reasonText(fallbackReason)}` };
+        }
       }
       if (typeof sessionId !== 'string' || sessionId === '') {
         return { ok: false, message: '新建会话失败：宿主没有返回会话 id。' };
       }
+      const actualMode: CanvasChatMode = presetFallback ? 'native' : mode;
+      rememberChatMode(sessionId, actualMode);
       try {
         navigate(sessionId);
       } catch (reason) {
         return { ok: false, message: `会话已建好，但切换失败：${reasonText(reason)}` };
       }
-      return { ok: true, sessionId };
+      return {
+        ok: true,
+        sessionId,
+        mode: actualMode,
+        ...(presetFallback ? { presetFallback: true } : {}),
+      };
+    },
+
+    async switchMode(mode: CanvasChatMode) {
+      const service = sessions();
+      const workspaceService = workspaces();
+      const ui = uiWorkspace();
+      if (!service?.list) {
+        return { ok: false, message: '当前 DSH 没有暴露会话服务，无法切换对话预设。' };
+      }
+      const list = service.list.getSnapshot();
+      const current = typeof list?.current === 'string' ? list.current : undefined;
+      if (!current) {
+        return { ok: false, message: '当前没有选中的会话，无法切换对话预设。' };
+      }
+      const workspace = workspaceService?.list?.getSnapshot();
+      const items = Array.isArray(workspace?.items) ? workspace.items : [];
+      const workspaceId =
+        items.find((item) => Array.isArray(item?.sessionIds) && item.sessionIds.includes(current))?.workspaceId ??
+        workspace?.recentWorkspaceId ??
+        items[0]?.workspaceId;
+      const targetPreset = presetOfMode(mode);
+
+      /**
+       * 优先用 Client `sessions.create({ sessionId, ... })`：
+       *   - 当前会话还是空白 → Host 原地复用并换上请求的预设（连同 `agent-preset/selected` 记日志）；
+       *   - 已经开聊过 → Host 保持旧会话不变，另建一条所选预设的会话，返回实际使用的 id。
+       * 不传 agentPreset = DSH 默认预设（原生对话）。
+       */
+      const createSession = service.create;
+      if (typeof createSession === 'function') {
+        const attempt = (agentPreset: string | undefined) =>
+          createSession.call(service, {
+            ...(workspaceId === undefined ? {} : { workspaceId }),
+            sessionId: current,
+            ...(agentPreset === undefined ? {} : { agentPreset }),
+          });
+        let sessionId: string;
+        let presetFallback = false;
+        try {
+          sessionId = await attempt(targetPreset);
+        } catch (reason) {
+          if (!targetPreset || !isAgentPresetFailure(reason)) {
+            return { ok: false, message: `切换对话预设失败：${reasonText(reason)}` };
+          }
+          try {
+            sessionId = await attempt(undefined);
+            presetFallback = true;
+          } catch (fallbackReason) {
+            return { ok: false, message: `切换对话预设失败：${reasonText(fallbackReason)}` };
+          }
+        }
+        if (typeof sessionId !== 'string' || !sessionId) {
+          return { ok: false, message: '切换对话预设失败：宿主没有返回会话 id。' };
+        }
+        const actualMode: CanvasChatMode = presetFallback ? 'native' : mode;
+        rememberChatMode(sessionId, actualMode);
+        if (sessionId !== current) {
+          try {
+            navigate(sessionId);
+          } catch (reason) {
+            return { ok: false, message: `新对话已建好，但切换失败：${reasonText(reason)}` };
+          }
+        }
+        return {
+          ok: true,
+          sessionId,
+          mode: actualMode,
+          ...(presetFallback ? { presetFallback: true } : {}),
+        };
+      }
+
+      // 老宿主没有 sessions.create：退回 connectWorkspace（只能新建/复用空白会话）。
+      const connectWorkspace =
+        typeof ui?.connectWorkspace === 'function'
+          ? (workspaceId: string, options?: { agentPreset?: string }) =>
+              ui.connectWorkspace!(workspaceId, options)
+          : typeof workspaceService?.connectWorkspace === 'function'
+            ? (workspaceId: string, options?: { agentPreset?: string }) =>
+                workspaceService.connectWorkspace!(workspaceId, options)
+            : undefined;
+      if (connectWorkspace === undefined || workspaceId === undefined) {
+        return { ok: false, message: '当前 DSH 不支持切换对话预设（缺少会话创建入口）。' };
+      }
+      let sessionId: string;
+      let presetFallback = false;
+      try {
+        sessionId = await connectWorkspace(
+          workspaceId,
+          targetPreset ? { agentPreset: targetPreset } : undefined,
+        );
+      } catch (reason) {
+        if (!targetPreset || !isAgentPresetFailure(reason)) {
+          return { ok: false, message: `切换对话预设失败：${reasonText(reason)}` };
+        }
+        try {
+          sessionId = await connectWorkspace(workspaceId);
+          presetFallback = true;
+        } catch (fallbackReason) {
+          return { ok: false, message: `切换对话预设失败：${reasonText(fallbackReason)}` };
+        }
+      }
+      if (typeof sessionId !== 'string' || !sessionId) {
+        return { ok: false, message: '切换对话预设失败：宿主没有返回会话 id。' };
+      }
+      const actualMode: CanvasChatMode = presetFallback ? 'native' : mode;
+      rememberChatMode(sessionId, actualMode);
+      try {
+        navigate(sessionId);
+      } catch (reason) {
+        return { ok: false, message: `新对话已建好，但切换失败：${reasonText(reason)}` };
+      }
+      return {
+        ok: true,
+        sessionId,
+        mode: actualMode,
+        ...(presetFallback ? { presetFallback: true } : {}),
+      };
     },
   };
 }

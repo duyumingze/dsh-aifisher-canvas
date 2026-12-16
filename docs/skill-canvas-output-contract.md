@@ -137,6 +137,9 @@ locks 定妆/定版节点（生成出图）
 `scripts/build-canvas-skills.mjs`；若本机还挂着**私有外挂技能**（`--manifest` 清单里的），它们自带的契约副本
 也要一起改——外挂技能的正文不在本仓库，这里不列路径。
 
+> v1.149 起 `build-canvas-skills.mjs` 不再把上述旧适配层整段拼进模块，只追加指向
+> `canvas-film-pipeline/references/contract-canvas.md` 的契约指针；这些 adapter 文档保留为历史/迁移参考。
+
 ## 10. 已知的接入方
 
 | 技能 | 机读形态 | 锚点 |

@@ -35,11 +35,33 @@ import { createCanvasBridge } from './canvas/agentBridge';
 import { createAgentChatStore } from './canvas/agentChatStore';
 import { createCanvasChatHub, type CanvasActionNote } from './canvas/canvasChatHub';
 import { buildCanvasNodeSnapshot, messageText, parseCanvasNodeMentions } from './canvas/nodeReferences';
-import { buildCanvasCommand, type CanvasToolArgs } from './canvas/commandMapping';
+import { buildCanvasCommand, normalizeModelType, type CanvasToolArgs } from './canvas/commandMapping';
 import { placeCreateOperations, type CanvasPlacementNode } from './canvas/nodePlacement';
 import { buildShotListRecipe } from './canvas/recipe';
 import { collectPreviewFiles } from './canvas/preview';
-import { summarizeCanvasRead } from './canvas/readSummary';
+import { summarizeCanvasRead, summarizeEditSnapshot } from './canvas/readSummary';
+import { createCanvasSessions, defaultDockPresencePath, type CanvasSessions } from './canvas/canvasSessions';
+import { createSpendLedger, type SpendLedger } from './canvas/spendLedger';
+import {
+  CANVAS_TOOL_REMINDER,
+  parseSimpleAddImages,
+  shouldRemindCanvasTool,
+} from './canvas/canvasReminder';
+import {
+  CANVAS_MODE_ORDER,
+  CANVAS_MODE_SECTION,
+  buildCanvasModeText,
+  createVisionCache,
+  type CanvasVision,
+  type VisionCache,
+} from './canvas/canvasMode';
+import { actionSpec, actionNames } from './canvas/actionCatalog';
+import { guideText, guideTopics } from './canvas/guide';
+import {
+  collectTouchedIds,
+  operationKinds,
+  validateEditOperations,
+} from './canvas/editDiagnostics';
 import { createProjectMemory, type ProjectMemoryBlock } from './canvas/projectMemory';
 import { createAssetLibrary } from './canvas/assetLibrary';
 import {
@@ -53,7 +75,7 @@ import {
 import { queryCanvas } from './canvas/query';
 import { createProgressStore, formatProgressForPrompt, nextPhase, PHASE_LABELS, PHASES } from './canvas/progress';
 import { compileIntent } from './canvas/intent';
-import { planPromptFixes, reviewCanvas } from './canvas/review';
+import { planPromptFixes, reviewCanvas, trimReviewReport } from './canvas/review';
 import { planCrew, receiveCrew } from './canvas/crew';
 import { createCanvasJobs } from './canvas/canvasJob';
 import { createCanvasNoticeQueue } from './canvas/noticeQueue';
@@ -319,13 +341,23 @@ function installGenerationEventNotices(
  *   2. 插在最后一条用户消息**前面**，与「画布助手上下文」同一个位置，
  *      不影响用户原话与 @ 节点快照的相对顺序。
  */
+/**
+ * 项目记忆/进度注入（P0 起：统一画布会话判定 + 分开去重 + 压缩后重注 + 尾部插入）。
+ *
+ * - 判定不再只认旧 `hub.isCanvasSession`：画布右侧栏 / preset 会话也注入；
+ * - 记忆与进度各一条消息（合计 ≤1.5K 字符），各自独立去重；
+ * - 去重优先看会话历史里是否还有这段文本（压缩会丢掉旧通知 → 自动重注）；历史读不到
+ *   （老宿主/测试桩）时才退回进程内「上次注入文本」缓存；
+ * - 插在最后一条用户消息**之后**，不动前缀缓存。
+ */
 function installCanvasProjectMemory(
   ctx: Context,
   deps: {
     memory: ReturnType<typeof createProjectMemory>;
     progress: ReturnType<typeof createProgressStore>;
-    hub: ReturnType<typeof createCanvasChatHub>;
     store: ReturnType<typeof createCanvasStore>;
+    isCanvasSession: (sessionId: string, session?: unknown) => boolean;
+    projectFor: (sessionId: string, session?: unknown) => string;
   },
 ): void {
   try {
@@ -336,33 +368,60 @@ function installCanvasProjectMemory(
       ): unknown;
     }).on;
     if (typeof on !== 'function') return;
-    /** sessionId → 上次注入的文本（文本变了才重新注入）。 */
+    /** `${sessionId}:memory|progress` → 上次注入的文本（历史读不到时的兜底）。 */
     const injected = new Map<string, string>();
+    const clipForPrompt = (text: string, limit: number): string =>
+      text.length > limit ? `${text.slice(0, limit - 1)}…` : text;
+    const historyHasText = (session: unknown, text: string): boolean | undefined => {
+      if (!session || typeof session !== 'object') return undefined;
+      const reader = session as { deriveMessages?: () => unknown };
+      if (typeof reader.deriveMessages !== 'function') return undefined;
+      try {
+        const messages = reader.deriveMessages();
+        if (!Array.isArray(messages)) return undefined;
+        return messages.some((message) =>
+          messageText(message as { content?: unknown }).includes(text),
+        );
+      } catch {
+        return undefined;
+      }
+    };
     on.call(ctx, 'agent/pre-step', async (payload: unknown, next: () => Promise<unknown>) => {
       const decision = (await next()) as PreStepDecision | undefined;
       try {
         if (!decision || decision.kind !== 'enter' || !Array.isArray(decision.messages)) {
           return decision;
         }
-        const sessionId = (payload as { agent?: { session?: { header?: { id?: unknown } } } })?.agent
-          ?.session?.header?.id;
+        const agent = (payload as { agent?: { session?: { header?: { id?: unknown }; id?: unknown } } })
+          ?.agent;
+        const session = agent?.session;
+        const sessionId = session?.header?.id ?? session?.id;
         if (typeof sessionId !== 'string' || !sessionId) return decision;
-        if (!deps.hub.isCanvasSession(sessionId)) return decision;
-        const projectId = deps.hub.projectForSession(sessionId);
+        if (!deps.isCanvasSession(sessionId, session)) return decision;
+        const projectId = deps.projectFor(sessionId, session);
         if (!projectId) return decision;
         const title = deps.store.getDocument(projectId)?.title;
-        // v1.69：项目记忆 + 创作进度拼成一段（任一侧为空就只用另一侧）
-        const text = [
+        const parts: Array<{ key: string; text: string; summary: string }> = [];
+        const memoryText = clipForPrompt(
           deps.memory.formatForPrompt(projectId, {
             ...(typeof title === 'string' && title ? { title } : {}),
           }),
-          formatProgressForPrompt(deps.progress.get(projectId)),
-        ]
-          .filter(Boolean)
-          .join('\n\n');
-        if (!text || injected.get(sessionId) === text) return decision;
-        injected.set(sessionId, text);
-        if (injected.size > 200) injected.delete(injected.keys().next().value as string);
+          1_000,
+        );
+        if (memoryText) {
+          parts.push({ key: `${sessionId}:memory`, text: memoryText, summary: '画布项目记忆' });
+        }
+        const progressText = clipForPrompt(formatProgressForPrompt(deps.progress.get(projectId)), 500);
+        if (progressText) {
+          parts.push({ key: `${sessionId}:progress`, text: progressText, summary: '画布创作进度' });
+        }
+        const pending = parts.filter((part) => {
+          const inHistory = historyHasText(session, part.text);
+          if (inHistory === true) return false;
+          if (inHistory === false) return true;
+          return injected.get(part.key) !== part.text;
+        });
+        if (pending.length === 0) return decision;
         const messages = [...decision.messages];
         let index = -1;
         for (let i = messages.length - 1; i >= 0; i -= 1) {
@@ -371,12 +430,18 @@ function installCanvasProjectMemory(
             break;
           }
         }
-        messages.splice(index < 0 ? messages.length : index, 0, {
-          id: randomUUID(),
-          role: 'user',
-          content: [{ type: 'text', text }],
-          source: { kind: 'plugin:dsh-aifisher-canvas', form: 'notice', summary: '画布项目记忆' },
-        });
+        let cursor = index < 0 ? messages.length : index + 1;
+        for (const part of pending) {
+          messages.splice(cursor, 0, {
+            id: randomUUID(),
+            role: 'user',
+            content: [{ type: 'text', text: part.text }],
+            source: { kind: 'plugin:dsh-aifisher-canvas', form: 'notice', summary: part.summary },
+          });
+          injected.set(part.key, part.text);
+          if (injected.size > 400) injected.delete(injected.keys().next().value as string);
+          cursor += 1;
+        }
         return { ...decision, messages };
       } catch (error) {
         ctx.logger?.warn?.(
@@ -451,6 +516,230 @@ function installCanvasNoticeNotices(
   }
 }
 
+/**
+ * 持久画布模式系统段（P0-1）。
+ *
+ * 注册到 host 全局 systemPrompt（不是 preset），所以旧面板/主区/dock/preset 会话都能按
+ * isCanvasSession 拿到；每次 assembly 重新求值，模型切换/压缩后不会丢。非画布会话返回
+ * 空串——DSH 的 admission 规则不会为它多付 token，也不会产生 retirement 噪声。
+ * 全程 fail-open：没有 systemPrompt 服务或回调抛错都不影响正常 prompt 组装。
+ */
+function installCanvasModeSection(
+  ctx: Context,
+  deps: {
+    isCanvasSession: (sessionId: string, session?: unknown) => boolean;
+    projectFor: (sessionId: string, session?: unknown) => string;
+    vision: VisionCache;
+  },
+): void {
+  try {
+    const prompt = ctx.get('systemPrompt') as unknown as {
+      section?: (section: {
+        name: string;
+        order: number;
+        interpolate: boolean;
+        text: (context: { session?: { header?: { id?: unknown }; id?: unknown } }) => string;
+      }) => unknown;
+    } | undefined;
+    if (!prompt || typeof prompt.section !== 'function') {
+      ctx.logger?.info?.('[aifisher-canvas] systemPrompt 服务不可用；画布模式改由旧通知/门控兜底');
+      return;
+    }
+    prompt.section({
+      name: CANVAS_MODE_SECTION,
+      order: CANVAS_MODE_ORDER,
+      interpolate: false,
+      text: (context) => {
+        try {
+          const session = context?.session;
+          const sessionId = session?.header?.id ?? session?.id;
+          if (typeof sessionId !== 'string' || !sessionId) return '';
+          if (!deps.isCanvasSession(sessionId, session)) return '';
+          return buildCanvasModeText({
+            projectId: deps.projectFor(sessionId, session),
+            vision: deps.vision.visionFor(sessionId, session),
+          });
+        } catch {
+          // section 回调异常不能影响 prompt assembly（fail-open）。
+          return '';
+        }
+      },
+    });
+    ctx.logger?.info?.(`[aifisher-canvas] 已注册系统段 ${CANVAS_MODE_SECTION}（order=${CANVAS_MODE_ORDER}）`);
+  } catch (error) {
+    ctx.logger?.warn?.(
+      `[aifisher-canvas] canvas:mode 系统段注册失败（画布仍可用）：${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    );
+  }
+}
+
+/** 每个 pre-step 异步刷新「当前模型是否支持图像输入」的缓存；不阻塞/不修改消息。 */
+function installVisionResolver(
+  ctx: Context,
+  deps: {
+    vision: VisionCache;
+    isCanvasSession: (sessionId: string, session?: unknown) => boolean;
+  },
+): void {
+  try {
+    const on = (ctx as unknown as {
+      on(
+        name: string,
+        listener: (payload: unknown, next: () => Promise<unknown>) => Promise<unknown>,
+      ): unknown;
+    }).on;
+    if (typeof on !== 'function') return;
+    on.call(ctx, 'agent/pre-step', async (payload: unknown, next: () => Promise<unknown>) => {
+      const decision = await next();
+      try {
+        const agent = (payload as { agent?: unknown })?.agent;
+        const session = (agent as { session?: { header?: { id?: unknown }; id?: unknown } } | undefined)
+          ?.session;
+        const sessionId = session?.header?.id ?? session?.id;
+        if (typeof sessionId === 'string' && sessionId && deps.isCanvasSession(sessionId, session)) {
+          void deps.vision.resolveForSession(sessionId, agent).catch(() => {});
+        }
+      } catch {
+        /* 视觉能力只是分支提示，解析失败按 unknown 处理 */
+      }
+      return decision;
+    });
+  } catch {
+    /* 老宿主/测试桩没有 on 时跳过 */
+  }
+}
+
+/**
+ * P2 兜底提醒：上一轮像画布任务但没调 canvas_control → 本轮补一条短提醒。
+ *
+ * 每会话最多一次；纯问答（不命中画布意图词）不触发；历史读不到（无 deriveMessages）
+ * 就安静放行——宁可少提醒一次，也不要误伤普通对话或反复刷屏。
+ */
+function installCanvasToolReminder(
+  ctx: Context,
+  deps: {
+    isCanvasSession: (sessionId: string, session?: unknown) => boolean;
+    /** 简单「加 N 张图」的确定性兜底（只建节点，不生成、不花钱）；失败则退回普通提醒。 */
+    tryFallback?: (
+      request: { count: number; prompt: string },
+      sessionId: string,
+    ) => Promise<{ ok: boolean; count?: number }>;
+  },
+): void {
+  const reminded = new Set<string>();
+  try {
+    const on = (ctx as unknown as {
+      on(
+        name: string,
+        listener: (payload: unknown, next: () => Promise<unknown>) => Promise<unknown>,
+      ): unknown;
+    }).on;
+    if (typeof on !== 'function') return;
+    on.call(ctx, 'agent/pre-step', async (payload: unknown, next: () => Promise<unknown>) => {
+      const decision = (await next()) as PreStepDecision | undefined;
+      try {
+        if (!decision || decision.kind !== 'enter' || !Array.isArray(decision.messages)) {
+          return decision;
+        }
+        const agent = (payload as {
+          agent?: {
+            session?: {
+              header?: { id?: unknown };
+              id?: unknown;
+              deriveMessages?: () => unknown;
+            };
+          };
+        })?.agent;
+        const session = agent?.session;
+        const sessionId = session?.header?.id ?? session?.id;
+        if (typeof sessionId !== 'string' || !sessionId) return decision;
+        if (!deps.isCanvasSession(sessionId, session)) return decision;
+        const lastUser = [...decision.messages]
+          .reverse()
+          .find(
+            (message) =>
+              message && message.role === 'user' && message.source?.kind === 'user',
+          );
+        if (!lastUser) return decision;
+        const userText = messageText(lastUser);
+        if (!userText) return decision;
+        let history: unknown;
+        try {
+          if (typeof session?.deriveMessages === 'function') {
+            history = session.deriveMessages();
+          }
+        } catch {
+          history = undefined;
+        }
+        if (!Array.isArray(history)) return decision;
+        if (
+          !shouldRemindCanvasTool({
+            history,
+            userText,
+            alreadyReminded: reminded.has(sessionId),
+          })
+        ) {
+          return decision;
+        }
+        let notice = CANVAS_TOOL_REMINDER;
+        let summary = '画布操作提醒';
+        const simple = parseSimpleAddImages(userText);
+        if (simple && deps.tryFallback) {
+          try {
+            const fallback = await deps.tryFallback(simple, sessionId);
+            if (fallback.ok) {
+              notice =
+                `【画布兜底｜宿主自动执行，不是用户发言】已按「加 ${simple.count} 张图」直接创建 ` +
+                `${fallback.count ?? simple.count} 个 Image 节点（只建节点，未准备生成、未花钱）。` +
+                '请用 canvas_control 补提示词/参数，再 prepareGeneration 等用户在画布 UI 确认；不要直接提交生成。';
+              summary = '画布兜底';
+            }
+          } catch {
+            /* 兜底失败走普通提醒 */
+          }
+        }
+        const messages = [...decision.messages];
+        messages.push({
+          id: randomUUID(),
+          role: 'user',
+          content: [{ type: 'text', text: notice }],
+          source: { kind: 'plugin:dsh-aifisher-canvas', form: 'notice', summary },
+        });
+        reminded.add(sessionId);
+        if (reminded.size > 500) reminded.delete(reminded.values().next().value as string);
+        return { ...decision, messages };
+      } catch {
+        return decision;
+      }
+    });
+  } catch {
+    /* 老宿主/没有事件总线时跳过 */
+  }
+}
+
+/** buildCanvasCommand 的字符串失败 → 可行动的 NEED_COMMAND（附 actionCatalog 示例）。 */
+function commandFailure(action: string, message: string): Record<string, unknown> {
+  const spec = actionSpec(action);
+  return {
+    ok: false,
+    code: 'NEED_COMMAND',
+    action,
+    message,
+    ...(spec?.required.length
+      ? { missing: spec.required, expected: `必填：${spec.required.join('、')}` }
+      : {}),
+    ...(spec
+      ? { example: spec.example, hint: `按 message 补齐顶层参数；示例：${spec.example}` }
+      : { hint: `未知 action；可用：${actionNames().join(' / ')}` }),
+  };
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
 export function apply(ctx: Context) {
   // ============================================================
   // 0) webServer
@@ -467,6 +756,10 @@ export function apply(ctx: Context) {
   // ============================================================
   const canvasStore = createCanvasStore();
   const dataDir = dirname(canvasStore.filePath);
+  // 画布右侧栏会话在场（P0-1）：client 心跳登记，TTL 12h；判定画布会话/注入系统段都要用。
+  const dockSessions = createCanvasSessions({ filePath: defaultDockPresencePath(dataDir) });
+  // P1 成本治理：项目级生成账本/软预算（估算，不是供应商账单）。
+  const spendLedger = createSpendLedger({ filePath: join(dataDir, 'canvas-spend.json'), dataDir });
 
   // ============================================================
   // 2) ComfyUI
@@ -501,6 +794,168 @@ export function apply(ctx: Context) {
   // ============================================================
   const bridge = createCanvasBridge();
   const mediaStore = createMediaStore();
+  /**
+   * 画布会话的统一判定（P0-1）：
+   *   旧面板存档（hub）∪ 画布右侧栏在场（dockSessions）∪ preset 会话
+   *   （session.header.agentPreset === 'aifisher-canvas'，或 agentPresets.presetForSession）。
+   *
+   * 任何模型都能用：这些事实都不依赖模型选择；换模型只保留历史与工具，systemPrompt
+   * 每步重新 assembly，所以 canvas:mode 会自动重锚。所有服务读取都 fail-open。
+   */
+  const agentPresetsService = (() => {
+    try {
+      const service = ctx.get('agentPresets') as unknown as {
+        presetForSession?: (session: unknown) => string | null;
+      } | undefined;
+      return service && typeof service.presetForSession === 'function' ? service : undefined;
+    } catch {
+      return undefined;
+    }
+  })();
+  const presetOfSession = (session: unknown): string => {
+    if (!session || typeof session !== 'object') return '';
+    const header = (session as { header?: { agentPreset?: unknown } }).header;
+    if (typeof header?.agentPreset === 'string' && header.agentPreset) return header.agentPreset;
+    try {
+      return agentPresetsService?.presetForSession?.(session) ?? '';
+    } catch {
+      return '';
+    }
+  };
+  const isCanvasSession = (sessionId: string, session?: unknown): boolean => {
+    try {
+      if (chatHub.isCanvasSession(sessionId)) return true;
+    } catch {
+      /* 旧面板存档读失败不影响新判定 */
+    }
+    if (dockSessions.has(sessionId)) return true;
+    return presetOfSession(session) === 'aifisher-canvas';
+  };
+  const currentCanvasProject = (): string => {
+    try {
+      const status = bridge.status() as { clients?: Array<{ projectId?: unknown }> };
+      const client = Array.isArray(status.clients) ? status.clients[0] : undefined;
+      return client && typeof client.projectId === 'string' ? client.projectId : '';
+    } catch {
+      return '';
+    }
+  };
+  const projectForCanvasSession = (sessionId: string, session?: unknown): string => {
+    const fromDock = dockSessions.projectFor(sessionId);
+    if (fromDock) return fromDock;
+    try {
+      const legacy = chatHub.projectForSession(sessionId);
+      if (legacy) return legacy;
+    } catch {
+      /* ignore */
+    }
+    // 没有显式绑定（新 dock/preset 会话心跳还没到）时，回退到画布当前打开的项目。
+    return isCanvasSession(sessionId, session) ? currentCanvasProject() : '';
+  };
+  /** 视觉能力缓存：systemPrompt callback 同步读，pre-step 异步刷新。 */
+  const visionCache = createVisionCache({ getLlm: () => ctx.get('llm') });
+  /**
+   * P1 可观测性：读当前会话的上下文压力（tokenMeter.contextPressure）。
+   * 只在宿主提供 live Agent 与 tokenMeter 时可用；会话已关闭/进程重启过就如实回 available:false。
+   */
+  const readSessionUsage = async (sessionId: string): Promise<Record<string, unknown>> => {
+    const agents = (() => {
+      try {
+        return ctx.get('agents') as unknown as {
+          get?: (id: string) => { session?: unknown } | undefined;
+        } | undefined;
+      } catch {
+        return undefined;
+      }
+    })();
+    const agent = agents?.get?.(sessionId);
+    if (!agent || !agent.session) {
+      return { available: false, reason: '当前进程里没有这个会话的活跃 Agent（会话未打开或重启过）。' };
+    }
+    const meter = (() => {
+      try {
+        return ctx.get('tokenMeter') as unknown as {
+          contextPressure?: (session: unknown) => { pressureTokens?: number; contextWindow?: number };
+          measure?: (session: unknown) => { totalTokens?: number };
+        } | undefined;
+      } catch {
+        return undefined;
+      }
+    })();
+    if (!meter || typeof meter.contextPressure !== 'function') {
+      return { available: false, reason: '宿主没有提供 tokenMeter。' };
+    }
+    try {
+      const pressure = meter.contextPressure(agent.session) ?? {};
+      let totalTokens: number | undefined;
+      if (typeof meter.measure === 'function') {
+        try {
+          totalTokens = meter.measure(agent.session)?.totalTokens;
+        } catch {
+          totalTokens = undefined;
+        }
+      }
+      return {
+        available: true,
+        pressureTokens: pressure.pressureTokens ?? null,
+        contextWindow: pressure.contextWindow ?? null,
+        ratio:
+          typeof pressure.pressureTokens === 'number' &&
+          typeof pressure.contextWindow === 'number' &&
+          pressure.contextWindow > 0
+            ? Math.round((pressure.pressureTokens / pressure.contextWindow) * 1000) / 1000
+            : null,
+        ...(typeof totalTokens === 'number' ? { totalTokens } : {}),
+      };
+    } catch (error) {
+      return { available: false, reason: error instanceof Error ? error.message : String(error) };
+    }
+  };
+  /**
+   * P2 确定性 fallback：用户只说「加 N 张图」且上一轮模型没用工具时，host 直接建 N 个
+   * Image 节点（用落位避让），只改画布、不 prepareGeneration、不花钱。
+   */
+  const trySimpleAddImagesFallback = async (
+    request: { count: number; prompt: string },
+    sessionId: string,
+  ): Promise<{ ok: boolean; count?: number }> => {
+    if (!currentCanvasProject()) return { ok: false };
+    try {
+      const read = (await bridge.request({ action: 'read' }, { sessionId })) as {
+        revision?: unknown;
+        nodes?: unknown;
+      } | null;
+      const revision = read?.revision;
+      if (typeof revision !== 'string' || !revision) return { ok: false };
+      const nodes = Array.isArray(read?.nodes) ? read.nodes : [];
+      const operations = Array.from({ length: request.count }, (_, index) => ({
+        kind: 'create',
+        ref: `fallback${index + 1}`,
+        type: 'Image',
+        title: `图片 ${String(index + 1).padStart(2, '0')}`,
+        ...(request.prompt ? { prompt: request.prompt } : { prompt: '' }),
+      }));
+      const placed = placeCreateOperations(operations, nodes as CanvasPlacementNode[]);
+      const editResult = (await bridge.request(
+        { action: 'edit', revision, operations: placed },
+        { sessionId },
+      )) as { ok?: unknown; revision?: unknown } | null;
+      if (!editResult || editResult.ok === false) return { ok: false };
+      if (typeof editResult.revision === 'string' && editResult.revision) {
+        try {
+          await bridge.request(
+            { action: 'project', operation: 'save', revision: editResult.revision },
+            { sessionId, timeoutMs: 20_000 },
+          );
+        } catch {
+          /* 自动保存兜底；保存失败不影响节点已建好的事实 */
+        }
+      }
+      return { ok: true, count: request.count };
+    } catch {
+      return { ok: false };
+    }
+  };
   // 画布右侧对话面板（v1.9）：一条画布对话 = 一个 DSH 会话。
   // 会话存档落 <数据目录>/agent-chat.json；工作目录就用画布数据目录
   // （DSH 创建会话时要求每次给同一个 cwd）。
@@ -524,6 +979,8 @@ export function apply(ctx: Context) {
    */
   const generationPlans = createGenerationPlans({
     onPrepare(record) {
+      // P1：账本按 planId 幂等记账（预估/软预算）；不再依赖会话占位。
+      spendLedger.recordPlan(record);
       // 画布 bridge 在拿不到会话 id 时会填 'dsh' 占位：那种批次没有可推送的会话
       if (!record.sessionId || record.sessionId === 'dsh') return;
       generationEvents.bindNodes(
@@ -531,6 +988,9 @@ export function apply(ctx: Context) {
         record.items.map((item) => item.nodeId),
         record.id,
       );
+    },
+    onUpdate(record) {
+      spendLedger.recordPlan(record);
     },
   });
   // 推送层：把收口的批次投进 DSH 会话（推不出去就留到该会话下一回合，见 pre-step 注入）
@@ -595,6 +1055,11 @@ export function apply(ctx: Context) {
       events: generationEvents,
       // 生成批次记录（v1.57）：`/status` 里报计数（对话面板的 plans 走 chat deps）
       plans: generationPlans,
+      // 画布右侧栏会话在场（P0-1）：/status 诊断 + client 心跳路由
+      dockSessions,
+      // P1 成本治理：估算账本/软预算 + 会话上下文压力读数
+      spend: spendLedger,
+      usage: { sessionUsage: readSessionUsage },
       // 画布助手 P1（v1.59）：项目记忆 / 参考锚点 / 副驾建议 / 长任务
       copilot: {
         memory: projectMemory,
@@ -633,20 +1098,26 @@ export function apply(ctx: Context) {
   // ============================================================
   // 5) canvas_control 工具
   // ============================================================
-  // 画布对话面板的会话，第一回合先注入一段上下文提示（告诉它「你在画布面板里、
-  // 用 canvas_control 操作画布」）。宿主没有这个事件时只是不注入，画布照常可用。
+  // 旧面板会话（agent-chat.json）仍保留一次性上下文通知；新 dock/preset 会话由下面的
+  // canvas:mode 系统段覆盖，不再重复塞 user 通知（避免前缀变长/双重规则）。
   installCanvasChatInstructions(ctx, chatHub);
   // v1.51：@ 画布节点 → 紧随用户消息的只读快照（任何会话都生效）
   installCanvasNodeReferences(ctx, canvasStore);
   // v1.57：生成事件推送的兜底入口（主动推送失败的批次在这里补给会话）
   installGenerationEventNotices(ctx, generationPush);
-  // v1.59：画布对话每回合带上项目记忆（风格/角色/参数，跨会话不再重新交代）
+  // P0-1：持久画布模式系统段（所有画布会话，含 dock/preset；模型切换/压缩后仍在）
+  installCanvasModeSection(ctx, { isCanvasSession, projectFor: projectForCanvasSession, vision: visionCache });
+  installVisionResolver(ctx, { vision: visionCache, isCanvasSession });
+  // v1.59 / P0-1：画布会话每回合带上项目记忆与进度（统一判定、分开去重、压缩后重注）
   installCanvasProjectMemory(ctx, {
     memory: projectMemory,
     progress: progressStore,
-    hub: chatHub,
     store: canvasStore,
+    isCanvasSession,
+    projectFor: projectForCanvasSession,
   });
+  // P2：上一轮像画布任务却没调 canvas_control → 本轮补一条短提醒（每会话一次）
+  installCanvasToolReminder(ctx, { isCanvasSession, tryFallback: trySimpleAddImagesFallback });
   // v1.59：长任务通知的兜底入口（收口/自动重试没推出去时，下一回合补给会话）
   installCanvasNoticeNotices(ctx, canvasNotices);
 
@@ -654,27 +1125,24 @@ export function apply(ctx: Context) {
     defineTool({
       name: 'canvas_control',
       description:
-        'Operate the active AIFISHER infinite canvas. Usually ONE call is enough: action:"edit" with operations — revision is optional (the host fills it in) and a successful edit returns a compact "snapshot", so no follow-up read. ' +
-        'Inspect only when you must: read returns trimmed nodes (prompt folded to ~240 chars, textTruncated; detail:"full" for the whole text); view:"digest" gives counts/edges/groups/hints without node text; action:"query" slices a big canvas by neighborhood (path self/upstream/downstream/connected, depth 1-3), keyword or type. ' +
-        'Operations (kind): create{ref,type:"Image"|"Video"|"Audio"|"Text",x?,y?,title?,prompt?,text?} — positions are auto-guarded, agent nodes never cover existing ones; update{nodeId,patch}; configure{nodeId,model,parameters}; delete; connect{sourceId,targetId,sourcePort?}; disconnect; group{ref,nodeIds,label}; ungroup; renameGroup; arrange{nodeIds,columns}; duplicate{nodes:[{nodeId,ref}],x?,y?}. ' +
-        'configure is strict: model must exactly match a catalog display name (create a node and read it back, never guess); an undeclared parameter makes the whole edit INVALID; switching model resets omitted advanced parameters, so send model+parameters together. ' +
-        'Storyboard: action:"recipe" with recipe:{name:"shot-list",shots:[{title?,prompt,type?,model?,parameters?}],anchorId?,columns?} expands a whole shot list in one edit; shots are NOT connected to the script node. ' +
-        'Generation is human-authorized: prepareGeneration only yields an awaiting-approval plan; approve is UI-only — never submit or bypass it. When a prepared batch ends, the host posts a 【画布生成事件】 notice here: judge successes with preview + read_image, fix the cause, then prepare again. ' +
-        'Persistence: every mutating edit is followed by a forced save and result.saved is saved|failed|unknown. "failed" means applied but not on disk: tell the user, never resubmit (it would duplicate nodes). ' +
-        'Project state: memory (look/characters/params + anchors), consistency (lock anchors onto shots), assetlibrary (character/scene/prop/style cards), camera (body/lens/focal/aperture appended to prompts, idempotent), progress (10 phases + approved plan, survives sessions), job (read→shots→lock→prepare→retry), intent (brief→shots), crew (multi-agent tasks), review (prompt/format scan), copilot (suggestions). Text nodes: "text" is the body, "prompt" the transform template. ' +
-        'Escape hatch: action:"command" + command{...} sends a full CanvasControl for media (frames/crop/annotate/inspect), workflow (insert/configure), product (upload/replace/download/runWorkflow). runGeneration and budget actions are refused — spending is approved only in the canvas UI. Full contract, error codes, limits: docs/canvas-agent-contract.md.',
+        '操作当前 AIFISHER 无限画布（用户正在编辑的画布）。用户要求看/改画布、建节点、改提示词、出图/出视频/音频、落分镜/资产时用这个工具；纯知识问答不要调用。 ' +
+        '快速路径：models 查模型 → edit 一次合并多步（revision 可省；成功只回本次改动节点，不用再 read 验证）→ prepareGeneration 准备批次（≤20 节点）→ 停手等用户在画布 UI 点「确认本批生成与费用」→ 生成事件后 preview（只有模型支持图像输入才 read_image）→ 失败修原因再准备。 ' +
+        '常用动作：read（默认 30 节点分页 + 精简字段；view:"digest" 摘要；detail:"full" 全文/参数）；query（邻域/关键词）；edit operations=[create,update,configure,delete,connect,disconnect,group,ungroup,renameGroup,arrange,duplicate]；focus；models（type 缺省 Image）；prepareGeneration；cancelTask；tasks；preview；recipe（shot-list 或 canvas-shots/v1→节点/锁连线）；memory/consistency/assetlibrary/camera/intent/crew/progress/spend（估算账本/软预算）/copilot/review；skills/skillLoad（可带 file 读 references）；job；guide；command（media/workflow/product 逃生舱）。 ' +
+        '规则：configure 的 model 必须逐字等于 models 返回的显示名，参数键只来自 models 定义，换模型与参数写进同一次；update 只改 title/prompt/text/x/y；不要塞多余字段，整批会 INVALID；一次 edit 内 ref 唯一。生成只到 prepareGeneration，永不调用/绕过 runGeneration 或预算授权（确认只在画布 UI）。 ' +
+        '错误：看 code/message/hint/expected/example/operationIndex/field，只修对应一处再发；NO_OPEN_CANVAS 请用户先打开画布和项目，不要连续重试；PENDING_BATCH_EXISTS 时不要叠发批次。不确定格式先 action:"guide", name:"overview|edit|read|generation|pipeline|state|job|errors"。 ' +
+        '示例：{"action":"edit","operations":[{"kind":"create","ref":"s1","type":"Image","title":"镜头 1","prompt":"雨夜街口"},{"kind":"configure","nodeId":"s1","model":"模型显示名","parameters":{"aspectRatio":"16:9"}}]} ' +
+        '不确定格式先 action:"guide"；不要猜字段。',
       parameters: {
         action: {
           type: 'string',
           required: true,
           enum: [
-            'read', 'edit', 'undo', 'focus',
-            'assets', 'projects', 'models', 'tasks',
-            'prepareGeneration', 'cancelTask',
-            'skills', 'skillLoad', 'recipe', 'preview',
+            'read', 'edit', 'guide', 'models', 'recipe', 'prepareGeneration', 'cancelTask', 'preview',
+            'tasks', 'undo', 'focus', 'assets', 'projects',
+            'skills', 'skillLoad',
             'memory', 'consistency', 'copilot', 'job',
             'intent', 'review', 'assetlibrary', 'crew',
-            'camera', 'query', 'progress',
+            'camera', 'query', 'progress', 'spend',
             // 逃生舱：media / workflow / product 这类「参数多、用得少、且必须在画布侧
             // 走审批或二次确认」的动作不再伪装成一等参数（v1.70 收敛）——统一走
             // action:"command" + command:{...}，白名单在 canvas/commandMapping.ts。
@@ -689,12 +1157,16 @@ export function apply(ctx: Context) {
         nodeIds: { type: 'array' },
         /** 技能名（skillLoad）、项目/素材搜索词（projects/assets）。 */
         name: { type: 'string' },
+        /** skillLoad 的可选参考文件（只接受 references/ 下的相对路径，如 references/contract-canvas.md）。 */
+        file: { type: 'string' },
         /** undo 的操作号（edit 的返回里有）。 */
         operationId: { type: 'string' },
-        /** models 动作要查询的节点类型。 */
-        type: { type: 'string' },
-        /** 分页游标（projects/assets）。 */
+        /** models 动作要查询的节点类型（缺省 Image；大小写/小写别名都认）。 */
+        type: { type: 'string', enum: ['Image', 'Video', 'Audio', 'Text', 'image', 'video', 'audio', 'text'] },
+        /** 分页游标（read/projects/assets）。 */
         offset: { type: 'number' },
+        /** read 的节点分页大小（默认 30，最大 200）。 */
+        limit: { type: 'number' },
         /**
          * read 的详细程度：默认 summary（节点正文截到约 240 字，省上下文）；
          * full 原样返回全文（要改长文/剧本时才用）。
@@ -776,6 +1248,13 @@ export function apply(ctx: Context) {
          */
         progress: { type: 'object', additionalProperties: true },
         /**
+         * 项目级生成估算账本/软预算（P1）：
+         *   { op:"summary" } | { op:"entries", entries? }
+         *   | { op:"set-budget", budgetCny } | { op:"clear-budget" }
+         * 只估算、只告警；不是费用授权入口。
+         */
+        spend: { type: 'object', additionalProperties: true },
+        /**
          * 逃生舱（配合 action:"command"）：直接给一条完整画布指令
          * （canvasControlProtocol 的 CanvasControl），例如
          *   { action:"media", revision, nodeId, operation:"frames", times:[1.5, 8] }
@@ -807,6 +1286,7 @@ export function apply(ctx: Context) {
         // 工具调用来自哪个会话（用于多会话时定位画布页面；取不到就回退最近活跃的画布）
         const sessionId = (exec as { agent?: { session?: { id?: string } } } | undefined)?.agent
           ?.session?.id;
+        const callingAgent = (exec as { agent?: unknown } | undefined)?.agent;
         /**
          * 技能目录的项目层要扫哪个目录：**发起调用的那个会话的工作目录**。
          *
@@ -899,22 +1379,22 @@ export function apply(ctx: Context) {
             const response: Record<string, unknown> = {
               ...(editResult ?? {}),
               recipe: {
-                name: 'shot-list',
+                name: planned.schema ?? 'shot-list',
                 shots: planned.count,
                 placed: planned.placed as unknown as ToolJson,
                 anchorFound: planned.anchorFound,
+                ...(planned.schema ? { schema: planned.schema } : {}),
+                ...(planned.style ? { style: planned.style } : {}),
+                ...(planned.locks ? { locks: planned.locks as unknown as ToolJson } : {}),
+                ...(planned.locksPlaced ? { locksPlaced: planned.locksPlaced as unknown as ToolJson } : {}),
+                ...(planned.warnings.length > 0 ? { warnings: planned.warnings as unknown as ToolJson } : {}),
+                ...(planned.warnings.length > 0
+                  ? { hint: 'recipe 有 warnings；请把标题/类型/缺失锚点的修正告诉用户，不要无视。' }
+                  : {}),
               },
             };
             // 与 edit 分支同一条纪律：展开完立刻落盘，别等画布那 1.2s 防抖。
             const savePromise = flushCanvasSave(targetSessionId, editResult?.revision);
-            try {
-              const snapshot = (await bridge.request({ action: 'read' }, { sessionId: targetSessionId })) as unknown;
-              if (snapshot && typeof snapshot === 'object') {
-                response.snapshot = summarizeCanvasRead(snapshot, { maxTextChars: 160 }) as unknown as ToolJson;
-              }
-            } catch {
-              /* 快照失败不影响 recipe 结果 */
-            }
             const saved = await savePromise;
             if (saved) response.saved = saved;
             return { ok: true, response };
@@ -928,21 +1408,69 @@ export function apply(ctx: Context) {
           }
         };
 
+        // guide：按 topic 读使用手册（长尾参数/错误规则，不再塞进工具描述）
+        if (args.action === 'guide') {
+          const lookup = guideText(typeof args.name === 'string' ? args.name : undefined);
+          if ('error' in lookup) {
+            return {
+              ok: false,
+              code: 'UNKNOWN_GUIDE',
+              action: 'guide',
+              message: lookup.error,
+              topics: guideTopics() as unknown as ToolJson,
+              hint: 'name 取 overview/edit/read/generation/pipeline/state/job/errors；缺省 overview。',
+            };
+          }
+          return {
+            ok: true,
+            action: 'guide',
+            topic: lookup.topic,
+            text: lookup.text,
+          };
+        }
+
         // skills: 列出 DSH 当前已装技能（与画布 UI 调 /api/aifisher/skills 同源）
+        // P0 输出裁剪：默认只回 name + 80 字 description；detail:"full" 才回完整元数据。
+        // P1：返回 references/ 顶层清单（path+bytes）；name 可只查一个技能。
         if (args.action === 'skills') {
           try {
-            const list = await skillsCatalog.list(skillsCwd);
+            const requestedName = typeof args.name === 'string' ? args.name.trim() : '';
+            const list = (await skillsCatalog.list(skillsCwd)).filter(
+              (s) => !requestedName || s.name === requestedName,
+            );
+            const full = (args as { detail?: unknown }).detail === 'full';
+            const skills = await Promise.all(
+              list.map(async (s) => {
+                let references: Array<{ path: string; bytes: number }> = [];
+                try {
+                  references = await skillsCatalog.listReferences(s.name, skillsCwd);
+                } catch {
+                  references = [];
+                }
+                return full
+                  ? {
+                      name: s.name,
+                      description: s.description,
+                      whenToUse: s.whenToUse,
+                      source: s.source,
+                      provider: s.provider,
+                      references,
+                    }
+                  : {
+                      name: s.name,
+                      description:
+                        s.description.length > 80
+                          ? `${s.description.slice(0, 80)}…`
+                          : s.description,
+                      references,
+                    };
+              }),
+            );
             return {
               ok: true,
               cwd: skillsCwd ?? null,
-              skills: list.map((s) => ({
-                name: s.name,
-                description: s.description,
-                whenToUse: s.whenToUse,
-                source: s.source,
-                provider: s.provider,
-              })),
-            };
+              skills,
+            } as unknown as { ok: boolean } & Record<string, ToolJson>;
           } catch (e) {
             return {
               ok: false,
@@ -952,16 +1480,69 @@ export function apply(ctx: Context) {
           }
         }
 
-        // skillLoad: 取某个技能的完整 SKILL.md 正文（name 必填）
+        // skillLoad: 取某个技能的完整 SKILL.md 正文；带 file 时只读 references/ 下那个文件。
         if (args.action === 'skillLoad') {
           const name = typeof args.name === 'string' ? args.name : '';
           if (!name) {
-            return { ok: false, code: 'MISSING_NAME', message: 'skillLoad 需要 name 参数。' };
+            return {
+              ok: false,
+              code: 'MISSING_NAME',
+              message: 'skillLoad 需要 name 参数。',
+              hint: '先用 action:"skills" 看技能名；例如 {"action":"skillLoad","name":"canvas-film-pipeline"}。',
+            };
           }
           try {
             const def = await skillsCatalog.get(name, skillsCwd);
             if (!def) {
-              return { ok: false, code: 'NOT_FOUND', message: `技能 "${name}" 不存在。` };
+              return {
+                ok: false,
+                code: 'NOT_FOUND',
+                message: `技能 "${name}" 不存在。`,
+                hint: '先用 action:"skills" 看当前可用的技能名。',
+              };
+            }
+            const file = (args as { file?: unknown }).file;
+            if (file !== undefined && file !== null && file !== '') {
+              if (typeof file !== 'string') {
+                return {
+                  ok: false,
+                  code: 'SKILL_FILE_INVALID',
+                  action: 'skillLoad',
+                  message: 'file 必须是字符串（references/ 下的相对路径）。',
+                };
+              }
+              const read = await skillsCatalog.readFile(name, file, skillsCwd);
+              if (!read.ok) {
+                return {
+                  ok: false,
+                  code: read.code,
+                  action: 'skillLoad',
+                  message: read.error,
+                  hint: 'file 只能写 references/ 下的相对路径（例如 references/contract-canvas.md），大小上限 80K。',
+                  ...(read.bytes !== undefined ? { bytes: read.bytes } : {}),
+                  ...(read.limit !== undefined ? { limit: read.limit } : {}),
+                };
+              }
+              return {
+                ok: true,
+                action: 'skillLoad',
+                skill: {
+                  name: def.name,
+                  description: def.description,
+                  source: def.source,
+                  provider: def.provider,
+                  file: read.path,
+                  path: read.absolutePath,
+                  bytes: read.bytes,
+                  content: read.content,
+                },
+              };
+            }
+            let references: Array<{ path: string; bytes: number }> = [];
+            try {
+              references = await skillsCatalog.listReferences(name, skillsCwd);
+            } catch {
+              references = [];
             }
             return {
               ok: true,
@@ -973,6 +1554,7 @@ export function apply(ctx: Context) {
                 provider: def.provider,
                 path: def.path,
                 content: def.content ?? '',
+                references,
               },
             };
           } catch (e) {
@@ -1069,12 +1651,26 @@ export function apply(ctx: Context) {
               };
             });
             const files = collectPreviewFiles(merged, (url) => mediaStore.localPathForUrl(url));
+            let vision: CanvasVision = 'unknown';
+            if (sessionId) {
+              try {
+                vision = await visionCache.resolveForSession(sessionId, callingAgent);
+              } catch {
+                vision = 'unknown';
+              }
+            }
+            const imageHint =
+              vision === 'supported'
+                ? '本模型支持图像输入：图片可用 read_image 打开 media[].path 自评。'
+                : vision === 'unsupported'
+                  ? '本模型未声明图像输入：不要调用 read_image；把 media[].path 与结果交给用户确认。'
+                  : '仅当当前模型支持图像输入时才用 read_image 打开 media[].path；若报 MODEL_DOES_NOT_SUPPORT_IMAGES，把路径交给用户确认。';
             return {
               ok: true,
               action: 'preview',
               result: {
                 nodes: files,
-                hint: '图片用 read_image 打开 media[].path 自评；视频/音频先看 path，需要画面时用 media 动作截帧。preview 不改画布。',
+                hint: `${imageHint}视频/音频先看 path，需要画面时用 action:"command" 的 media 截帧。preview 不改画布。`,
               } as unknown as ToolJson,
             };
           } catch (error) {
@@ -1129,7 +1725,9 @@ export function apply(ctx: Context) {
             return { ok: false, code: 'NO_PROJECT', message: '画布没有打开项目，无法读写摄影参数。' };
           }
           const input = ((args as { camera?: unknown }).camera ?? {}) as Record<string, unknown>;
-          const op = typeof input.op === 'string' ? input.op : 'list';
+          const rawOp = typeof input.op === 'string' ? input.op : 'list';
+          // P0 兼容：read 是 list 的别名（旧提示/模型的常见写法）。
+          const op = rawOp === 'read' ? 'list' : rawOp;
           try {
             if (op === 'list') {
               const config = cameraStore.get(projectId);
@@ -1354,6 +1952,63 @@ export function apply(ctx: Context) {
             return {
               ok: false,
               code: 'PROGRESS_FAILED',
+              message: error instanceof Error ? error.message : String(error),
+            };
+          }
+        }
+
+        if (args.action === 'spend') {
+          const projectId = activeProjectId();
+          if (!projectId) {
+            return { ok: false, code: 'NO_PROJECT', message: '画布没有打开项目，无法读取生成账本。' };
+          }
+          const input = ((args as { spend?: unknown }).spend ?? {}) as Record<string, unknown>;
+          const op = typeof input.op === 'string' ? input.op : 'summary';
+          try {
+            if (op === 'set-budget') {
+              const saved = spendLedger.setBudget(projectId, input.budgetCny);
+              if (!saved.ok) {
+                return { ok: false, code: 'INVALID', action: 'spend', message: saved.error };
+              }
+              return {
+                ok: true,
+                action: 'spend',
+                result: {
+                  budgetCny: saved.budgetCny,
+                  summary: spendLedger.summarize(projectId, { entries: 8 }),
+                } as unknown as ToolJson,
+              };
+            }
+            if (op === 'clear-budget') {
+              const saved = spendLedger.setBudget(projectId, null);
+              if (!saved.ok) {
+                return { ok: false, code: 'INVALID', action: 'spend', message: saved.error };
+              }
+              return {
+                ok: true,
+                action: 'spend',
+                result: {
+                  budgetCny: null,
+                  summary: spendLedger.summarize(projectId, { entries: 8 }),
+                } as unknown as ToolJson,
+              };
+            }
+            if (op === 'summary' || op === 'entries') {
+              const entriesRaw = Number(input.entries);
+              const entries = op === 'entries'
+                ? Number.isFinite(entriesRaw) && entriesRaw > 0 ? Math.min(50, Math.trunc(entriesRaw)) : 30
+                : Number.isFinite(entriesRaw) && entriesRaw > 0 ? Math.min(50, Math.trunc(entriesRaw)) : 10;
+              return {
+                ok: true,
+                action: 'spend',
+                result: spendLedger.summarize(projectId, { entries }) as unknown as ToolJson,
+              };
+            }
+            return { ok: false, code: 'INVALID', action: 'spend', message: `未知 op：${op}（summary/entries/set-budget/clear-budget）。` };
+          } catch (error) {
+            return {
+              ok: false,
+              code: 'SPEND_FAILED',
               message: error instanceof Error ? error.message : String(error),
             };
           }
@@ -1674,6 +2329,71 @@ export function apply(ctx: Context) {
           const projectId = activeProjectId();
           const memory = projectId ? projectMemory.get(projectId) : null;
           const input = (args as { intent?: unknown }).intent;
+          const intentRecord = isPlainObject(input) ? input : null;
+          const op = (() => {
+            const value = intentRecord?.op;
+            return typeof value === 'string' ? value : 'compile';
+          })();
+          /**
+           * P1：intent 也直接吃 canvas-shots/v1 块（或 shots 为对象数组的块）。
+           * compile 校验并回显规范化的 warnings；apply 直接交给 recipe 展开（含 locks→connect）。
+           */
+          const shotsBlock =
+            intentRecord &&
+            (intentRecord.schema === 'canvas-shots/v1' ||
+              (Array.isArray(intentRecord.shots) && intentRecord.shots.some((item) => isPlainObject(item))));
+          if (shotsBlock) {
+            const preview = buildShotListRecipe(intentRecord, []);
+            if ('error' in preview) {
+              return { ok: false, code: 'INVALID', action: 'intent', message: preview.error };
+            }
+            const blockPlan = {
+              brief: typeof intentRecord.brief === 'string' ? intentRecord.brief : '',
+              shots: Array.isArray(intentRecord.shots) ? intentRecord.shots : [],
+              count: preview.count,
+              locks: Array.isArray(intentRecord.locks) ? intentRecord.locks : [],
+              style: typeof intentRecord.style === 'string' ? intentRecord.style : '',
+              columns: Number.isFinite(Number(intentRecord.columns))
+                ? Math.max(1, Math.min(6, Math.trunc(Number(intentRecord.columns))))
+                : 3,
+              schema: 'canvas-shots/v1',
+              warnings: preview.warnings,
+              notes: ['按 canvas-shots/v1 直接解析；未调用意图编译器。'],
+              missing: [],
+            } as unknown as ToolJson;
+            if (op !== 'apply') {
+              return {
+                ok: true,
+                action: 'intent',
+                result: {
+                  plan: blockPlan,
+                  hint: 'op:"compile" 只返回校验结果；确认后用 op:"apply" 展开节点（含 locks→connect）。',
+                } as unknown as ToolJson,
+              };
+            }
+            const expansion = await expandShotList(intentRecord, sessionId);
+            if (!expansion.ok) {
+              return {
+                ok: false,
+                code: expansion.code,
+                action: 'intent',
+                message: expansion.message,
+                ...(expansion.response ? { result: expansion.response as unknown as ToolJson } : {}),
+              };
+            }
+            if (sessionId && typeof expansion.response.operationId === 'string') {
+              chatHub.noteCanvasAction(sessionId, {
+                action: 'recipe',
+                ok: true,
+                operationId: expansion.response.operationId,
+              });
+            }
+            return {
+              ok: true,
+              action: 'intent',
+              result: { plan: blockPlan, ...expansion.response } as unknown as ToolJson,
+            };
+          }
           const compiled = compileIntent(input, {
             style: memory?.entries.filter((entry) => entry.kind === 'style').map((entry) => entry.text),
             characters: memory?.entries.filter((entry) => entry.kind === 'character').map((entry) => entry.text),
@@ -1685,10 +2405,6 @@ export function apply(ctx: Context) {
           }
           const plan = compiled.plan;
           const planJson = plan as unknown as ToolJson;
-          const op = (() => {
-            const value = (input as { op?: unknown } | null)?.op;
-            return typeof value === 'string' ? value : 'compile';
-          })();
           if (op !== 'apply') {
             return {
               ok: true,
@@ -1753,7 +2469,11 @@ export function apply(ctx: Context) {
               uncovered: coverage.uncovered,
               resolvePath: (url) => mediaStore.localPathForUrl(url)?.path ?? null,
             });
-            const reportJson = { ...report, coverage } as unknown as ToolJson;
+            // P0 输出裁剪：最多回 20 条节点问题，summary 保留全量计数。
+            const reportJson = trimReviewReport({
+              ...report,
+              coverage,
+            }) as unknown as ToolJson;
             if (op !== 'fix' && input.apply !== true) {
               return {
                 ok: true,
@@ -2058,17 +2778,104 @@ export function apply(ctx: Context) {
         // ----------------------------------------------------------
         // 其余动作交给画布：host 把指令长轮询下发，画布内 controlExecutor 执行后回执
         // ----------------------------------------------------------
-        const command = buildCanvasCommand(args as unknown as CanvasToolArgs);
-        if (typeof command === 'string') {
-          return { ok: false, code: 'NEED_COMMAND', message: command };
+        const built = buildCanvasCommand(args as unknown as CanvasToolArgs);
+        if (typeof built === 'string') {
+          return commandFailure(String(args.action), built) as unknown as {
+            ok: boolean;
+          } & Record<string, ToolJson>;
         }
+        const command = built;
         /**
          * 真正下发的动作名：action:"command" 时取 command.action（media/workflow/product…），
          * 后面的「改完要落盘」「返回快照」都按它判断，而不是按外层那个 'command' 占位符。
          */
         const effectiveAction =
           typeof command.action === 'string' ? command.action : String(args.action);
+        /** edit 的已校验 operations（给预读/落位/改动回执共用）。 */
+        let editOperations: unknown[] = [];
+        /** 编辑前 read 的结果（只用于 ungroup 的组成员回执；其余不保留全文）。 */
+        let preEditSnapshot: unknown;
+        /** prepareGeneration 的批前预估/软预算告警（P1）。 */
+        let spendExtra: Record<string, unknown> | undefined;
         try {
+          // P0-b：edit 结构预校验（operationIndex/field/expected/example），别等画布回裸 INVALID。
+          if (command.action === 'edit') {
+            const validation = validateEditOperations(command.operations);
+            if (!validation.ok) {
+              return { ok: false, code: 'INVALID', action: 'edit', ...validation.issue };
+            }
+            command.operations = validation.operations;
+            editOperations = validation.operations;
+          }
+
+          // P0-b：prepareGeneration 预检（>20 / 已有同批 / 已有异批），避免叠发与无用往返。
+          if (command.action === 'prepareGeneration') {
+            const nodeIds = Array.isArray(command.nodeIds)
+              ? command.nodeIds.filter(
+                  (id): id is string => typeof id === 'string' && id.length > 0,
+                )
+              : [];
+            if (nodeIds.length > 20) {
+              return {
+                ok: false,
+                code: 'TOO_MANY_NODES',
+                action: 'prepareGeneration',
+                message: `一批最多准备 20 个节点，收到 ${nodeIds.length} 个。`,
+                count: nodeIds.length,
+                max: 20,
+                hint: '拆成两批准备，或先用 recipe 落节点，再分批 prepareGeneration。',
+              };
+            }
+            const projectId = activeProjectId();
+            if (projectId) {
+              const openPlans = generationPlans
+                .list(projectId)
+                .filter(
+                  (plan) =>
+                    plan.state === 'running' ||
+                    (plan.state === 'pending' && plan.expiresAt > Date.now()),
+                );
+              const wanted = new Set(nodeIds);
+              const same = openPlans.find((plan) => {
+                const existing = plan.items.map((item) => item.nodeId);
+                return (
+                  existing.length === wanted.size &&
+                  existing.every((id) => wanted.has(id))
+                );
+              });
+              if (same) {
+                return {
+                  ok: true,
+                  action: 'prepareGeneration',
+                  reused: true,
+                  result: {
+                    reused: true,
+                    planId: same.id,
+                    state: same.state,
+                    revision: same.revision,
+                    nodeIds: [...wanted],
+                    expiresAt: same.expiresAt,
+                    hint: '这批节点已经有待确认/运行中的批次，直接复用现有回执；请用户在画布 UI 确认，不要重复准备。',
+                  } as unknown as ToolJson,
+                };
+              }
+              if (openPlans.length > 0) {
+                const plan = openPlans[0];
+                return {
+                  ok: false,
+                  code: 'PENDING_BATCH_EXISTS',
+                  action: 'prepareGeneration',
+                  planId: plan.id,
+                  state: plan.state,
+                  nodeIds: plan.items.map((item) => item.nodeId),
+                  message: `项目里已有待确认/运行中的批次（${plan.id}），结束前不能再叠新批次。`,
+                  hint: '先让用户确认/等待现有批次结束，或改用已有批次；不要原样重发 prepareGeneration。',
+                  retryable: true,
+                };
+              }
+            }
+          }
+
           /**
            * v1.52：edit 允许不带 revision —— host 先自己读一次补上。
            *
@@ -2078,23 +2885,35 @@ export function apply(ctx: Context) {
            *
            * v1.53：edit 里含 create 时，这一次 read 顺便用于**落位避让**
            * （见 canvas/nodePlacement.ts）—— 新节点不会盖在已有节点上面。
+           * P0：undo/prepareGeneration/cancelTask 也走同一套自动补 revision。
            */
-          if (command.action === 'edit') {
-            const operations = Array.isArray(command.operations)
-              ? (command.operations as unknown[])
-              : [];
-            const needsPlacement = operations.some(
+          const AUTO_REVISION_ACTIONS = new Set(['edit', 'undo', 'prepareGeneration', 'cancelTask']);
+          const needsPlacement =
+            command.action === 'edit' &&
+            editOperations.some(
               (operation) =>
                 operation !== null &&
                 typeof operation === 'object' &&
                 (operation as { kind?: unknown }).kind === 'create',
             );
-            if (typeof command.revision !== 'string' || needsPlacement) {
-              let readResult: { revision?: unknown; nodes?: unknown } | null = null;
+          const needsUngroupRead =
+            command.action === 'edit' &&
+            editOperations.some(
+              (operation) =>
+                operation !== null &&
+                typeof operation === 'object' &&
+                (operation as { kind?: unknown }).kind === 'ungroup',
+            );
+          if (
+            AUTO_REVISION_ACTIONS.has(effectiveAction) &&
+            (typeof command.revision !== 'string' || needsPlacement || needsUngroupRead)
+          ) {
+              let readResult: { revision?: unknown; nodes?: unknown; groups?: unknown } | null = null;
               try {
                 readResult = (await bridge.request({ action: 'read' }, { sessionId })) as {
                   revision?: unknown;
                   nodes?: unknown;
+                  groups?: unknown;
                 } | null;
               } catch (error) {
                 // 已带 revision 时，落位读失败不该阻塞编辑本身（画布仍会校验 revision）。
@@ -2107,18 +2926,21 @@ export function apply(ctx: Context) {
                   return {
                     ok: false,
                     code: 'NEED_REVISION',
-                    message: '画布没有返回 revision，无法补全 edit；请先 action:"read" 再重试。',
+                    action: effectiveAction,
+                    message: `画布没有返回 revision，无法补全 ${effectiveAction}；请先 action:"read" 再重试。`,
+                    hint: '先调用 canvas_control action:"read"（或直接带 revision）再重试一次。',
                   };
               }
               if (needsPlacement && readResult) {
                 const nodes = Array.isArray(readResult.nodes) ? readResult.nodes : [];
                 command.operations = placeCreateOperations(
-                  operations,
+                  editOperations,
                   nodes as CanvasPlacementNode[],
                 );
+                editOperations = Array.isArray(command.operations) ? command.operations : editOperations;
               }
+              if (needsUngroupRead && readResult) preEditSnapshot = readResult;
             }
-          }
 
           const result = (await bridge.request(command, { sessionId })) as
             | { ok?: unknown; code?: unknown }
@@ -2138,10 +2960,9 @@ export function apply(ctx: Context) {
               : null;
 
           /**
-           * v1.52：edit 成功回带精简快照 —— 模型不用再 read 验证（再省一次往返）。
+           * edit 成功回执（P0 输出裁剪）：只回本次改动节点，不再回全量快照。
            *
-           * 快照只是「省一次工具调用」的便利：读失败（画布恰好在忙/超时）不能让已经
-           * 成功的 edit 变成失败，所以整段吞掉异常。
+           * 读失败（画布恰好在忙/超时）不能让已经成功的 edit 变成失败，所以整段吞掉异常。
            */
           if (
             effectiveAction === 'edit' &&
@@ -2152,9 +2973,16 @@ export function apply(ctx: Context) {
             try {
               const snapshot = (await bridge.request({ action: 'read' }, { sessionId })) as unknown;
               if (snapshot && typeof snapshot === 'object') {
-                (result as Record<string, unknown>).snapshot = summarizeCanvasRead(snapshot, {
-                  maxTextChars: 160,
-                });
+                const touched = collectTouchedIds(
+                  editOperations,
+                  (result as { created?: unknown }).created,
+                  preEditSnapshot,
+                );
+                (result as Record<string, unknown>).snapshot = summarizeEditSnapshot(
+                  snapshot,
+                  touched,
+                  (result as { revision?: unknown }).revision,
+                );
               }
             } catch {
               /* 快照失败不影响 edit 结果 */
@@ -2175,13 +3003,74 @@ export function apply(ctx: Context) {
           // 画布明确拒绝（revision 冲突 / NOT_FOUND / 指令无效…）时，把失败提到工具顶层，
           // 让模型一眼看到 ok:false，而不是埋在 result 里被忽略。
           if (result && typeof result === 'object' && result.ok === false) {
-            return {
+            const code = typeof result.code === 'string' ? result.code : 'CANVAS_REJECTED';
+            const failure: Record<string, unknown> = {
               ok: false,
-              code: typeof result.code === 'string' ? result.code : 'CANVAS_REJECTED',
+              code,
               action: effectiveAction,
-              message: `画布拒绝了这次操作：${String(result.code ?? 'CANVAS_REJECTED')}。`,
+              message: `画布拒绝了这次操作：${code}。`,
               result: result as unknown as ToolJson,
             };
+            if (effectiveAction === 'edit') {
+              failure.opKinds = operationKinds(editOperations);
+              failure.hint =
+                code === 'CONFLICT'
+                  ? '画布在此期间被改过：重新 read 拿最新 revision，检查目标节点仍在后再发。'
+                  : code === 'INVALID'
+                    ? '结构校验已通过但画布仍拒绝：多半是模型名/参数键与 models 返回不一致，或目标节点在生成中/不存在。先查 models 与节点状态，必要时先 guide name:"edit"。'
+                    : '按 code 处理；不要原样重发同一批 operations。';
+              if (typeof (result as { revision?: unknown }).revision === 'string') {
+                failure.revision = (result as { revision: string }).revision;
+              }
+            }
+            if (code === 'NO_OPEN_CANVAS') {
+              failure.hint = '请在画布面板里打开一个项目后再重试；不要连续重试。';
+              failure.retryable = false;
+              failure.next = '请用户先打开画布并打开项目，再重试。';
+            }
+            return failure as unknown as { ok: boolean } & Record<string, ToolJson>;
+          }
+          // P1：批前预估 + 软预算告警（估算账本，不拦截、不授权）。
+          if (
+            effectiveAction === 'prepareGeneration' &&
+            result &&
+            typeof result === 'object' &&
+            result.ok !== false
+          ) {
+            const planId = (result as { generationPlanId?: unknown }).generationPlanId;
+            const projectId = activeProjectId();
+            if (typeof planId === 'string' && planId && projectId) {
+              const plan = generationPlans.get(planId);
+              const entry = plan ? spendLedger.recordPlan(plan) : null;
+              const summary = spendLedger.summarize(projectId, { entries: 5 });
+              spendExtra = {
+                planId,
+                batchEstimatedCny: entry ? entry.estimatedCny : null,
+                unknownItems: entry?.unknownItems ?? 0,
+                budgetCny: summary.budgetCny,
+                spentCny: summary.spentCny,
+                pendingCny: summary.pendingCny,
+                committedCny: summary.committedCny,
+                remainingCny: summary.remainingCny,
+                overBudget: summary.overBudget,
+                warnings: summary.warnings,
+                hint: '批前预估来自本地价目表（未知模型计入 unknownItems）；这是估算账本，不是供应商账单。确认与费用授权仍只在画布 UI。',
+              };
+            }
+          }
+          // P0 输出裁剪：models 的参数 JSON 限 ~1.2K 字符（只影响回给模型的回执）。
+          if (
+            effectiveAction === 'models' &&
+            result &&
+            typeof result === 'object' &&
+            Array.isArray((result as { models?: unknown }).models)
+          ) {
+            const record = result as { models: Array<Record<string, unknown>> };
+            record.models = record.models.map((model) =>
+              typeof model.parameters === 'string' && model.parameters.length > 1_200
+                ? { ...model, parameters: `${model.parameters.slice(0, 1_200)}…` }
+                : model,
+            );
           }
           // read 默认减重（正文截断 + 提示 detail:"full"）；detail:"full" 原样返回；
           // view:"digest" 走项目摘要（不含正文，带统计与 hints）。
@@ -2251,9 +3140,31 @@ export function apply(ctx: Context) {
               /* 摘要补充失败不影响 digest 本身 */
             }
           }
+          const requestedModelType = (args as { type?: unknown }).type;
+          const normalizedModelType = normalizeModelType(
+            requestedModelType === undefined || requestedModelType === null || requestedModelType === ''
+              ? 'Image'
+              : requestedModelType,
+          );
+          const modelNote =
+            effectiveAction !== 'models'
+              ? undefined
+              : requestedModelType === undefined ||
+                  requestedModelType === null ||
+                  requestedModelType === ''
+                ? 'type 未指定，已按 Image 查询。'
+                : typeof requestedModelType === 'string' &&
+                    normalizedModelType &&
+                    requestedModelType !== normalizedModelType
+                  ? `type "${requestedModelType}" 已归一化为 "${normalizedModelType}"。`
+                  : undefined;
+          const readOffset = Number((args as { offset?: unknown }).offset);
+          const readLimit = Number((args as { limit?: unknown }).limit);
           return {
             ok: true,
             action: effectiveAction,
+            ...(modelNote ? { note: modelNote } : {}),
+            ...(spendExtra ? { spend: spendExtra as unknown as ToolJson } : {}),
             // 落盘结果：saved / failed / unknown（见 flushCanvasSave 的注释）。
             // 画布已经改好了才走到这里，所以 ok 仍是 true；`saved:false` 是在告诉模型
             // 「看着改成功了，但盘上没有」——这句话以前没人说得出来。
@@ -2268,6 +3179,8 @@ export function apply(ctx: Context) {
             result: summarizeCanvasRead(result, {
               full: detail === 'full',
               digest: view === 'digest',
+              ...(Number.isFinite(readOffset) && readOffset > 0 ? { offset: readOffset } : {}),
+              ...(Number.isFinite(readLimit) && readLimit > 0 ? { limit: readLimit } : {}),
               ...(digestExtra ? { digestExtra } : {}),
             }) as unknown as ToolJson,
           };
@@ -2278,7 +3191,11 @@ export function apply(ctx: Context) {
             code,
             message: error instanceof Error ? error.message : String(error),
             ...(code === 'NO_OPEN_CANVAS'
-              ? { hint: '请在 DSH 侧边栏点开「无限画布」面板，并在画布里新建或打开一个项目，然后重试。' }
+              ? {
+                  hint: '请在 DSH 侧边栏点开「无限画布」面板，并在画布里新建或打开一个项目，然后重试。',
+                  retryable: false,
+                  next: '请用户先打开画布并打开项目，再重试；不要连续重试。',
+                }
               : {}),
           };
         }
@@ -2302,7 +3219,7 @@ export {
 export { buildCopilotSuggestions, copilotSummary } from './canvas/copilot';
 export type { CopilotSuggestion } from './canvas/copilot';
 export { compileIntent, splitBrief, distributeBeats } from './canvas/intent';
-export { planPromptFixes, probeImageFile, reviewCanvas } from './canvas/review';
+export { planPromptFixes, probeImageFile, reviewCanvas, trimReviewReport } from './canvas/review';
 export { planCrew, receiveCrew } from './canvas/crew';
 // v1.69（P3）：摄影参数 / 定向查询 / 创作进度的纯函数出口（回归直接 import 产物）
 export {
@@ -2369,3 +3286,63 @@ export {
 // 画布的 `@图1` 落到 node.prompt 是 `{image1}`，上游只承诺 `<Picture n>`；
 // 而且这套工作流没有「首帧」参数，选首帧只能在提示词里点名。回归直接 import 验这两件事。
 export { applyH3FrameCue, canonicalizeH3PictureMentions } from './generation/cloudChannels';
+// v1.146：百炼 Qwen-Image（异步文生图 3.0/2.1 系列）纯函数出口 ——
+// 回归直接 import 产物验「size=宽*高 替代 aspect_ratio/resolution、n 夹 1–6、content 只一个 text」。
+export {
+  isQwenImageAsyncModel,
+  qwenImageCount,
+  qwenImageSize,
+  dashscopeImageProfile,
+} from './generation/cloudChannels';
+// v1.147：百炼万相3.0 视频（wan3.0-video / -prime）纯函数出口 ——
+// 回归直接 import 产物验「media[].type 首帧/尾帧/参考图、resolution 大写 P、audio 开关」。
+export { isWan3VideoModel, wan3VideoProfile, dashscopeVideoPath } from './generation/cloudChannels';
+// P0（2026-12-15）：画布在场 / 输出裁剪 / 参数错误治理的纯函数出口。
+export {
+  CANVAS_ACTIONS,
+  GUIDE_TOPICS,
+  actionSpec,
+  actionNames,
+  guideTopicNames,
+} from './canvas/actionCatalog';
+export type { CanvasActionSpec, GuideTopic } from './canvas/actionCatalog';
+export { guideText, guideTopics } from './canvas/guide';
+export {
+  CANVAS_MODE_ORDER,
+  CANVAS_MODE_SECTION,
+  buildCanvasModeText,
+  createVisionCache,
+} from './canvas/canvasMode';
+export { DOCK_PRESENCE_TTL_MS, createCanvasSessions } from './canvas/canvasSessions';
+export {
+  collectTouchedIds,
+  operationKinds,
+  validateEditOperations,
+  EDIT_OPERATION_KINDS,
+} from './canvas/editDiagnostics';
+export {
+  DIGEST_NODE_LIMIT,
+  READ_NODE_LIMIT,
+  compactCanvasNode,
+  summarizeCanvasRead,
+  summarizeEditSnapshot,
+} from './canvas/readSummary';
+export {
+  GENERATION_EVENT_MAX_CHARS,
+  formatGenerationBatch,
+} from './canvas/generationEvents';
+export { normalizeModelType } from './canvas/commandMapping';
+export {
+  CANVAS_TOOL_REMINDER,
+  isCanvasIntentText,
+  parseSimpleAddImages,
+  previousTurnInfo,
+  shouldRemindCanvasTool,
+} from './canvas/canvasReminder';
+export { createSpendLedger } from './canvas/spendLedger';
+export { buildShotListRecipe } from './canvas/recipe';
+export {
+  MAX_SKILL_REFERENCES,
+  SKILL_FILE_LIMIT_BYTES,
+  normalizeSkillReferencePath,
+} from './skills/skillsRouter';

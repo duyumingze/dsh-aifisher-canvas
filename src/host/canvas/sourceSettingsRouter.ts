@@ -41,6 +41,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { readJsonBody, sendJson } from '../http/httpUtil';
+import { assertPublicHttpUrl, publicFetch } from '../http/urlGuard';
 import {
   AUDIO_MODELS,
   IMAGE_MODELS,
@@ -137,7 +138,8 @@ async function writeKeys(dataDir: string, keys: Record<string, string>): Promise
   mkdirSync(dataDir, { recursive: true });
   const file = keysPath(dataDir);
   const tmp = `${file}.tmp`;
-  await writeFile(tmp, JSON.stringify(keys, null, 2), 'utf8');
+  // 这里存的是 ARK_API_KEY 等密钥：POSIX 上只给本人读写
+  await writeFile(tmp, JSON.stringify(keys, null, 2), { encoding: 'utf8', mode: 0o600 });
   await rename(tmp, file);
 }
 
@@ -467,41 +469,30 @@ function channelBlocks(channels: readonly CloudChannel[]): Record<string, unknow
   });
 }
 
-/** 私网/环回地址不探测（避免把 host 变成内网探针）。 */
-function isPrivateHost(hostname: string): boolean {
-  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
-  if (host === 'localhost' || host.endsWith('.localhost')) return true;
-  if (host === '::1' || host === '0.0.0.0') return true;
-  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
-  if (!v4) return false;
-  const [a, b] = [Number(v4[1]), Number(v4[2])];
-  if (a === 127 || a === 10 || a === 0) return true;
-  if (a === 192 && b === 168) return true;
-  if (a === 172 && b >= 16 && b <= 31) return true;
-  if (a === 169 && b === 254) return true;
-  return false;
-}
-
 /**
  * 网络素材是否还在（上游用它清理过期的 networkUrl）。
  * 判定原则与前端一致：**只有明确的「不存在」才回 false**，
  * 网络错误 / 超时 / 私网地址一律回 true（不能让不确定把用户的素材链接清掉）。
  */
 async function verifyNetworkUrl(networkUrl: string): Promise<boolean> {
-  let parsed: URL;
+  // 与 /proxy、素材下载共用同一套公网守卫：DNS 解析后的地址也要判段，
+  // 重定向由 publicFetch 逐跳重新校验（以前 redirect:'follow' 能被 302 到 127.0.0.1）。
   try {
-    parsed = new URL(networkUrl);
+    await assertPublicHttpUrl(networkUrl);
   } catch {
     return true;
   }
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return true;
-  if (isPrivateHost(parsed.hostname)) return true;
   try {
-    const response = await fetch(parsed.href, {
+    const { response } = await publicFetch(networkUrl, {
       method: 'HEAD',
-      redirect: 'follow',
-      signal: AbortSignal.timeout(5_000),
+      maxRedirects: 5,
+      timeoutMs: 5_000,
     });
+    try {
+      await response.body?.cancel();
+    } catch {
+      /* ignore */
+    }
     if ([401, 403, 404, 410].includes(response.status)) return false;
     return true;
   } catch {

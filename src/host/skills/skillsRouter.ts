@@ -35,7 +35,7 @@
  *   ③ `user-invocable: false` 不列（人类面上看不见），`SKILL.disabled.md` 视为关闭 → 不列
  *      （关闭的技能加载不了，列出来只会变成一个静默无效的 `/名字` 手势）。
  */
-import { readdir, readFile, stat } from 'node:fs/promises';
+import { readdir, readFile, realpath, stat } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { homedir } from 'node:os';
 import path from 'node:path';
@@ -94,8 +94,126 @@ export interface SkillCatalogEntry {
 export interface SkillsCatalog {
   list(cwd?: string): Promise<SkillCatalogEntry[]>;
   get(name: string, cwd?: string): Promise<SkillCatalogEntry | undefined>;
+  /** 技能 `references/` 顶层的文件清单（仅 path/bytes，供按需 skillLoad{file} 选择）。 */
+  listReferences(name: string, cwd?: string): Promise<SkillReference[]>;
+  /** 读技能 references/ 下的单个文件；越界/绝对路径/超大文件全部拒绝。 */
+  readFile(name: string, file: string, cwd?: string): Promise<SkillFileResult>;
   /** 排障读数（真机上「列表怎么是空的」时分得清没扫到 / 扫到没通过过滤）。 */
   report(): Record<string, unknown>;
+}
+
+export interface SkillReference {
+  path: string;
+  bytes: number;
+}
+
+export type SkillFileResult =
+  | { ok: true; path: string; bytes: number; content: string; absolutePath: string }
+  | { ok: false; code: string; error: string; bytes?: number; limit?: number };
+
+/** references 单文件上限：16K 的 contract-canvas.md 能读，几百 KB 的书/图不进上下文。 */
+export const SKILL_FILE_LIMIT_BYTES = 80_000;
+/** references 清单最多列多少条（只列顶层 references/，深层模块仍可按 file 路径读）。 */
+export const MAX_SKILL_REFERENCES = 40;
+
+/**
+ * 归一化 skillLoad 的 file 参数。
+ *
+ * 只允许 `references/` 下的相对路径：拒绝绝对路径（POSIX/Windows/drive letter）、
+ * 反斜杠回退、`.`/`..`、空段和 NUL。返回统一正斜杠的相对路径；不合法返回 null。
+ */
+export function normalizeSkillReferencePath(file: unknown): string | null {
+  if (typeof file !== 'string') return null;
+  const raw = file.trim().replace(/\\/g, '/');
+  if (!raw || raw.includes('\0') || raw.startsWith('/') || /^[a-zA-Z]:/.test(raw)) return null;
+  const parts = raw.split('/').filter((part) => part !== '' && part !== '.');
+  if (parts.length < 2 || parts[0] !== 'references') return null;
+  if (parts.some((part) => part === '..')) return null;
+  return parts.join('/');
+}
+
+async function skillRootOf(entry: SkillCatalogEntry): Promise<string | null> {
+  const p = entry.path;
+  if (typeof p !== 'string' || !p) return null;
+  try {
+    const info = await stat(p);
+    if (info.isDirectory()) return p;
+    return path.dirname(p);
+  } catch {
+    // 有些 service skill 的 path 是 SKILL.md 文件路径，文件不一定在宿主 fs 可 stat（asar 等）；
+    // 以文件名兜底，读 references 时再按真实读取结果报错。
+    return path.basename(p) === ENTRY_FILE ? path.dirname(p) : p;
+  }
+}
+
+async function listReferenceFiles(entry: SkillCatalogEntry): Promise<SkillReference[]> {
+  const root = await skillRootOf(entry);
+  if (!root) return [];
+  const refDir = path.join(root, 'references');
+  let dirEntries;
+  try {
+    dirEntries = await readdir(refDir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const files: Array<{ name: string; isDirectory: boolean; isFile: boolean }> = dirEntries
+    .filter((item) => !item.name.startsWith('.'))
+    .map((item) => ({ name: item.name, isDirectory: item.isDirectory(), isFile: item.isFile() }))
+    .sort((a, b) => a.name.localeCompare(b.name))
+    .slice(0, MAX_SKILL_REFERENCES);
+  const references: SkillReference[] = [];
+  for (const item of files) {
+    if (!item.isFile) continue;
+    try {
+      const info = await stat(path.join(refDir, item.name));
+      references.push({ path: `references/${item.name}`, bytes: info.size });
+    } catch {
+      /* 单个文件读不到不影响其它引用 */
+    }
+  }
+  return references;
+}
+
+async function readReferenceFile(entry: SkillCatalogEntry, file: unknown): Promise<SkillFileResult> {
+  const relative = normalizeSkillReferencePath(file);
+  if (!relative) {
+    return {
+      ok: false,
+      code: 'SKILL_FILE_INVALID',
+      error: 'file 只接受 references/ 下的相对路径（例如 references/contract-canvas.md）；拒绝绝对路径与 ..。',
+    };
+  }
+  const root = await skillRootOf(entry);
+  if (!root) {
+    return { ok: false, code: 'SKILL_FILE_UNAVAILABLE', error: '这个技能没有可读取的文件根目录。' };
+  }
+  const refRoot = path.join(root, 'references');
+  const target = path.join(root, ...relative.split('/'));
+  try {
+    // realpath 同时解开 references 内可能指向外部的软链，防止 “合法相对路径 + 软链逃逸”。
+    const realRefRoot = await realpath(refRoot);
+    const realTarget = await realpath(target);
+    if (realTarget !== realRefRoot && !realTarget.startsWith(`${realRefRoot}${path.sep}`)) {
+      return { ok: false, code: 'SKILL_FILE_INVALID', error: 'file 解析后落在技能的 references/ 之外，已拒绝。' };
+    }
+    const info = await stat(realTarget);
+    if (!info.isFile()) {
+      return { ok: false, code: 'SKILL_FILE_INVALID', error: `${relative} 不是普通文件。` };
+    }
+    if (info.size > SKILL_FILE_LIMIT_BYTES) {
+      return {
+        ok: false,
+        code: 'SKILL_FILE_TOO_LARGE',
+        error: `${relative} 有 ${info.size} 字节，超过单文件上限 ${SKILL_FILE_LIMIT_BYTES}；请改用更小的参考文件。`,
+        bytes: info.size,
+        limit: SKILL_FILE_LIMIT_BYTES,
+      };
+    }
+    const content = await readFile(realTarget, 'utf8');
+    return { ok: true, path: relative, bytes: info.size, content, absolutePath: realTarget };
+  } catch {
+    return { ok: false, code: 'NOT_FOUND', error: `技能文件不存在：${relative}` };
+  }
 }
 
 export interface SkillsCatalogOptions {
@@ -291,6 +409,23 @@ export function createSkillsCatalog(options: SkillsCatalogOptions): SkillsCatalo
     return map;
   }
 
+  async function getEntry(name: string, cwdOverride?: string): Promise<SkillCatalogEntry | undefined> {
+    if (typeof name !== 'string' || !NAME_RE.test(name)) return undefined;
+    const cwd = resolveCwd(cwdOverride);
+    const map = await scan(cwd);
+    const scanned = map.get(name);
+    if (scanned) return scanned;
+    if (service && typeof service.get === 'function') {
+      try {
+        const def = await service.get(name, { cwd });
+        if (def) return fromService(def, def.content);
+      } catch {
+        /* 与 list 一致：bundled 层出错当没找到 */
+      }
+    }
+    return undefined;
+  }
+
   return {
     async list(cwdOverride) {
       const cwd = resolveCwd(cwdOverride);
@@ -311,21 +446,22 @@ export function createSkillsCatalog(options: SkillsCatalogOptions): SkillsCatalo
       return [...map.values()].sort((a, b) => a.name.localeCompare(b.name));
     },
 
-    async get(name, cwdOverride) {
-      if (typeof name !== 'string' || !NAME_RE.test(name)) return undefined;
-      const cwd = resolveCwd(cwdOverride);
-      const map = await scan(cwd);
-      const scanned = map.get(name);
-      if (scanned) return scanned;
-      if (service && typeof service.get === 'function') {
-        try {
-          const def = await service.get(name, { cwd });
-          if (def) return fromService(def, def.content);
-        } catch {
-          /* 与 list 一致：bundled 层出错当没找到 */
-        }
+    get: getEntry,
+
+    async listReferences(name, cwdOverride) {
+      if (typeof name !== 'string' || !NAME_RE.test(name)) return [];
+      const entry = await getEntry(name, cwdOverride);
+      if (!entry) return [];
+      return listReferenceFiles(entry);
+    },
+
+    async readFile(name, file, cwdOverride) {
+      if (typeof name !== 'string' || !NAME_RE.test(name)) {
+        return { ok: false, code: 'NOT_FOUND', error: '技能名不合法或不存在。' };
       }
-      return undefined;
+      const entry = await getEntry(name, cwdOverride);
+      if (!entry) return { ok: false, code: 'NOT_FOUND', error: `技能 "${name}" 不存在。` };
+      return readReferenceFile(entry, file);
     },
 
     report() {
@@ -360,7 +496,7 @@ async function handleSkills(
   res: ServerResponse,
   catalog: SkillsCatalog,
 ): Promise<void> {
-  // 同源围栏（裸挂 webServer、无 DSH cookie 鉴权的路由都要自己挡跨站写操作）
+  // 同源围栏（纵深防御：DSH 本身默认鉴权，这里再挡一层跨站写操作）
   if (rejectCrossOrigin(req, res)) return;
   const url = new URL(req.url ?? '/', 'http://x');
   const pathname = url.pathname;
@@ -387,10 +523,33 @@ async function handleSkills(
   const match = /^\/api\/aifisher\/skills\/([a-z0-9][a-z0-9-]{0,62})$/i.exec(pathname);
   if (match && method === 'GET') {
     const name = match[1].toLowerCase();
+    const file = url.searchParams.get('file');
     try {
       const entry = await catalog.get(name, cwdParam);
       if (!entry) {
         sendJson(res, 404, { error: 'skill not found', name });
+        return;
+      }
+      if (file !== null) {
+        const result = await catalog.readFile(name, file, cwdParam);
+        if (!result.ok) {
+          sendJson(res, result.code === 'NOT_FOUND' ? 404 : result.code === 'SKILL_FILE_TOO_LARGE' ? 413 : 400, {
+            error: result.error,
+            code: result.code,
+            ...(result.bytes !== undefined ? { bytes: result.bytes } : {}),
+            ...(result.limit !== undefined ? { limit: result.limit } : {}),
+          });
+          return;
+        }
+        sendJson(res, 200, {
+          skill: {
+            name,
+            path: result.absolutePath,
+            file: result.path,
+            bytes: result.bytes,
+            content: result.content,
+          },
+        });
         return;
       }
       sendJson(res, 200, {

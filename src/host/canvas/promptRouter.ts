@@ -32,6 +32,7 @@ import { readFile, rename, writeFile } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import { readJsonBody, sendJson } from '../http/httpUtil';
+import { fetchPublicBytes } from '../http/urlGuard';
 import {
   buildChannelRequest,
   readCloudChannels,
@@ -285,13 +286,15 @@ async function imageToDataUrl(deps: PromptDeps, imageUrl: string): Promise<strin
               ? 'image/gif'
               : 'image/png';
     } else if (/^https?:\/\//i.test(imageUrl)) {
-      const response = await fetch(imageUrl, {
-        redirect: 'follow',
-        signal: AbortSignal.timeout(30_000),
+      // 外链看图同样只取公网地址；超过 20 MiB 直接放弃（不再先整体读进内存再判大小）
+      const result = await fetchPublicBytes(imageUrl, {
+        timeoutMs: 30_000,
+        maxBytes: 20 * 1024 * 1024,
+        maxBytesMessage: '图片超过 20 MiB。',
       });
-      if (!response.ok) return null;
-      bytes = Buffer.from(await response.arrayBuffer());
-      mime = response.headers.get('content-type')?.split(';')[0] ?? mime;
+      if (!result.ok) return null;
+      bytes = result.bytes;
+      mime = result.headers.get('content-type')?.split(';')[0] ?? mime;
     } else {
       return null;
     }

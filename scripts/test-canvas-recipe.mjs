@@ -101,9 +101,11 @@ let scriptId = '';
   check('recipe 回带 created 三个镜头', Array.isArray(recipe.result?.created) && recipe.result.created.length === 3, JSON.stringify(recipe.result?.created));
   check('recipe 标记 anchorFound', recipe.result?.recipe?.anchorFound === true, JSON.stringify(recipe.result?.recipe));
   check(
-    'recipe 回带 snapshot（省掉验证 read）',
-    Array.isArray(recipe.result?.snapshot?.nodes) && recipe.result.snapshot.nodes.length === 4,
-    JSON.stringify(recipe.result?.snapshot?.nodes?.length),
+    'recipe 不回全量 snapshot（P0 输出裁剪；只回 created 映射）',
+    recipe.result?.snapshot === undefined &&
+      Array.isArray(recipe.result?.created) &&
+      recipe.result.created.length === 3,
+    JSON.stringify({ snapshot: recipe.result?.snapshot === undefined, created: recipe.result?.created?.length }),
   );
 
   const nodes = await readNodes();

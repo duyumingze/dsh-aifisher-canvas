@@ -154,30 +154,62 @@ function clip(value: string, max: number): string {
   return flat.length > max ? `${flat.slice(0, max)}…` : flat;
 }
 
+/** 生成事件推送正文的硬上限（P0：≤500 字符，避免一条系统事件挤掉画布任务）。 */
+export const GENERATION_EVENT_MAX_CHARS = 500;
+
+function compactEventLine(event: GenerationEventRecord): string {
+  if (event.type === 'superseded') return `- ${event.nodeId}：上一轮被替代`;
+  if (event.status === 'success') {
+    const count = event.resultCount > 0 ? event.resultCount : 1;
+    return `- ${event.nodeId}：成功 ${count} 个`;
+  }
+  if (event.status === 'failed') {
+    return `- ${event.nodeId}：失败${event.code ? ` ${event.code}` : ''}`;
+  }
+  if (event.status === 'cancelled') return `- ${event.nodeId}：已取消`;
+  return `- ${event.nodeId}：${STATUS_LABELS[event.status] ?? event.status}`;
+}
+
 /**
- * 一批事件 → 推给画布对话面板的一段话。
+ * 一批事件 → 推给画布对话面板的一段话（≤500 字符）。
  *
  * 语气是「宿主在报状态」而不是「用户在提要求」：开头点明不是用户发言（不然模型会当成新指令），
- * 结尾给下一步（preview 自评 / 修原因重试 / 不必复述），并重申审批红线。
+ * 结尾给下一步，并重申审批红线。节点多到装不下时只列前面的关键项并标「另有 N 个」。
  */
 export function formatGenerationBatch(payload: GenerationBatchResult): string {
-  const lines: string[] = [];
-  lines.push('【画布生成事件｜宿主自动推送，不是用户发言，也不是一条新任务】');
   const total = payload.events.length + payload.unfinished.length;
-  lines.push(`你之前准备的那批生成已结束（共 ${total} 个节点）：`);
-  for (const event of payload.events) {
-    lines.push(`- 节点 ${event.nodeId}「${event.title}」：${describeGenerationEvent(event)}`);
+  const header = '【画布生成事件｜宿主自动推送，不是用户发言】';
+  const intro = `批次结束（共 ${total} 个节点）：`;
+  const footer =
+    '下一步：成功先 preview（有视觉再 read_image；无视觉交用户），失败修原因后 prepareGeneration 重准备。' +
+    '确认与费用仍归用户（点「确认本批生成与费用」），不要提交或绕过。';
+  const detail = [
+    ...payload.events.map(compactEventLine),
+    ...payload.unfinished.map((pending) => `- ${pending.nodeId}：未结束`),
+  ];
+  let shown = [...detail];
+  let omitted = 0;
+  const render = (): string =>
+    [
+      header,
+      intro,
+      ...shown,
+      ...(omitted > 0 ? [`- …另有 ${omitted} 个节点`] : []),
+      footer,
+    ].join('\n');
+  let text = render();
+  while (text.length > GENERATION_EVENT_MAX_CHARS && shown.length > 1) {
+    shown = shown.slice(0, -1);
+    omitted += 1;
+    text = render();
   }
-  for (const pending of payload.unfinished) {
-    lines.push(`- 节点 ${pending.nodeId}「${pending.title}」：还没有结束（超时未回，去看节点状态）`);
+  if (text.length > GENERATION_EVENT_MAX_CHARS) {
+    // 极端情况（节目标题/错误码本身很长）：保留审批红线，硬截断前文。
+    const tail = footer.slice(-180);
+    text = `${text.slice(0, Math.max(0, GENERATION_EVENT_MAX_CHARS - tail.length - 1))}…\n${tail}`;
+    if (text.length > GENERATION_EVENT_MAX_CHARS) text = text.slice(0, GENERATION_EVENT_MAX_CHARS);
   }
-  lines.push(
-    '下一步（按需，不用复述这段事件，也不要把它当成用户的新要求）：' +
-      '成功的用 canvas_control action:"preview" 拿本机文件路径、再用 read_image 看画面自评；' +
-      '失败的先修原因（缺节点/模型未开通/提示词或参数），再 action:"prepareGeneration" 重新准备，' +
-      '**最后仍然要用户点「确认本批生成与费用」，不要尝试提交或绕过**。',
-  );
-  return lines.join('\n');
+  return text;
 }
 
 /** 多批合并成一条消息（同一会话短时间内收口两批时）。 */

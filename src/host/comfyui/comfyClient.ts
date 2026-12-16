@@ -23,6 +23,7 @@
  * 两者共用同一个 multipart 实现（上传 endpoint / 字段名 / overwrite 行为只有一份）。
  */
 import { randomUUID } from 'node:crypto';
+import { FetchGuardError, assertPublicHttpUrl, publicFetch } from '../http/urlGuard';
 
 export interface ComfyClientOptions {
   baseUrl?: string;
@@ -143,13 +144,28 @@ export function createComfyClient(options: ComfyClientOptions = {}) {
    */
   async function download(url: string): Promise<Buffer> {
     let parsed: URL;
+    /**
+     * 本机 ComfyUI 自己发的 URL（例如 `http://127.0.0.1:8188/input/x.png`）允许取：
+     * 这是「把 ComfyUI 的输入图再上传回 ComfyUI」，本来就是同机服务之间的事；
+     * 其它本机/内网地址一律拒绝（仍可用 DSH_AIFISHER_ALLOW_PRIVATE_FETCH=1 全局放开）。
+     */
+    let sameAsComfy = false;
     try {
-      parsed = new URL(url);
+      const candidate = new URL(url);
+      if (candidate.protocol === 'http:' || candidate.protocol === 'https:') {
+        sameAsComfy = candidate.origin === new URL(baseUrl).origin;
+      }
     } catch {
-      throw new Error(`素材 URL 不合法：${url.slice(0, 120)}`);
+      sameAsComfy = false;
     }
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-      throw new Error(`素材 URL 只支持 http/https，收到 ${parsed.protocol}（${url.slice(0, 120)}）`);
+    try {
+      // 与画布侧其它外链取数同一套公网守卫：本机/内网/元数据地址拒绝，重定向逐跳重校验
+      parsed = await assertPublicHttpUrl(url, { allowPrivate: sameAsComfy });
+    } catch (error) {
+      if (error instanceof FetchGuardError) {
+        throw new Error(`素材 URL 不可用（${error.message}）：${url.slice(0, 120)}`);
+      }
+      throw new Error(`素材 URL 不合法：${url.slice(0, 120)}`);
     }
 
     const tooLarge = () =>
@@ -157,8 +173,17 @@ export function createComfyClient(options: ComfyClientOptions = {}) {
 
     let res: Response;
     try {
-      res = await fetchImpl(parsed.href, { signal: AbortSignal.timeout(uploadUrlTimeoutMs) });
+      const guarded = await publicFetch(parsed.href, {
+        timeoutMs: uploadUrlTimeoutMs,
+        maxRedirects: 5,
+        allowPrivate: sameAsComfy,
+      });
+      res = guarded.response;
+      parsed = guarded.url;
     } catch (error) {
+      if (error instanceof FetchGuardError) {
+        throw new Error(`素材 URL 不可用（${error.message}）：${url.slice(0, 120)}`);
+      }
       const name = (error as { name?: string } | null)?.name;
       if (name === 'TimeoutError' || name === 'AbortError') {
         throw new Error(`取素材超时（${uploadUrlTimeoutMs}ms）：${parsed.href.slice(0, 200)}`);

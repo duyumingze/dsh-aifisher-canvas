@@ -24,6 +24,26 @@ import { closeCanvasPage } from './CanvasPagesStore';
 
 export const UPDATE_API = '/api/aifisher/canvas/update';
 
+/**
+ * 「发布页」链接只接受 http(s)。releaseUrl 来自 /update/status（默认 GitHub API，
+ * 但 DSH_AIFISHER_UPDATE_API 可以指向镜像）—— 不能让 `javascript:` / `data:` 之类
+ * 的地址被塞进 <a href> 里。
+ */
+function safeReleaseHref(raw: unknown, repo: unknown): string {
+  const fallback =
+    typeof repo === 'string' && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)
+      ? `https://github.com/${repo}/releases`
+      : '#';
+  if (typeof raw !== 'string' || !raw.trim()) return fallback;
+  try {
+    const url = new URL(raw.trim());
+    if (url.protocol === 'https:' || url.protocol === 'http:') return url.href;
+  } catch {
+    /* 不是合法 URL → 用兜底地址 */
+  }
+  return fallback;
+}
+
 /** 与 host `src/host/update/updateRouter.ts` 的返回同形（只取前端用到的字段）。 */
 interface UpdateStatus {
   ok: boolean;
@@ -198,7 +218,7 @@ export function mountCanvasUpdatePanel(host: HTMLElement): () => void {
       statusLine.textContent = `检查失败：${status.error || '未知原因'}`;
       actions.className = 'hidden flex-wrap items-center gap-2';
     }
-    openLink.href = status.releaseUrl || (status.repo ? `https://github.com/${status.repo}/releases` : '#');
+    openLink.href = safeReleaseHref(status.releaseUrl, status.repo);
   };
 
   const check = async (force: boolean) => {

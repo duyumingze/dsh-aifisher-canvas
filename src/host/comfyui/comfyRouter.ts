@@ -34,6 +34,15 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { ComfyClient } from './comfyClient';
 import type { WebServerLike } from '../http/httpUtil';
 import { readJsonBody, rejectCrossOrigin, sendJson } from '../http/httpUtil';
+
+/** 解码一个 URL 路径段；坏的 %-转义原样返回（后续按「不认识的名字」走 404），不抛异常。 */
+function decodePathPart(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
 import {
   ComfyWorkflowError,
   getWorkflowMeta,
@@ -305,7 +314,7 @@ async function handleComfy(
   // GET /api/comfy/workflow-config/<id>  —— 单个工作流的候选字段 / 保存配置
   const configMatch = /^\/api\/comfy\/workflow-config\/([^/]+)$/.exec(path);
   if (configMatch && (method === 'GET' || method === 'POST')) {
-    const id = decodeURIComponent(configMatch[1]);
+    const id = decodePathPart(configMatch[1]);
     try {
       if (method === 'GET') {
         if (url.searchParams.get('refresh') === '1') invalidateCustomWorkflows();
@@ -372,7 +381,7 @@ async function handleComfy(
   // GET /api/comfy/workflow/:type  —— 取某个工作流的 API 模板 JSON
   const templateMatch = /^\/api\/comfy\/workflow\/([^/]+)$/.exec(path);
   if (templateMatch && method === 'GET') {
-    const id = decodeURIComponent(templateMatch[1]);
+    const id = decodePathPart(templateMatch[1]);
     const meta = getWorkflowMeta(id);
     if (!meta) {
       sendJson(res, 404, { error: 'unknown workflow type', id, known: knownWorkflowIds() });
@@ -396,7 +405,7 @@ async function handleComfy(
   // POST /api/comfy/prepare/:type  —— 动态组装工作流（只出 prompt 图，不排队）
   const prepareMatch = /^\/api\/comfy\/prepare\/([^/]+)$/.exec(path);
   if (prepareMatch && method === 'POST') {
-    const type = decodeURIComponent(prepareMatch[1]);
+    const type = decodePathPart(prepareMatch[1]);
     const handler = resolveWorkflowHandler(type);
     const meta = getWorkflowMeta(type);
     if (!handler || !meta) {
@@ -483,7 +492,7 @@ async function handleComfy(
   const statusMatch = /^\/api\/comfy\/generation-(status|cancel)\/([^/]+)$/.exec(path);
   if (statusMatch) {
     const [, verb, rawNodeId] = statusMatch;
-    const nodeId = decodeURIComponent(rawNodeId);
+    const nodeId = decodePathPart(rawNodeId);
     if (verb === 'cancel') {
       if (method !== 'POST') {
         sendJson(res, 405, { error: 'method not allowed' });
@@ -557,7 +566,7 @@ async function handleComfy(
   const historyMatch = /^\/api\/comfy\/history\/([^/]+)$/.exec(path);
   if (historyMatch && method === 'GET') {
     try {
-      const history = await client.getHistory(decodeURIComponent(historyMatch[1]));
+    const history = await client.getHistory(decodePathPart(historyMatch[1]));
       sendJson(res, 200, history);
     } catch (e) {
       sendJson(res, 502, {
@@ -572,7 +581,7 @@ async function handleComfy(
   // history/generation-*）都是单段或更长，先匹配完才轮到这条兜底。
   const unifiedMatch = /^\/api\/comfy\/([^/]+)$/.exec(path);
   if (unifiedMatch && method === 'POST') {
-    const type = decodeURIComponent(unifiedMatch[1]);
+    const type = decodePathPart(unifiedMatch[1]);
     // 内置优先，查不到就回落到「用户目录里的自定义工作流」通用 handler
     const meta = getWorkflowMeta(type);
     const handler = resolveWorkflowHandler(type);
@@ -721,4 +730,3 @@ export function createComfyDelegate(client: ComfyClient, deps: ComfyRouteDeps): 
     },
   };
 }
-

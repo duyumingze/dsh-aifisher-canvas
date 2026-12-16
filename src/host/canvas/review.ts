@@ -295,6 +295,24 @@ export function reviewCanvas(input: ReviewInput): ReviewReport {
 }
 
 /**
+ * 回给模型的 review 报告封顶（P0 输出裁剪）：节点问题最多 20 条，
+ * `summary` 与 `nodesTotal` 保留全量计数，避免 50 节点评审把上下文撑爆。
+ */
+export function trimReviewReport(
+  report: Record<string, unknown>,
+  limit = 20,
+): Record<string, unknown> {
+  const nodes = Array.isArray(report.nodes) ? report.nodes : [];
+  const safeLimit = Math.max(1, Math.min(100, Math.trunc(limit)));
+  return {
+    ...report,
+    nodes: nodes.slice(0, safeLimit),
+    nodesTotal: nodes.length,
+    ...(nodes.length > safeLimit ? { nodesTruncated: true } : {}),
+  };
+}
+
+/**
  * 确定性修补：只**追加**缺失的固定串，不重写用户/技能的原文。
  * 返回可直接喂给 edit 的 update operations（agent 决定是否 apply）。
  *

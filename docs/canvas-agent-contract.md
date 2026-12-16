@@ -13,8 +13,8 @@ edit  →  （看返回里的 snapshot）
 ```
 
 1. `edit` 直接带 `operations:[]`；`revision` **可以省略** —— host 会自己先读一次补上（v1.52）。
-2. 成功时返回 `{ok, revision, operationId, created, snapshot}`：`snapshot` 是精简后的节点列表，**不需要再 read 验证**。
-3. 需要读全文时才 `read detail:"full"`；默认 `read` 会把节点正文截断到约 240 字（带 `textTruncated` 与 `readSummary.hint`）。
+2. 成功时返回 `{ok, revision, operationId, created, snapshot}`：`snapshot` **只含本次改动过的节点/分组**（P0 起不再是全量节点列表），所以**不需要再 read 验证**。
+3. `read` 默认只回前 30 个节点、字段精简（prompt/textContent 截到约 240 字，不含 `lastFrame`/`compositorGraph`/`textRichContent`/`parameters`），超页用 `offset/limit` 翻页；需要节点全文/参数时才 `read detail:"full"`。
 4. **先看全貌再动手**：`read view:"digest"` 返回项目摘要 —— 节点/分组/连线统计、按状态计数、`hints`（如「2 个生成节点还没有提示词」「有 1 个节点是孤立节点」），**不含正文**；规划多步任务时先来这一下，再按需 `read view:"nodes" detail:"full"` 取细节。
 5. **别用 read 找节点**（v1.69）：已知 id 想看上下游用 `action:"query"`（`path:"upstream"/"downstream"/"connected"`），按标题/提示词找节点用 `query` 带 `keyword`；镜头语言（焦段/光圈/机身）用 `action:"camera"` 一次写进提示词；接手别人的项目先 `action:"progress"` 看做到第几步、哪版方案用户已经确认。
 
@@ -50,7 +50,7 @@ agent 要建它：`create type:"Video"` → `configure` 成 `models{type:"Video"
 `quality`（`Ultra` / `Max` / `High` / `Medium` / `Low`，默认 `Max`）。`prepareGeneration` 照常准备，
 费用确认仍然只在画布 UI。用户手动入口是右键「添加节点 → 视频超分」或 Shift+A 搜「超分」。
 
-`edit` 返回 `{ok, revision, operationId, created:[{ref,id}]}`。`operationId` 可以喂给 `action:"undo"`（同样要带 `revision`），但画布有后续修改后会失效（`CONFLICT`）。
+`edit` 返回 `{ok, revision, operationId, created:[{ref,id}], snapshot:{nodes:[本次改动节点], groups?:…, removed?:…}}`。`operationId` 可以喂给 `action:"undo"`（`revision` 可省略，host 自动补），但画布有后续修改后会失效（`CONFLICT`）。
 
 ### recipe：一次展开分镜（v1.55）
 
@@ -68,7 +68,20 @@ agent 要建它：`create type:"Video"` → `configure` 成 `models{type:"Video"
 - host 一次展开成节点 + 可选 configure（`shots[].model` 与 `parameters` 同时给才 configure），画布侧只收到一条普通 edit；
 - 排布优先放在 anchor 正下方，放不下自动让到已有内容右侧/下方，不与已有节点重叠；
 - **不自动连线**：画布的 Text→Image 连线会把整段剧本拼进每条提示词，需要连线时再显式 `connect`；
-- 返回 `created`、`recipe.placed`（每个镜头的坐标）、`snapshot`；`shots` 上限 24。
+- 返回 `created`、`recipe.placed`（每个镜头的坐标）；**P0 起不再附全量 snapshot**，`shots` 上限 24。
+
+**P1：`canvas-shots/v1` 直接可执行（不再先搬到 shot-list）**。`recipe` 也接受技能机读块：
+```jsonc
+{ "action":"recipe", "recipe": {
+    "schema":"canvas-shots/v1", "style":"…",
+    "locks":[{"label":"锚点·角色01 林溯","kind":"character","prompt":"…"}],
+    "shots":[{"no":1,"title":"镜头 01 河堤","type":"image","prompt":"…","locks":["锚点·角色01 林溯"]}],
+    "columns":3, "anchorId":"…" } }
+```
+- `type` 的 `image`/`video` 规范成 `Image`/`Video`；标题按 `no` 规范化成 `镜头 NN 短语`，重复/缺号/超长都写进 `recipe.warnings`（不静默错号）。
+- `locks[]` 先按标题匹配画布已有节点；缺失的默认创建成 Image 节点（`createLocks:false` 可关），`shots[].locks` 自动生成锚点→镜头连线；
+  引用不存在的锁只写 warning、不接错线。`style` 原样回在 `recipe.style`，不会偷偷改写每条 prompt。
+- assets 类技能可以只给 `locks`、`shots:[]`。`job` 的 `shots`/`locks`/`style`、`intent` 的 `canvas-shots/v1` 块走同一个展开器。
 
 ### preview：看生成结果（v1.56）
 
@@ -268,7 +281,7 @@ HTTP 面（界面同源调用）：`GET /api/aifisher/canvas/copilot?projectId=`
 - 阶段线（顺序即推进方向）：`intake` 接单 → `concept` 概念 → `script` 剧本 → `breakdown` 拆解 → `references` 参考 → `storyboard` 分镜 → `video` 视频 → `audio` 音频 → `review` 审片 → `complete` 完成。`get` 会回完整阶段表与下一步。
 - 存哪：`<数据目录>/canvas-progress.json`，按项目一条；**阶段变了才记 history**（同阶段反复改方案不刷屏），history 保留最近 20 条。
 - **与记忆的分工**：记忆（`action:"memory"`）是「风格/角色/参数偏好」，进度是「做到第几步 + 用户确认了哪一版」。`approvedPlan` 是**用户点过头的版本**，用户改主意就覆盖它，别留着旧版误导下一个会话。
-- 注入：画布对话每回合会把进度跟项目记忆拼成一段注入（内容变了才重插），所以新会话接手时不用从头问。
+- 注入（P0）：画布会话（旧面板 / dock presence / preset）每回合各带一条「项目记忆」与「创作进度」通知（合计 ≤1.5K 字符），**各自去重**；去重看会话历史里是否仍有这段文本，压缩后自动重注；插在最后一条用户消息之后，不动前缀。
 - 注意：`phase` 第一次必须给；之后可以只更新 `approvedPlan` / 节点清单 / `note`。
 
 ---
@@ -280,11 +293,34 @@ HTTP 面（界面同源调用）：`GET /api/aifisher/canvas/copilot?projectId=`
 | `focus` | `nodeIds` | 把视口移到这些节点（至少一个） |
 | `projects` | `name?` `offset?` | 项目列表/搜索；`name` 是关键词，`offset` 是分页游标 |
 | `assets` | `name?` `offset?` | 素材库列表/搜索 |
-| `models` | `type` `name?` | 查某类节点的可选模型（`type` ∈ `Image`/`Video`/`Audio`/`Text`） |
+| `models` | `type?` `name?` | 查某类节点的可选模型；`type` 缺省 `Image`（回执带 `note`），小写 image/video/audio/text 也认。`name` 指定时参数 JSON 限约 1.2K |
 | `tasks` | `nodeIds?` | 生成任务状态（省略 = 全部在跑的任务） |
-| `cancelTask` | `revision` `nodeIds[1]` | 取消一个任务，必须恰好给一个节点 |
-| `skills` | — | 列 DSH 技能目录（项目层按**调用会话的 cwd** 扫） |
-| `skillLoad` | `name` | 读技能正文；结果同时贴回画布面板 |
+| `cancelTask` | `nodeIds[1]` `revision?` | 取消一个任务，必须恰好给一个节点；`revision` 可省略 |
+| `skills` | `detail?` `name?` | 列 DSH 技能目录（项目层按**调用会话的 cwd** 扫）；默认每条只回 name + 80 字描述，`detail:"full"` 回完整元数据；每条附 `references[{path,bytes}]`（顶层 references/，最多 40 条），`name` 只查一个 |
+| `skillLoad` | `name` `file?` | 读技能正文；带 `file:"references/contract-canvas.md"` 时只读该参考文件（只收 references/ 相对路径，拒绝对路径/`..`/软链逃逸，单文件 ≤80K）。结果同时贴回画布面板 |
+| `spend` | `spend.op?` `budgetCny?` | 项目级生成**估算**账本与软预算：`summary`/`entries`/`set-budget`/`clear-budget`。只估算、只告警，不是费用授权；确认仍只在画布 UI |
+
+### 2.5.1 `guide` 与 P0 输出/错误表面
+
+`action:"guide"` 按需读使用手册，参数 `name` 取：
+`overview` / `edit` / `read` / `generation` / `pipeline` / `state` / `job` / `errors`（缺省 `overview`）。
+每篇约 0.5–1.2K 字符，替代「先读源码/契约文档」。工具描述只保留每次请求都必须看到的短核心与一个最小示例。
+
+- `edit` 的 `operations` 在下发前做 host 侧结构预校验：失败回
+  `{ok:false, code:"INVALID", operationIndex, kind, field, expected, example, hint, opKinds}`，只修那一处再发。
+- `prepareGeneration` 预检：>20 节点 → `TOO_MANY_NODES`；同项目已有 pending/running 批次且 `nodeIds` 相同 → `ok:true, reused:true`；
+  节点不同 → `PENDING_BATCH_EXISTS`（带 `planId`/已有节点）。`prepareGeneration` / `cancelTask` / `undo` / `edit` 都允许省略 `revision`（host 自动补）。
+- `camera` 的 `op:"read"` 等价于 `op:"list"`。
+- 生成事件推送正文压到 ≤500 字符（节点多时列前几项 +「另有 N 个」），保留审批红线提醒。
+- `@` 画布节点快照上限 20K → 8K 字符。
+- `read` 分页回执：`readSummary {total, offset, limit, returned, nextOffset, truncated?, textTruncated?, hint}`；摘要 `view:"digest"` 节点上限 200 → 60。
+- `review` 节点问题最多回 20 条（`nodesTotal` 保留全量，`nodesTruncated:true`）。
+- **P1 成本**：`prepareGeneration` 成功后回带 `spend { batchEstimatedCny, unknownItems, budgetCny, committedCny, overBudget, warnings }`；
+  估算只按本地价目表（ZZAI/百炼图像 profile）计，未知模型记 `unknownItems` 并以实际账单为准。`spend` 只做估算/软预算告警，不拦截、不审批。
+- **P1 观察**：`GET /api/aifisher/canvas/session/usage?sessionId=…` 把 tokenMeter 的上下文压力（`pressureTokens/contextWindow/ratio`）回给 dock 状态条；
+  `GET /api/aifisher/canvas/spend?projectId=…` 回项目估算账本。
+- **P2 兜底**：上一轮像画布任务但没调 `canvas_control` 时，host 下一回合插一条短提醒（每会话最多一次）；
+  最简单的「帮我加 N 张图」若落在该情形，host 会确定性建 N 个 Image 节点（只建节点、不生成、不花钱），再让 Agent 补提示词/准备批次。
 
 ## 2.6 command 逃生舱：media / workflow / product（v1.70）
 
@@ -345,7 +381,7 @@ prepareGeneration(revision, nodeIds)
   控制器由 vendor 补丁 3.8v 挂到 `window.__FISHERAI_CANVAS_GENERATION_BATCHES__`；不新增协议动作，
   `canvas_control` 依旧拿不到 `approve`。排查「看不到确认按钮」：读
   `/api/aifisher/canvas/diagnostics` 里 `canvasAppBuildInfo().generationBatches`（`bridged` / `visible` / `card`）。
-- 一批次 10 分钟内有效；同一会话同时只允许一个 pending 批次（第二个返回 `CONFLICT`）；一批所有节点合计不得超过 100 张。
+- 一批次 10 分钟内有效；同一项目/会话已有 pending/running 批次时不得叠新批次：同 `nodeIds` 直接 `reused:true` 回已有回执，不同 `nodeIds` 返回 `PENDING_BATCH_EXISTS`；一批所有节点合计不得超过 100 张。
 - 准备动作最后要 `POST /api/aifisher/canvas/agent/plans` 落一条批次记录（v1.57 起 host 自己实现，内存态）——
   缺了它整条准备链会 `UNAVAILABLE`（v1.57 之前就是这个状态）。记录里的 `sessionId` + `items[].nodeId`
   同时就是「这批跑完推给谁」的绑定信息。
@@ -377,6 +413,12 @@ prepareGeneration(revision, nodeIds)
 | `UNAVAILABLE` | 画布运行时不可用（画布页未打开）或生成来源未配置 | 确认画布页在活动，或见上面的已知缺口 |
 | `NOT_FOUND` | `nodeId` 不存在 | 重新 `read` 拿 id |
 | `UNCONFIRMED` | 指令过期 / 结果未确认 | 核对画布实际状态，别盲目重试 |
+| `NO_OPEN_CANVAS` | 画布/项目未打开（`retryable:false`） | 请用户先打开画布并打开项目，不要连续重试 |
+| `PENDING_BATCH_EXISTS` | 已有待确认/运行中的生成批次 | 用回执里的 `planId`，等用户确认/结束后再准备；不要叠发 |
+| `TOO_MANY_NODES` | 一批超过 20 个节点 | 拆批或先 `recipe` 落节点再分批 `prepareGeneration` |
+| `SKILL_FILE_INVALID` | `skillLoad.file` 不是 references/ 下的合法相对路径（含 `..`/绝对路径/软链逃逸） | 改成 `references/…`；先看 `skills` 返回的 references 清单 |
+| `SKILL_FILE_TOO_LARGE` | 参考文件超过 80K 字节 | 换更小的参考文件；不要整本书塞进上下文 |
+| `SPEND_FAILED` | 估算账本读写异常 | 看 message；确认预算用 `spend.op:"set-budget"`，不要把它当费用授权 |
 
 ---
 

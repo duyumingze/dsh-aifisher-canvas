@@ -26,13 +26,17 @@ export interface WebServerLike {
 }
 
 /**
- * 同源围栏。
+ * 同源围栏（纵深防御）。
  *
- * 背景：插件的 /api/aifisher/* 是用 ctx.webServer.register 裸挂的，**没有** DSH 那层
- * cookie + Host/Origin 鉴权（DSH 的 webserver 本身不做鉴权）。虽然浏览器对跨站
- * 读响应有 CORS 兜着，但「能被任意本地进程/页面触发写操作」仍然是不必要的暴露。
- * 这里做最小成本的收敛：带 Origin 头的跨站请求直接 403；没有 Origin 的（curl、
- * 本机探针、同源 GET）放行。
+ * 现状（2026-12-16 核对 DSH 0.3.0-rc.2 的 dsh-host-webserver 源码）：未声明 `auth` 的
+ * 路由默认按 `required` 处理，由 host-authentication-token / -desktop 的 Peer 认证兜底
+ * （浏览器走 SameSite=Strict 的 Cookie），所以这些路由**不是**无鉴权的裸接口；
+ * 早期注释里「DSH webserver 不做鉴权」已经不成立。
+ *
+ * 这一层仍然保留：它挡的是「拿着有效 Cookie 的页面/脚本被跨站诱导发请求」这一类问题
+ * （比如浏览器扩展、同机另一个同源端口、被 XSS 的第三方页面），以及未来 DSH 若把
+ * 插件路由改成 anonymous 时的默认安全姿态。带 Origin 的跨站请求直接 403；没有 Origin
+ * 的（curl、本机探针、同源 GET）放行。
  *
  * 返回 true 表示「已拒绝」，调用方应立即 return。
  */
@@ -93,6 +97,11 @@ export function sendJson(
   });
   res.end(buf);
 }
+
+/** 对所有响应都成立的保守安全头：素材/产物按扩展名定类型，禁止浏览器猜成别的东西。 */
+export const SAFE_STATIC_HEADERS: Readonly<Record<string, string>> = Object.freeze({
+  'x-content-type-options': 'nosniff',
+});
 
 /** 读 JSON body（带 16kb 上限，防恶意大 body）。失败返回 null。 */
 export function readJsonBody(
@@ -160,7 +169,15 @@ export function serveStaticFile(
   res: ServerResponse,
   extraHeaders: Record<string, string> = {},
 ): void {
-  const decoded = decodeURIComponent(pathname);
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    // 坏的 %-转义不是 500：直接 400。以前这里会抛进路由（DSH 兜底成 400 并打日志）。
+    res.writeHead(400, SAFE_STATIC_HEADERS);
+    res.end();
+    return;
+  }
   const target = resolve(normalize(join(rootDir, decoded)));
   if (target !== rootDir && !target.startsWith(rootDir + sep)) {
     res.writeHead(403);
@@ -210,7 +227,7 @@ export function serveStaticFile(
     res.end();
     return;
   }
-  res.writeHead(200, { 'content-type': type, ...cacheable, ...extraHeaders });
+  res.writeHead(200, { 'content-type': type, ...SAFE_STATIC_HEADERS, ...cacheable, ...extraHeaders });
   if (req.method === 'HEAD') {
     res.end();
     return;

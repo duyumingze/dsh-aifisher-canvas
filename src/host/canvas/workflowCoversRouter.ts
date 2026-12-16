@@ -76,6 +76,7 @@ export async function handleWorkflowCoversApi(args: {
     }
     res.writeHead(200, {
       'content-type': file.mime,
+      'x-content-type-options': 'nosniff',
       'content-length': file.bytes.length,
       // 文件名由工作流 id 决定（稳定），换图靠 URL 上的 ?v=<updatedAt> 破缓存
       'cache-control': 'private, max-age=31536000, immutable',

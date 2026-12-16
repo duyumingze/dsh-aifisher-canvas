@@ -131,6 +131,37 @@ import {
 import { COMPOSITOR_STYLE } from './styles';
 import { renderColorWheels } from './wheels-ui';
 
+/**
+ * 把「背景图地址」转成能安全塞进 `style.backgroundImage` 的 `url("…")`。
+ *
+ * 只接受两类：客户端自己生成的 `data:image/...;base64` 缩略图/蒙版，以及**同源**的本站素材 URL
+ * （`/api/aifisher/canvas/media/<项目>/<类型>/<文件>`）。LUT 记录里的 referenceUrl 来自库文件，
+ * 拼接前不做限制的话，一个带 `") url("https://…` 的 query 就能把 CSS 字符串截断成额外请求。
+ * 不合格返回 null，调用方跳过设置背景图（宁可少一张预览）。
+ */
+function cssBackgroundUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string' || !raw) return null;
+  if (/^data:image\/(?:png|jpeg|jpg|webp|gif|bmp|avif);base64,[A-Za-z0-9+/=\s]+$/i.test(raw)) {
+    return `url("${raw.replace(/\s+/g, '')}")`;
+  }
+  try {
+    const base =
+      typeof location !== 'undefined' && location.origin && location.origin !== 'null'
+        ? location.origin
+        : 'http://localhost';
+    const url = new URL(raw, base);
+    if (url.origin !== base) return null;
+    if (!/^\/api\/aifisher\/canvas\/media\/[^/]+\/(images|videos|audios)\/[^/]+$/.test(url.pathname)) {
+      return null;
+    }
+    const href = url.href;
+    if (/["'()\\\s\r\n]/.test(href)) return null;
+    return `url("${href}")`;
+  } catch {
+    return null;
+  }
+}
+
 export interface CompositorApplyPayload {
   graph: unknown;
   dataUrl: string;
@@ -2834,8 +2865,9 @@ export function openCompositorEditor(options: OpenCompositorOptions): void {
     const thumb = document.createElement('span');
     thumb.className = 'cg-lut-thumb';
     const cached = lutThumbs.get(entry.id);
-    if (cached) {
-      thumb.style.backgroundImage = `url("${cached}")`;
+    const cachedBg = cached ? cssBackgroundUrl(cached) : null;
+    if (cachedBg) {
+      thumb.style.backgroundImage = cachedBg;
     } else {
       const placeholder = document.createElement('span');
       placeholder.className = 'cg-lut-thumb-placeholder';
@@ -2852,7 +2884,8 @@ export function openCompositorEditor(options: OpenCompositorOptions): void {
       const reference = document.createElement('span');
       reference.className = 'cg-lut-ref';
       reference.dataset.fisheraiLutRef = 'true';
-      reference.style.backgroundImage = `url("${entry.referenceUrl}")`;
+      const referenceBg = cssBackgroundUrl(entry.referenceUrl);
+      if (referenceBg) reference.style.backgroundImage = referenceBg;
       reference.title = '调色参考：这支表是照它拟的';
       const tag = document.createElement('i');
       tag.textContent = '参考';
@@ -2930,8 +2963,9 @@ export function openCompositorEditor(options: OpenCompositorOptions): void {
     );
     const thumb = card?.querySelector<HTMLElement>('.cg-lut-thumb');
     const dataUrl = lutThumbs.get(id);
-    if (thumb && dataUrl) {
-      thumb.style.backgroundImage = `url("${dataUrl}")`;
+    const dataBg = cssBackgroundUrl(dataUrl);
+    if (thumb && dataBg) {
+      thumb.style.backgroundImage = dataBg;
       thumb.querySelector('.cg-lut-thumb-placeholder')?.remove();
     }
   };
@@ -3311,8 +3345,9 @@ export function openCompositorEditor(options: OpenCompositorOptions): void {
     thumb.className = 'cg-mask-card-thumb';
     thumb.dataset.fisheraiMaskThumb = 'true';
     const inverted = layer.mask?.invert === true;
-    if (layer.mask && layer.maskImage) {
-      thumb.style.backgroundImage = `url("${layer.maskImage}")`;
+    const maskBg = cssBackgroundUrl(layer.maskImage);
+    if (layer.mask && layer.maskImage && maskBg) {
+      thumb.style.backgroundImage = maskBg;
       thumb.title = inverted
         ? '点一下在预览里编辑这份蒙版（已反相：白 = 不生效）'
         : '点一下在预览里编辑这份蒙版';

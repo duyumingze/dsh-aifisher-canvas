@@ -42,6 +42,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, join, resolve } from 'node:path';
 import { readJsonBody, sendJson } from '../http/httpUtil';
+import { FetchGuardError, fetchPublicBytes } from '../http/urlGuard';
 import { resolveDataDir } from './dataDir';
 import {
   assertExtensionForType,
@@ -602,6 +603,10 @@ function fail(res: ServerResponse, error: unknown): void {
     sendJson(res, error.status, { error: error.message, code: error.code });
     return;
   }
+  if (error instanceof FetchGuardError) {
+    sendJson(res, error.status, { error: error.message, code: error.code });
+    return;
+  }
   sendJson(res, 500, {
     error: error instanceof Error ? error.message : '资产库处理失败。',
     code: 'LIBRARY_FAILED',
@@ -610,34 +615,30 @@ function fail(res: ServerResponse, error: unknown): void {
 
 /** 外链素材：拉一次字节（不跟随跳转，与 /proxy 同一策略）。 */
 async function fetchRemoteBytes(rawUrl: string): Promise<{ bytes: Buffer; contentType: string }> {
-  let parsed: URL;
+  let result;
   try {
-    parsed = new URL(rawUrl);
-  } catch {
-    throw new LibraryError('外链素材地址无效。', 422, 'INVALID_LIBRARY_SOURCE_URL');
-  }
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    throw new LibraryError('只支持 http/https 外链。', 422, 'INVALID_LIBRARY_SOURCE_URL');
-  }
-  let response: Response;
-  try {
-    response = await fetch(parsed.href, {
-      redirect: 'error',
-      signal: AbortSignal.timeout(60_000),
+    result = await fetchPublicBytes(rawUrl, {
+      timeoutMs: 60_000,
+      // 外链素材要整段进内存再落盘：256 MiB 上限（超过的走下载按钮/本机导入）。
+      maxBytes: 256 * 1024 * 1024,
+      maxBytesMessage: '外链素材超过 256 MiB，请用「下载」或先保存到本机再导入。',
     });
   } catch (error) {
+    if (error instanceof FetchGuardError) {
+      throw new LibraryError(error.message, error.status, error.code);
+    }
     throw new LibraryError(
       `外链素材取数失败：${error instanceof Error ? error.message : String(error)}`,
       502,
       'LIBRARY_SOURCE_FETCH_FAILED',
     );
   }
-  if (!response.ok) {
-    throw new LibraryError(`外链素材取数失败（${response.status}）。`, 502, 'LIBRARY_SOURCE_FETCH_FAILED');
+  if (!result.ok) {
+    throw new LibraryError(`外链素材取数失败（${result.status}）。`, 502, 'LIBRARY_SOURCE_FETCH_FAILED');
   }
   return {
-    bytes: Buffer.from(await response.arrayBuffer()),
-    contentType: response.headers.get('content-type') ?? '',
+    bytes: result.bytes,
+    contentType: result.headers.get('content-type') ?? '',
   };
 }
 

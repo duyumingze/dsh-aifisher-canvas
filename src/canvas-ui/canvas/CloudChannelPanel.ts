@@ -272,6 +272,19 @@ const ZHENZHEN_PRESET = Object.freeze({
       kind: 'image' as ChannelKind,
       label: 'GPT Image 2.6 低价版',
     },
+    // v1.151：GPT Image 2.6 的 Flare / Sunburst 两条（2026-12-16，定价页
+    // https://www.zzai.app/pricing?kind=image&sort=hottest ）—— 与低价版同一套顶层参数，
+    // 多一个 `complexity`（low/medium/high，规划强度）；精修档适合定点编辑/小字，快速档适合试稿。
+    {
+      id: 'zhenzhen-image-g-v2.6-flare',
+      kind: 'image' as ChannelKind,
+      label: 'GPT Image 2.6 Flare 快速版',
+    },
+    {
+      id: 'zhenzhen-image-g-v2.6-sunburst',
+      kind: 'image' as ChannelKind,
+      label: 'GPT Image 2.6 Sunburst 精修版',
+    },
     // v1.117：GPT Image 2.5 三档（2026-12-02 用户原话「接一下 zhenzhen-image-g-v2.5-lowprice
     // 这个模型」+「zhenzhen-image-g-v2.5-sunburst」「zhenzhen-image-g-v2.5-flare」「这三个模型」，
     // 定价页 https://www.zzai.app/pricing?kind=image&sort=hottest ）——
@@ -306,6 +319,29 @@ const ZHENZHEN_PRESET = Object.freeze({
       id: 'zhenzhen-image-nb-pro-lowprice',
       kind: 'image' as ChannelKind,
       label: 'Nano Banana Pro 低价版',
+    },
+    // v1.151：Nano Banana 3（2026-12-16，用户原话「新模型香蕉模型3」）——
+    // 与上面七条旧 NB 不同：档位/比例在顶层且档位大写（1K/2K/4K，低价版多 8K），
+    // 画幅 14 种（含 1:4 / 1:8 / 8:1），参考图 ≤14 张。图层拆分款的请求体又是另一套（见 host）。
+    {
+      id: 'zhenzhen-image-nb-3',
+      kind: 'image' as ChannelKind,
+      label: 'Nano Banana 3',
+    },
+    {
+      id: 'zhenzhen-image-nb-3-lowprice',
+      kind: 'image' as ChannelKind,
+      label: 'Nano Banana 3 低价版',
+    },
+    {
+      id: 'zhenzhen-image-nb-3-layer-decomposition',
+      kind: 'image' as ChannelKind,
+      label: '图层拆分 · Nano Banana 3',
+    },
+    {
+      id: 'zhenzhen-image-nb-3-layer-decomposition-lowprice',
+      kind: 'image' as ChannelKind,
+      label: '图层拆分 · Nano Banana 3 低价版',
     },
     { id: 'zhenzhen-image-nb-2.1', kind: 'image' as ChannelKind, label: 'Nano Banana 2.1' },
     { id: 'zhenzhen-image-nb-pro', kind: 'image' as ChannelKind, label: 'Nano Banana Pro' },
@@ -940,8 +976,9 @@ export function mountCloudChannelPanel(host: HTMLElement): () => void {
       drafts = [...drafts, zhenzhenDraft(newCount++)];
       render();
       setStatus(
-        '已按 ZZAI 真真AI 预设填好地址（api.seedance.nz/v1）与 6 条 MiniMax H3 ComfyUI 工作流'
-          + '（通用 / WF漫剧 / JY特调 / 武戏 / 文戏 / 角色替换）—— 填上 API 令牌、点「保存通道」即可在画布视频节点里用。',
+        '已按 ZZAI 真真AI 预设填好地址（api.seedance.nz/v1）与模型'
+          + '（6 条 MiniMax H3 ComfyUI 工作流、GPT Image 2.5/2.6、Nano Banana 2/3/Pro、语音 2.8）'
+          + '—— 填上 API 令牌、点「保存通道」即可在画布上用。',
       );
     });
     actions.append(zhenzhenPreset);

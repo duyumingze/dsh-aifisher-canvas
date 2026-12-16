@@ -325,6 +325,43 @@ function parseArchive(buffer: Buffer): { archive: Archive } | { error: string; c
   };
 }
 
+const RESTORE_MEDIA_TYPES = new Set(['images', 'videos', 'audios']);
+
+/**
+ * 归档里的一个素材相对路径 → 恢复时真正的落盘路径。
+ *
+ * 只接受 `<原项目id>/<images|videos|audios>/…` 这种正规素材路径，并且最终必须落在
+ * 新建项目的对应类型目录内。以前只检查「在素材根之内」——于是一个恶意归档可以写
+ * `<别的项目>/images/x.png`（覆盖别人的素材）或 `../../canvas.json` 之外的处理里
+ * 任何在 media 根下的文件（例如侧车 .json）。恢复语义是「新建项目」，不该碰别的目录。
+ */
+function restoreMediaTarget(
+  mediaRoot: string,
+  newId: string,
+  oldId: string,
+  rel: unknown,
+): string | null {
+  if (!oldId || typeof rel !== 'string' || rel.length === 0 || rel.length > 1024) return null;
+  const prefix = `${oldId}/`;
+  if (!rel.startsWith(prefix)) return null;
+  const rest = rel.slice(prefix.length);
+  if (rest.includes('\\') || rest.includes('\0')) return null;
+  const segments = rest.split('/');
+  if (segments.length < 2) return null;
+  const [type, ...tail] = segments;
+  if (!RESTORE_MEDIA_TYPES.has(type)) return null;
+  for (const part of tail) {
+    if (!part || part === '.' || part === '..' || /[\u0000-\u001f]/.test(part)) return null;
+    if (/^[A-Za-z]:/.test(part)) return null;
+  }
+  // 侧车 JSON 不是素材本体，不允许被归档写回（否则能伪造任意生成记录）
+  if (tail[tail.length - 1].toLowerCase().endsWith('.json')) return null;
+  const typeRoot = resolve(mediaRoot, newId, type);
+  const target = resolve(typeRoot, ...tail);
+  if (target === typeRoot || !target.startsWith(typeRoot + sep)) return null;
+  return target;
+}
+
 /** 恢复：新建项目 + 写回素材。 */
 async function restoreArchive(
   deps: ProjectArchiveDeps,
@@ -354,18 +391,17 @@ async function restoreArchive(
   let restored = 0;
   let missing = 0;
   for (const [rel, base64] of Object.entries(archive.media)) {
-    if (!base64) {
+    if (typeof base64 !== 'string' || !base64) {
       missing += 1;
       continue;
     }
     // 归档里的路径是「<原项目id>/<类型>/<文件>」：恢复时必须换到新项目目录下，
-    // 否则会把素材写回（甚至覆盖）原项目的文件。
-    const relTarget =
-      oldId && rel.startsWith(`${oldId}/`) ? `${newId}/${rel.slice(oldId.length + 1)}` : rel;
-    // 越界路径一律拒（rel 来自归档文件，不能信）
-    const target = resolve(deps.mediaStore.rootDir, relTarget);
-    const root = resolve(deps.mediaStore.rootDir);
-    if (!target.startsWith(root + sep)) continue;
+    // 否则会把素材写回（甚至覆盖）原项目的文件；越界/畸形路径一律跳过。
+    const target = restoreMediaTarget(deps.mediaStore.rootDir, newId, oldId, rel);
+    if (!target) {
+      missing += 1;
+      continue;
+    }
     mkdirSync(dirname(target), { recursive: true });
     const tmp = `${target}.part`;
     await writeFile(tmp, Buffer.from(base64, 'base64'));
@@ -430,6 +466,23 @@ export async function handleProjectArchiveApi(input: {
       }
       if (!existsSync(path)) {
         sendJson(res, 404, { error: `备份文件不存在：${path}`, code: 'RESTORE_FILE_MISSING' });
+        return true;
+      }
+      try {
+        const info = statSync(path);
+        if (!info.isFile()) {
+          sendJson(res, 422, { error: '备份路径不是文件。', code: 'RESTORE_PATH_INVALID' });
+          return true;
+        }
+        if (info.size > MAX_IMPORT_BYTES) {
+          sendJson(res, 413, {
+            error: `备份文件超过 ${Math.round(MAX_IMPORT_BYTES / 1024 / 1024)} MiB。`,
+            code: 'RESTORE_TOO_LARGE',
+          });
+          return true;
+        }
+      } catch {
+        sendJson(res, 422, { error: '备份文件无法读取。', code: 'RESTORE_FILE_UNREADABLE' });
         return true;
       }
       buffer = await readFile(path);

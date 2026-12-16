@@ -96,7 +96,14 @@ const CANVAS_ALIAS = { '@': path.join(REPO, 'src', 'canvas-ui') };
 export default defineConfig([
   {
     // host 半：Node ESM + 类型声明
-    entry: { index: 'src/host/index.ts' },
+    entry: {
+      index: 'src/host/index.ts',
+      // 画布 preset 作用域里挂的那一行（工具裁剪），由 cordis.patch.yml 的
+      // preset 声明用 `dsh-aifisher-canvas/preset` 引用。
+      'host/preset/index': 'src/host/preset/index.ts',
+      // 宿主层注册 preset 的模块（patch 行 `dsh-aifisher-canvas/preset-declaration`）。
+      'host/preset/declaration': 'src/host/preset/declaration.ts',
+    },
     outDir: 'lib',
     format: ['esm'],
     platform: 'node',

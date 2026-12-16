@@ -274,6 +274,7 @@ async function serveBackgroundImage(
   const bytes = await readFile(imagePath(deps.dataDir, stored.ext));
   res.writeHead(200, {
     'content-type': EXT_MIME[stored.ext],
+    'x-content-type-options': 'nosniff',
     'content-length': String(bytes.length),
     // 换背景时 id 会变，所以可以放心让浏览器长期缓存
     'cache-control': 'public, max-age=31536000, immutable',

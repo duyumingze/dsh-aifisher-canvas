@@ -62,6 +62,30 @@ export function reportCanvasInfo(message: string, detail?: ReportDetail): void {
 }
 
 /**
+ * 诊断里只留「哪个地址挂了」的定位信息，不带 query / 签名。
+ * 服务商临时链接的 query 里常带 access_token / Signature，写进 /diagnostics（内存缓冲、
+ * 可被 agent 读到）就等于把还在有效期内的凭据落进了日志。
+ */
+function redactDiagnosticUrl(raw: string): string {
+  const value = typeof raw === 'string' ? raw : '';
+  if (!value) return '';
+  if (/^data:/i.test(value)) return 'data:…';
+  try {
+    const base =
+      typeof location !== 'undefined' && location.href && location.href !== 'null'
+        ? location.href
+        : 'http://localhost/';
+    const url = new URL(value, base);
+    if (url.protocol === 'http:' || url.protocol === 'https:') {
+      return `${url.origin}${url.pathname}`.slice(0, 500);
+    }
+    return `${url.protocol}${url.pathname}`.slice(0, 500);
+  } catch {
+    return value.split(/[?#]/)[0].slice(0, 500);
+  }
+}
+
+/**
  * 图片加载失败留痕（2026-10-20）。
  *
  * 云端生成的回执里可能是服务商的**临时链接**（host 侧落盘失败时的回落，见
@@ -79,7 +103,7 @@ export function installImageLoadTelemetry(): () => void {
     if (!src || reported.has(src)) return;
     reported.add(src);
     reportCanvasWarning('画布图片加载失败（链接可能已失效）', {
-      url: src.slice(0, 500),
+      url: redactDiagnosticUrl(src),
       alt: target.alt,
       remote: /^https?:/i.test(src),
     });

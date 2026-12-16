@@ -27,11 +27,12 @@
  * 落盘：<画布数据目录>/downloads.json（原子写）。
  */
 import { existsSync, mkdirSync, statSync } from 'node:fs';
-import { readFile, rename, writeFile } from 'node:fs/promises';
+import { copyFile, open, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { spawn } from 'node:child_process';
 import { basename, extname, isAbsolute, join, parse, resolve } from 'node:path';
 import { readJsonBody, sendJson } from '../http/httpUtil';
+import { FetchGuardError, publicFetch } from '../http/urlGuard';
 import { MediaError, parseDataUrl, type MediaStore } from './mediaStore';
 
 export interface MediaDownloadDeps {
@@ -160,26 +161,38 @@ export function uniqueDownloadTarget(directory: string, fileName: string): strin
   return uniqueTarget(directory, fileName);
 }
 
-/** 远程/本地取字节。返回 null 表示「这个 URL 我们不认」。 */
-async function fetchSource(
+type OpenedSource =
+  | { kind: 'local'; path: string; suggestedName: string | null }
+  | { kind: 'data'; bytes: Buffer; suggestedName: string | null }
+  | { kind: 'remote'; response: Response; suggestedName: string | null };
+
+/**
+ * 打开下载源。本地素材只回路径（真正写盘时 copyFile，不整段读进内存）；
+ * 外链已验证公网可达（内网/本机地址拒绝，除非 DSH_AIFISHER_ALLOW_PRIVATE_FETCH=1）。
+ * 返回 null 表示「这个 URL 我们不认」。
+ */
+async function openSource(
   deps: MediaDownloadDeps,
   sourceUrl: string,
-): Promise<{ bytes: Buffer; suggestedName: string | null } | null> {
+): Promise<OpenedSource | null> {
   const local = deps.mediaStore.localPathForUrl(sourceUrl);
   if (local) {
-    return { bytes: await readFile(local.path), suggestedName: local.filename };
+    return { kind: 'local', path: local.path, suggestedName: local.filename };
   }
   if (/^data:/i.test(sourceUrl)) {
     const parsed = parseDataUrl(sourceUrl);
-    return { bytes: parsed.buffer, suggestedName: null };
+    return { kind: 'data', bytes: parsed.buffer, suggestedName: null };
   }
   if (!/^https?:\/\//i.test(sourceUrl)) return null;
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), REMOTE_TIMEOUT_MS);
   try {
-    const response = await fetch(sourceUrl, { signal: controller.signal, redirect: 'follow' });
+    const { response, url } = await publicFetch(sourceUrl, { timeoutMs: REMOTE_TIMEOUT_MS });
     if (!response.ok) {
+      try {
+        await response.body?.cancel();
+      } catch {
+        /* ignore */
+      }
       throw new MediaError(
         `下载失败：源地址返回 ${response.status}。`,
         502,
@@ -188,10 +201,11 @@ async function fetchSource(
     }
     const length = Number(response.headers.get('content-length') ?? '0');
     if (Number.isFinite(length) && length > MAX_BYTES) {
-      throw new MediaError('下载失败：文件超过 2 GiB。', 413, 'DOWNLOAD_TOO_LARGE');
-    }
-    const bytes = Buffer.from(await response.arrayBuffer());
-    if (bytes.length > MAX_BYTES) {
+      try {
+        await response.body?.cancel();
+      } catch {
+        /* ignore */
+      }
       throw new MediaError('下载失败：文件超过 2 GiB。', 413, 'DOWNLOAD_TOO_LARGE');
     }
     const fromHeader = response.headers.get('content-disposition') ?? '';
@@ -206,16 +220,53 @@ async function fetchSource(
     }
     if (!suggested) {
       try {
-        const tail = basename(new URL(sourceUrl).pathname);
+        const tail = basename(new URL(url).pathname);
         suggested = tail || null;
       } catch {
         suggested = null;
       }
     }
-    return { bytes, suggestedName: suggested };
-  } finally {
-    clearTimeout(timer);
+    return { kind: 'remote', response, suggestedName: suggested };
+  } catch (error) {
+    if (error instanceof FetchGuardError) {
+      throw new MediaError(error.message, error.status, error.code);
+    }
+    throw error;
   }
+}
+
+/** 把远端响应流式写到临时文件，边写边数上限（不先把整段读进内存）。 */
+async function writeResponseToFile(
+  response: Response,
+  target: string,
+  maxBytes: number,
+): Promise<number> {
+  if (!response.body) {
+    throw new MediaError('下载失败：源地址返回空响应。', 502, 'DOWNLOAD_SOURCE_FAILED');
+  }
+  const handle = await open(target, 'w');
+  let total = 0;
+  try {
+    const reader = response.body.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        try {
+          await reader.cancel();
+        } catch {
+          /* ignore */
+        }
+        throw new MediaError('下载失败：文件超过 2 GiB。', 413, 'DOWNLOAD_TOO_LARGE');
+      }
+      await handle.write(value);
+    }
+  } finally {
+    await handle.close().catch(() => {});
+  }
+  return total;
 }
 
 /** 打开目录：Windows 用 explorer，macOS 用 open，Linux 用 xdg-open。 */
@@ -254,9 +305,9 @@ async function handleSave(
     return;
   }
 
-  let source: { bytes: Buffer; suggestedName: string | null } | null;
+  let source: OpenedSource | null;
   try {
-    source = await fetchSource(deps, body.sourceUrl);
+    source = await openSource(deps, body.sourceUrl);
   } catch (error) {
     if (error instanceof MediaError) {
       sendJson(res, error.status, { error: error.message, code: error.code });
@@ -296,9 +347,24 @@ async function handleSave(
   const target = uniqueTarget(directory, fileName);
   const tmp = `${target}.part`;
   try {
-    await writeFile(tmp, source.bytes);
+    if (source.kind === 'local') {
+      await copyFile(source.path, tmp);
+    } else if (source.kind === 'data') {
+      await writeFile(tmp, source.bytes);
+    } else {
+      await writeResponseToFile(source.response, tmp, MAX_BYTES);
+    }
     await rename(tmp, target);
   } catch (error) {
+    try {
+      await unlink(tmp);
+    } catch {
+      /* 半截文件不存在/删不掉都不影响报错 */
+    }
+    if (error instanceof MediaError) {
+      sendJson(res, error.status, { error: error.message, code: error.code });
+      return;
+    }
     sendJson(res, 500, {
       error: `写入下载目录失败：${error instanceof Error ? error.message : String(error)}`,
       code: 'DOWNLOAD_WRITE_FAILED',

@@ -6,7 +6,8 @@
  *   ① 重写 frontmatter：只留 name / description（官方 provider 的扁平子集；原文件的
  *      triggers / agent_created / version 不是 provider 认识的键，留着有被整条拒绝的风险）；
  *      description 末尾追加画布版标记，供模型在选择技能时看到。
- *   ② 正文末尾追加 docs/skill-canvas-adapter-*.md 的适配层（该层自带「本节优先」裁决）。
+ *   ② 正文末尾只追加一段 ~200 字指针，指向 canvas-film-pipeline 的
+ *      references/contract-canvas.md（P1 单一契约来源；不再把 5 份旧适配层整段拼进模块）。
  *   ③ 源是**目录**时（带 references/ 等多文件技能），把该目录里的附属文件原样复制到产物，
  *      只重写 SKILL.md —— 否则装完 SKILL.md 里的 references/xxx.md 链接全是断的。
  *
@@ -67,6 +68,24 @@ const SOURCES = [
     suffix: '（画布版：文末追加 canvas-gen/v1 派发单，模型名与参数以画布 models 实查为准、参考图走上游连线；执行动作见 references/canvas-execution.md）',
   },
 ];
+
+/**
+ * 模块级技能末尾的契约指针（P1 单一契约）。
+ *
+ * 过去这里会拼 docs/skill-canvas-adapter-*.md 整段（5 份约 15K 字符），与
+ * canvas-film-pipeline/references/contract-canvas.md 各写一份，容易漂移且每次加载都重复付费。
+ * 现在只留指针；真正接口细节由 canvas_control skillLoad{file} 按需读唯一契约。
+ */
+const CONTRACT_POINTER = [
+  '---',
+  '',
+  '## 画布执行契约（唯一来源）',
+  '',
+  '本技能只保留创作方法。画布字段、权限边界、审批红线与输出 schema 以 `canvas-film-pipeline` 的',
+  '`references/contract-canvas.md` 为准；需要时用 `canvas_control {action:"skillLoad", name:"canvas-film-pipeline",',
+  'file:"references/contract-canvas.md"}` 读取，不要照旧适配层猜字段。',
+  '',
+].join('\n');
 
 /**
  * 外挂（私有）技能：**源码不在本仓库**，只在本机知识库里。
@@ -189,7 +208,6 @@ function copySiblingDirs(entry, source, outDir) {
 }
 
 function buildOne(entry, source, outDir) {
-  const adapter = readFileSync(path.join(ROOT, entry.adapter), 'utf8').trim();
   const frontmatter = [
     '---',
     `name: ${source.name}`,
@@ -198,7 +216,7 @@ function buildOne(entry, source, outDir) {
     '',
   ].join('\n');
 
-  const content = `${frontmatter}${source.body.trimEnd()}\n\n---\n\n${adapter}\n`;
+  const content = `${frontmatter}${source.body.trimEnd()}\n\n${CONTRACT_POINTER}\n`;
   const dir = path.join(outDir, source.name);
   mkdirSync(dir, { recursive: true });
   writeFileSync(path.join(dir, 'SKILL.md'), content, 'utf8');

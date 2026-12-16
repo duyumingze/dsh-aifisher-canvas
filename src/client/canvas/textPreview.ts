@@ -65,6 +65,32 @@ const ICON_CLOSE =
 function sanitizeRenderedHtml(html: string): string {
   const holder = document.createElement('div');
   holder.innerHTML = html;
+  // 纵深防御：正文只该是 ProseMirror 允许的文本结构（段落/标题/列表/表格/代码/code 标记）。
+  // 编辑器 DOM 是受信任的渲染结果，但「共享的 .fisherai 项目」「导入的 Markdown」都算外部数据 ——
+  // 这里再洗一遍：危险标签整段删掉，事件属性删掉，非 http(s)/mailto 的链接地址删掉。
+  holder
+    .querySelectorAll(
+      'script, style, iframe, frame, frameset, object, embed, applet, link, meta, base, form, input, button, select, textarea, img, picture, video, audio, source, track, canvas, svg, math, template',
+    )
+    .forEach((node) => node.remove());
+  holder.querySelectorAll('*').forEach((node) => {
+    for (const attr of Array.from(node.attributes)) {
+      const name = attr.name.toLowerCase();
+      if (name.startsWith('on') || name === 'srcdoc') {
+        node.removeAttribute(attr.name);
+        continue;
+      }
+      if (name === 'href' || name === 'src' || name === 'xlink:href' || name === 'action' || name === 'formaction') {
+        let protocol = '';
+        try {
+          protocol = new URL(attr.value, 'http://preview.invalid/').protocol;
+        } catch {
+          protocol = '';
+        }
+        if (!['http:', 'https:', 'mailto:'].includes(protocol)) node.removeAttribute(attr.name);
+      }
+    }
+  });
   holder.querySelectorAll('[class*="ProseMirror-trailingbreak"]').forEach((node) => node.remove());
   holder.querySelectorAll('[contenteditable]').forEach((node) => node.removeAttribute('contenteditable'));
   holder.querySelectorAll('[spellcheck], [translate]').forEach((node) => {

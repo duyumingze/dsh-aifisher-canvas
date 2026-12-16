@@ -122,6 +122,11 @@ export interface CanvasJobInput {
   shots?: unknown;
   columns?: unknown;
   anchorId?: unknown;
+  /** P1：直接吃 canvas-shots/v1 块（locks/style/shots）。 */
+  schema?: unknown;
+  style?: unknown;
+  locks?: unknown;
+  createLocks?: unknown;
   /** 采不采用项目记忆里的参考锚点（默认 true）。 */
   lockAnchors?: unknown;
   /** 采不采用「准备批次」（默认 true）。false = 只建节点不准备生成。 */
@@ -325,6 +330,10 @@ export function createCanvasJobs(deps: CanvasJobDeps) {
           shots: input.shots,
           ...(input.columns !== undefined ? { columns: input.columns } : {}),
           ...(typeof input.anchorId === 'string' ? { anchorId: input.anchorId } : {}),
+          ...(input.schema !== undefined ? { schema: input.schema } : {}),
+          ...(input.style !== undefined ? { style: input.style } : {}),
+          ...(input.locks !== undefined ? { locks: input.locks } : {}),
+          ...(input.createLocks !== undefined ? { createLocks: input.createLocks } : {}),
         },
         first.nodes,
       );

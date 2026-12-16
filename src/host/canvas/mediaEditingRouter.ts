@@ -31,6 +31,7 @@ import { readFile, rename, rm, writeFile } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { extname, join } from 'node:path';
 import { readJsonBody, sendJson } from '../http/httpUtil';
+import { FetchGuardError, assertPublicHttpUrl } from '../http/urlGuard';
 import { createFfmpegRunner, FfmpegError, type FfmpegRunner } from '../media/ffmpeg';
 import {
   MEDIA_URL_BASE,
@@ -270,12 +271,13 @@ async function materialize(rawUrl: string, mediaStore: MediaStore): Promise<Inpu
   if (/^https?:\/\//i.test(value)) {
     let parsed: URL;
     try {
-      parsed = new URL(value);
-    } catch {
+      // 远程素材同样只允许公网地址（本机/内网/元数据地址拒绝；重定向已按 error 处理）
+      parsed = await assertPublicHttpUrl(value);
+    } catch (error) {
+      if (error instanceof FetchGuardError) {
+        throw new MediaError(error.message, error.status, error.code);
+      }
       throw new MediaError('远程素材地址无效。', 422, 'INVALID_MEDIA_URL');
-    }
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-      throw new MediaError('只接受 http/https 远程素材。', 422, 'INVALID_MEDIA_URL');
     }
     // 与 mediaRouter 的代理同向：不跟随跳转（跳转目标可能是内网/回环）
     let response: Response;

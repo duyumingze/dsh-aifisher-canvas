@@ -1,6 +1,11 @@
 /**
  * 画布对话面板的「大脑」（host 半）：把面板的消息接到 **DSH 自己的会话**上。
  *
+ * 状态（v1.149）：**LEGACY（旧面板兼容层）**。画布右侧栏现在渲染 DSH 原生会话
+ * （CanvasChatDock），不再走这里；P2 清理审计确认 `test-canvas-agent-chat`、
+ * `test-canvas-agent-speed`、`smoke-contract` 仍直接依赖 `/chat/*`、`agent-chat.json`
+ * 与模型桥，所以按风险 6 保留、不删（删除会破坏兼容面）。新功能只加到 dock/preset 路径。
+ *
  * 为什么用 DSH 会话而不是另起一套模型调用：
  *   ① 不用多配任何东西 —— 画布助手用的就是 DSH 当前的模型与渠道；
  *   ② 画布控制能力本来就在 DSH 这边 —— `canvas_control` 工具 + agentBridge 长轮询
@@ -245,7 +250,7 @@ function failureFromTurnEnd(reason: unknown, model: string | undefined): Error |
     // 否则用户只会看到「点击发送没有回应」。
     return new CanvasChatTurnError(
       `这个模型在 DSH 里还没有配密钥（${model ? `${model} · ` : ''}${raw}）。` +
-        '请在面板左下角换一个模型，或在 DSH 的「模型」页给这个来源填上 Key。',
+        '请在 DSH 的模型选择器里换一个模型，或在 DSH 的「模型」页给这个来源填上 Key。',
       code,
     );
   }

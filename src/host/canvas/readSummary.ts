@@ -16,7 +16,80 @@
 export const READ_TEXT_LIMIT = 240;
 
 /** digest 视图最多列出的节点条数（超出只保留统计，避免大项目撑爆上下文）。 */
-export const DIGEST_NODE_LIMIT = 200;
+export const DIGEST_NODE_LIMIT = 60;
+
+/**
+ * 默认 read 最多回多少条节点（超出走 offset/limit 分页）。
+ *
+ * 背景（P0 输出裁剪）：54 节点画布的一次 read 容易到 20K+ 字符，而模型通常
+ * 只需要「当前要动的几条」。默认分页让大画布不再把全量节点塞进上下文。
+ */
+export const READ_NODE_LIMIT = 30;
+
+/** edit 回执里 prompt/textContent 的默认截断长度。 */
+export const EDIT_TEXT_LIMIT = 160;
+
+/**
+ * 训练/操作必须的字段白名单（默认 read / edit 回执共用）。
+ *
+ * 刻意不包含：lastFrame（data URL）、compositorGraph、textRichContent、parameters
+ * （整块参数 JSON）——这些是历史 read 体积的大头；需要全文/参数时走 detail:"full"。
+ * 另外所有 `*Model` 字段（imageModel/textModel/...）会原样保留，避免不同节点类型
+ * 的模型字段丢失。
+ */
+const READ_NODE_FIELDS = new Set([
+  'id',
+  'type',
+  'title',
+  'model',
+  'status',
+  'x',
+  'y',
+  'parentIds',
+  'sourcePortIndices',
+  'groupId',
+  'prompt',
+  'textContent',
+  'resultUrl',
+  'resultUrls',
+  'textTruncated',
+  'kind',
+  'definitionId',
+  'imageMode',
+  'videoMode',
+  'audioMode',
+  'textMode',
+  'aspectRatio',
+  'resolution',
+  'duration',
+  'generateCount',
+  'quality',
+  'detail',
+]);
+
+/** 默认 read 与 edit 回执共用的紧凑节点投影（不含重字段）。 */
+export function compactCanvasNode(
+  raw: unknown,
+  maxTextChars: number = READ_TEXT_LIMIT,
+): Record<string, unknown> | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const node = raw as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(node)) {
+    if (!READ_NODE_FIELDS.has(key) && !/Model$/.test(key)) continue;
+    if (key === 'prompt' || key === 'textContent') {
+      if (typeof value === 'string' && value.length > maxTextChars) {
+        out[key] = `${value.slice(0, maxTextChars)}…`;
+        out.textTruncated = true;
+      } else {
+        out[key] = value;
+      }
+      continue;
+    }
+    out[key] = value;
+  }
+  return out;
+}
 
 /** 有「提示词」语义的生成类节点（Text 节点用 textContent，不走这条提示）。 */
 const GENERATION_TYPES = new Set(['image', 'video', 'audio']);
@@ -173,6 +246,10 @@ export interface SummarizeCanvasReadOptions {
   digest?: boolean;
   /** digest 视图追加的字段（v1.59：项目记忆条数 / 一致性覆盖率 / 副驾建议）。 */
   digestExtra?: Record<string, unknown>;
+  /** 默认 read 的节点分页起点。 */
+  offset?: number;
+  /** 默认 read 的单页节点数（默认 30，最大 200）。 */
+  limit?: number;
 }
 
 /**
@@ -187,7 +264,13 @@ export function summarizeCanvasRead(
   result: unknown,
   options: SummarizeCanvasReadOptions = {},
 ): unknown {
-  const { full = false, maxTextChars = READ_TEXT_LIMIT, digest = false } = options;
+  const {
+    full = false,
+    maxTextChars = READ_TEXT_LIMIT,
+    digest = false,
+    offset = 0,
+    limit = READ_NODE_LIMIT,
+  } = options;
   if (digest && result && typeof result === 'object') {
     const record = result as Record<string, unknown>;
     if (record.ok === true && Array.isArray(record.nodes)) {
@@ -198,28 +281,108 @@ export function summarizeCanvasRead(
   const record = result as Record<string, unknown>;
   if (record.ok !== true || !Array.isArray(record.nodes)) return result;
 
-  let truncated = false;
-  const nodes = record.nodes.map((node) => {
-    if (!node || typeof node !== 'object' || Array.isArray(node)) return node;
-    const next = { ...(node as Record<string, unknown>) };
+  const total = record.nodes.length;
+  const start = Number.isFinite(offset) ? Math.max(0, Math.trunc(offset)) : 0;
+  const pageLimit = Number.isFinite(limit)
+    ? Math.max(1, Math.min(200, Math.trunc(limit)))
+    : READ_NODE_LIMIT;
+  const rawNodes = record.nodes.slice(start, start + pageLimit);
+  let textTruncated = false;
+  const nodes = rawNodes.flatMap((node) => {
+    const projected = compactCanvasNode(node, maxTextChars);
+    if (!projected) return [];
     for (const key of ['prompt', 'textContent'] as const) {
-      const value = next[key];
+      const value = (node as Record<string, unknown>)[key];
       if (typeof value === 'string' && value.length > maxTextChars) {
-        next[key] = `${value.slice(0, maxTextChars)}…`;
-        next.textTruncated = true;
-        truncated = true;
+        textTruncated = true;
       }
     }
-    return next;
+    return [projected];
   });
 
-  if (!truncated) return { ...record, nodes };
+  const paged = total > pageLimit || start > 0;
+  const nextOffset = start + nodes.length < total ? start + nodes.length : null;
+  if (!textTruncated && !paged) return { ...record, nodes };
   return {
     ...record,
     nodes,
+    ...(nextOffset !== null ? { nextOffset } : {}),
+    ...(paged ? { truncated: true } : {}),
     readSummary: {
       maxTextChars,
-      hint: '节点正文已截断；需要读全文请再调用一次 read 并带 detail:"full"。',
+      total,
+      offset: start,
+      limit: pageLimit,
+      returned: nodes.length,
+      ...(nextOffset !== null ? { nextOffset } : {}),
+      ...(paged ? { truncated: true } : {}),
+      ...(textTruncated ? { textTruncated: true } : {}),
+      hint:
+        (paged
+          ? nodes.length === 0
+            ? `offset:${start} 已超出范围（共 ${total} 个节点）；请从 0 到 ${Math.max(0, total - 1)} 之间重新取 offset。`
+            : nextOffset !== null
+              ? `节点只回了第 ${start + 1}-${start + nodes.length} 条（共 ${total} 条）；继续读请带 offset:${nextOffset}。`
+              : `节点第 ${start + 1}-${start + nodes.length} 条（共 ${total} 条），已到最后一页。`
+          : '节点正文已截断；') +
+        '需要节点全文/参数请再调用 read 并带 detail:"full"。',
     },
+  };
+}
+
+/**
+ * edit 的成功回执：只投影本次改动过的节点（和分组），不再回 30+ 节点的全量快照。
+ *
+ * 调用方负责传入本次 edit 的 touched id（节点 id 或分组 id）。找不到的 id 记进
+ * `removed`，这样 delete / ungroup 也能给模型一个明确的回执。
+ */
+export function summarizeEditSnapshot(
+  snapshot: unknown,
+  touchedIds: readonly string[],
+  revision?: unknown,
+): unknown {
+  if (!snapshot || typeof snapshot !== 'object') return snapshot;
+  const record = snapshot as Record<string, unknown>;
+  if (record.ok === false) return snapshot;
+  const touched = new Set(touchedIds.filter((id) => typeof id === 'string' && id.length > 0));
+  const rawNodes = Array.isArray(record.nodes) ? record.nodes : [];
+  const rawGroups = Array.isArray(record.groups) ? record.groups : [];
+  const nodes = rawNodes.flatMap((raw) => {
+    if (!raw || typeof raw !== 'object') return [];
+    const id = (raw as { id?: unknown }).id;
+    if (typeof id !== 'string' || !touched.has(id)) return [];
+    const compact = compactCanvasNode(raw, EDIT_TEXT_LIMIT);
+    return compact ? [compact] : [];
+  });
+  const groups = rawGroups.flatMap((raw) => {
+    if (!raw || typeof raw !== 'object') return [];
+    const group = raw as { id?: unknown; label?: unknown; nodeIds?: unknown };
+    if (typeof group.id !== 'string' || !touched.has(group.id)) return [];
+    return [
+      {
+        id: group.id,
+        ...(typeof group.label === 'string' ? { label: group.label } : {}),
+        nodeIds: Array.isArray(group.nodeIds) ? group.nodeIds : [],
+      },
+    ];
+  });
+  const present = new Set([
+    ...nodes.map((node) => String(node.id)),
+    ...groups.map((group) => group.id),
+  ]);
+  const removed = [...touched].filter((id) => !present.has(id));
+  return {
+    ...(record.ok === true ? { ok: true } : {}),
+    ...(typeof revision === 'string'
+      ? { revision }
+      : typeof record.revision === 'string'
+        ? { revision: record.revision }
+        : {}),
+    view: 'edit',
+    nodes,
+    ...(groups.length > 0 ? { groups } : {}),
+    ...(removed.length > 0 ? { removed } : {}),
+    untouchedNodes: Math.max(0, rawNodes.length - nodes.length),
+    hint: '只回本次改动的节点；其它节点未变。需要更多细节请用 read（分页）或 detail:"full"。',
   };
 }

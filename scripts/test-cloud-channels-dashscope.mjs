@@ -13,12 +13,15 @@
  *   → { output:{ task_status:'SUCCEEDED', choices:[{ message:{ content:[{image:'https://…'}] } }] } }
  *
  * 这套和 OpenAI / 魔搭 / FisherAI **没有一处相同**，而配错的表现是 400 或空结果
- * （报错里看不出缺的是哪个字段）。所以这里用真 HTTP 的假上游把五件事钉死：
+ * （报错里看不出缺的是哪个字段）。所以这里用真 HTTP 的假上游把六件事钉死：
  *   ① 路径、异步头、请求体形状（input.messages + parameters，没有顶层 prompt）；
  *   ② 任务号在 output.task_id、轮询地址是 /api/v1/tasks/{id}（baseUrl 带不带 /api/v1 都要对）；
  *   ③ 结果从 output.choices[0].message.content[].image 里认出来并落素材库；
  *   ④ 只收公网直链参考图 —— 本机素材给可操作的 422，不静默丢掉；
- *   ⑤ 模型类型推断：名字带 image-generation 的不能被 `kling` 这个视频词根带偏成视频。
+ *   ⑤ 模型类型推断：名字带 image-generation 的不能被 `kling` 这个视频词根带偏成视频；
+ *   ⑥ Qwen-Image 异步文生图（3.0/2.1 系列，2026-12-14 接）：同路径但参数不同 ——
+ *      `size`（"宽*高"）替代 aspect_ratio/resolution、n 夹 1–6、content 只一个 text；
+ *      结果从 output.results[].url 认出来；参考图（公网直链也不要）给 422 CHANNEL_REFERENCE_UNSUPPORTED。
  *
  * 用法：node scripts/test-cloud-channels-dashscope.mjs   （需要先 pnpm build）
  */
@@ -49,10 +52,12 @@ const PNG_BYTES = Buffer.from(
 );
 
 const MODEL_ID = 'kling/kling-v3-omni-image-generation';
+const QWEN_MODEL = 'qwen-image-3.0-pro';
 const CHANNEL_ID = 'dashscope';
 const CHANNEL_LABEL = '百炼回归';
 const OK_TASK = 'task-ds-ok';
 const BAD_TASK = 'task-ds-bad';
+const QWEN_TASK = 'task-ds-qwen';
 const SUBMIT_PATH = '/api/v1/services/aigc/image-generation/generation';
 
 const received = [];
@@ -86,7 +91,12 @@ const upstream = createServer((req, res) => {
 
     if (req.method === 'POST' && req.url === SUBMIT_PATH) {
       submitCount += 1;
-      const taskId = String(body?.model ?? '').includes('doomed') ? BAD_TASK : OK_TASK;
+      const modelId = String(body?.model ?? '');
+      const taskId = modelId.includes('doomed')
+        ? BAD_TASK
+        : modelId.startsWith('qwen-image')
+          ? QWEN_TASK
+          : OK_TASK;
       return json(200, {
         output: { task_id: taskId, task_status: 'PENDING' },
         request_id: 'rid-submit',
@@ -107,6 +117,22 @@ const upstream = createServer((req, res) => {
       }
       if (polls < 2) {
         return json(200, { request_id: 'rid-poll', output: { task_id: taskId, task_status: 'RUNNING' } });
+      }
+      if (taskId === QWEN_TASK) {
+        // qwen-image 异步接口的收尾形状：output.results[]（不是可灵的 choices[].message.content[].image）。
+        return json(200, {
+          request_id: 'rid-poll',
+          output: {
+            task_id: taskId,
+            task_status: 'SUCCEEDED',
+            results: [
+              { orig_prompt: '一张海报', actual_prompt: '一张海报，高品质', url: `${base}/ds-result.png?q=1` },
+              { orig_prompt: '一张海报', actual_prompt: '一张海报，高品质', url: `${base}/ds-result.png?q=2` },
+            ],
+            task_metrics: { TOTAL: 2, SUCCEEDED: 2, FAILED: 0 },
+          },
+          usage: { image_count: 2 },
+        });
       }
       return json(200, {
         request_id: 'rid-poll',
@@ -333,6 +359,110 @@ console.log('\n=== 参考图：只收公网直链，本机素材给可操作的 
 }
 
 // ---------------------------------------------------------------------------
+console.log('\n=== Qwen-Image（百炼异步文生图 3.0/2.1 系列）===');
+{
+  const saved = await saveChannel({ models: [{ id: QWEN_MODEL, kind: 'image' }] });
+  check('保存 qwen-image 模型：200', saved.status === 200, String(saved.status));
+  const qwenEntry = ((saved.json().channels ?? []).find((item) => item.id === CHANNEL_ID)?.models ?? [])
+    .find((item) => item.id === QWEN_MODEL) ?? {};
+  const profile = qwenEntry.imageProfile ?? {};
+  check(
+    'imageProfile：1K/2K 两档 + 八档宽高比 + n≤6 + 每档价（1K ¥0.25 / 2K ¥0.5）',
+    JSON.stringify(profile.resolutions) === '["1K","2K"]' &&
+      Array.isArray(profile.aspectRatios) && profile.aspectRatios.length === 8 &&
+      profile.maxCount === 6 && profile.cost?.['1K'] === 0.25 && profile.cost?.['2K'] === 0.5,
+    JSON.stringify(profile),
+  );
+
+  const before = submitCount;
+  const result = await generate({
+    projectId: 'proj-dashscope',
+    nodeId: 'n-qwen',
+    prompt: '一张竖幅户外人像摄影海报',
+    imageModel: QWEN_MODEL,
+    aspectRatio: '16:9',
+    resolution: '2K',
+    generateCount: 2,
+  });
+  const body = JSON.parse(result.body);
+  check('出图 → 200', result.status === 200, `status=${result.status} ${result.body.slice(0, 200)}`);
+  const submit = lastSubmit() ?? {};
+  check('提交路径仍是 image-generation/generation（与可灵同一条）', submit.url === SUBMIT_PATH, String(submit.url));
+  const parameters = submit.body?.parameters ?? {};
+  check(
+    'parameters = {n:2, size:"2048*1152"}（size 替代 aspect_ratio/resolution）',
+    parameters.n === 2 && parameters.size === '2048*1152' &&
+      parameters.aspect_ratio === undefined && parameters.resolution === undefined,
+    JSON.stringify(parameters),
+  );
+  check(
+    'prompt_extend / watermark 不发（走端点默认 true/false）',
+    parameters.prompt_extend === undefined && parameters.watermark === undefined,
+    JSON.stringify(Object.keys(parameters)),
+  );
+  const content = submit.body?.input?.messages?.[0]?.content ?? [];
+  check(
+    'content 只有一个 text（items:1–1，没有 image）',
+    content.length === 1 && typeof content[0]?.text === 'string' && content[0]?.image === undefined,
+    JSON.stringify(content).slice(0, 120),
+  );
+  check(
+    '结果从 output.results[].url 认出来（两张）',
+    Array.isArray(body.resultUrls) && body.resultUrls.length === 2,
+    JSON.stringify(body.resultUrls ?? null),
+  );
+  check('返回的是本站素材 URL（临时链接已下载转存）',
+    String(body.resultUrl).startsWith('/api/aifisher/canvas/media/'), String(body.resultUrl));
+
+  // n 夹 1–6：端点收 6 张封顶，用户填 9 不能原样发上去
+  const nine = await generate({
+    projectId: 'proj-dashscope',
+    prompt: '九张',
+    imageModel: QWEN_MODEL,
+    generateCount: 9,
+  });
+  check('生成数量 9 → parameters.n=6（夹到端点上限，不是可灵的 9）',
+    nine.status === 200 && lastSubmit()?.body?.parameters?.n === 6,
+    `status=${nine.status} n=${lastSubmit()?.body?.parameters?.n}`);
+
+  // 档位 + 比例 → 像素尺寸；比例给不出就不发 size（端点自动推荐分辨率）
+  const oneK = await generate({
+    projectId: 'proj-dashscope',
+    prompt: '方图',
+    imageModel: QWEN_MODEL,
+    aspectRatio: '1:1',
+    resolution: '1K',
+  });
+  check('1K + 1:1 → size "1024*1024"',
+    oneK.status === 200 && lastSubmit()?.body?.parameters?.size === '1024*1024',
+    JSON.stringify(lastSubmit()?.body?.parameters ?? null));
+  const noRatio = await generate({ projectId: 'proj-dashscope', prompt: '自动', imageModel: QWEN_MODEL });
+  check('没给比例 → 不发 size（模型自动推荐分辨率）',
+    noRatio.status === 200 && lastSubmit()?.body?.parameters?.size === undefined,
+    JSON.stringify(lastSubmit()?.body?.parameters ?? null));
+
+  // 参考图：这套接口根本不要图（公网直链也拒），422 且不提交
+  const beforeRef = submitCount;
+  const refResult = await generate({
+    projectId: 'proj-dashscope',
+    prompt: '把这张图改成水彩',
+    imageModel: QWEN_MODEL,
+    imageBase64: `data:image/png;base64,${PNG_BYTES.toString('base64')}`,
+  });
+  const refBody = JSON.parse(refResult.body);
+  check('参考图 → 422', refResult.status === 422, `status=${refResult.status} ${refResult.body.slice(0, 160)}`);
+  check('错误码是 CHANNEL_REFERENCE_UNSUPPORTED（不是可灵那条 CHANNEL_REFERENCE_NOT_PUBLIC）',
+    refBody.code === 'CHANNEL_REFERENCE_UNSUPPORTED', String(refBody.code));
+  check('hint 说清了出路（当纯文生图 / 换可灵或支持参考图的通道）',
+    /文生图/.test(String(refBody.hint)) && /可灵/.test(String(refBody.hint)),
+    String(refBody.hint).slice(0, 120));
+  check('**没有**把请求发出去（不静默丢图、也不白花钱）', submitCount === beforeRef, `${beforeRef} → ${submitCount}`);
+
+  // 恢复可灵通道（后面的段落还用 MODEL_ID）
+  await saveChannel();
+}
+
+// ---------------------------------------------------------------------------
 console.log('\n=== 任务失败：HTTP 200 + 根上 code/message 也要认成失败 ===');
 {
   const saved = await saveChannel({ models: [{ id: `${MODEL_ID}-doomed`, kind: 'image' }] });
@@ -352,6 +482,8 @@ console.log('\n=== 产物契约 ===');
   const hostBundle = readFileSync(resolve(ROOT, 'lib/index.js'), 'utf8');
   check('产物里有百炼提交路径', hostBundle.includes('services/aigc/image-generation/generation'));
   check('产物里有 X-DashScope-Async', hostBundle.includes('X-DashScope-Async'));
+  check('产物里有 qwen-image 异步模型枚举', hostBundle.includes('qwen-image-3.0-pro'));
+  check('产物里有参考图拦截码 CHANNEL_REFERENCE_UNSUPPORTED', hostBundle.includes('CHANNEL_REFERENCE_UNSUPPORTED'));
 }
 
 upstream.close();

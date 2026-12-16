@@ -18,9 +18,10 @@
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createReadStream, existsSync, statSync } from 'node:fs';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { basename, dirname, extname, join, resolve } from 'node:path';
 import { readJsonBody, readRawBody, sendJson } from '../http/httpUtil';
+import { FetchGuardError, assertPublicHttpUrl } from '../http/urlGuard';
 import {
   assertExtensionForType,
   MediaError,
@@ -61,6 +62,10 @@ function fail(res: ServerResponse, error: unknown): void {
     sendJson(res, error.status, { error: error.message, code: error.code });
     return;
   }
+  if (error instanceof FetchGuardError) {
+    sendJson(res, error.status, { error: error.message, code: error.code });
+    return;
+  }
   sendJson(res, 500, {
     error: error instanceof Error ? error.message : '素材处理失败',
     code: 'MEDIA_FAILED',
@@ -80,6 +85,8 @@ function serveMediaFile(
   // 文件名带随机后缀，内容不会变 —— 可以放心长缓存
   const headers: Record<string, string> = {
     'content-type': type,
+    // 约定俗成：按扩展名给的类型不许浏览器再猜（上传内容被改名成 .png 的 HTML 也不会被当页面打开）
+    'x-content-type-options': 'nosniff',
     'accept-ranges': 'bytes',
     'cache-control': 'private, max-age=31536000, immutable',
     ...extraHeaders,
@@ -127,13 +134,15 @@ async function proxyRemote(
 ): Promise<void> {
   let parsed: URL;
   try {
-    parsed = new URL(rawUrl);
-  } catch {
+    // 不只查协议：本机/内网/链路本地（含 169.254.169.254 元数据服务）一律拒绝，
+    // 除非用户显式打开 DSH_AIFISHER_ALLOW_PRIVATE_FETCH。
+    parsed = await assertPublicHttpUrl(rawUrl);
+  } catch (error) {
+    if (error instanceof FetchGuardError) {
+      sendJson(res, error.status, { error: error.message, code: error.code });
+      return;
+    }
     sendJson(res, 422, { error: '代理地址无效。', code: 'INVALID_PROXY_URL' });
-    return;
-  }
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    sendJson(res, 422, { error: '只允许代理 http/https 地址。', code: 'INVALID_PROXY_URL' });
     return;
   }
   // 与上游 externalUrlPolicy 同向：不跟随跳转（跳转后的地址可能是内网/回环）
@@ -355,7 +364,14 @@ export async function handleMediaApi(input: {
         sendJson(res, 405, { error: 'method not allowed' });
         return true;
       }
-      const filename = decodeURIComponent(String(req.headers['x-filename'] ?? '')) || 'upload';
+      let rawFilename = String(req.headers['x-filename'] ?? '');
+      try {
+        rawFilename = decodeURIComponent(rawFilename);
+      } catch {
+        sendJson(res, 422, { error: 'x-filename 编码无效。', code: 'INVALID_FILENAME' });
+        return true;
+      }
+      const filename = rawFilename || 'upload';
       const projectId = String(req.headers['x-project-id'] ?? '') || 'default';
       const nodeId = String(req.headers['x-node-id'] ?? '') || undefined;
       assertExtensionForType(filename, type);
@@ -372,7 +388,8 @@ export async function handleMediaApi(input: {
         ...(nodeId ? { nodeId } : {}),
         source: 'upload',
       });
-      sendJson(res, 200, { url: record.url, asset: record });
+      const { path: _localPath, ...asset } = record;
+      sendJson(res, 200, { url: record.url, asset });
       return true;
     }
 
@@ -405,17 +422,21 @@ export async function handleMediaApi(input: {
       }
       const filename =
         typeof body?.filename === 'string' && body.filename ? body.filename : basename(absolute);
+      // 关键：扩展名必须按**真实源文件**判一次。以前只看客户端给的 filename，
+      // 于是「path 指向任意本地文件 + filename 写 x.png」就能把任何文件当图片读走。
+      assertExtensionForType(basename(absolute), type);
       assertExtensionForType(filename, type);
-      const bytes = await readFile(absolute);
-      const record = await mediaStore.save({
+      // copyFrom 会先 stat 判大小再 copyFile：不把任意大的本地文件整个读进内存
+      const record = await mediaStore.copyFrom({
+        sourcePath: absolute,
         projectId: typeof body?.projectId === 'string' && body.projectId ? body.projectId : 'default',
         type,
-        bytes,
         filename,
-        ...(typeof body?.nodeId === 'string' && body.nodeId ? { nodeId: body.nodeId } : {}),
         source: 'import',
+        ...(typeof body?.nodeId === 'string' && body.nodeId ? { extra: { nodeId: body.nodeId } } : {}),
       });
-      sendJson(res, 200, { url: record.url, asset: record });
+      const { path: _localPath, ...asset } = record;
+      sendJson(res, 200, { url: record.url, asset });
       return true;
     }
 
@@ -457,7 +478,8 @@ export async function handleMediaApi(input: {
           ...(typeof body?.prompt === 'string' && body.prompt ? { prompt: body.prompt } : {}),
           source: 'upload',
         });
-        sendJson(res, 200, { url: record.url, asset: record });
+        const { path: _localPath, ...asset } = record;
+        sendJson(res, 200, { url: record.url, asset });
         return true;
       }
     }

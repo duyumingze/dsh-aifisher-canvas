@@ -226,9 +226,17 @@ export function parseDataUrl(dataUrl: string): { buffer: Buffer; contentType: st
   const match = /^data:([^;,]*)(;base64)?,([\s\S]*)$/.exec(dataUrl);
   if (!match) throw new MediaError('data URL 格式无效', 400, 'INVALID_DATA_URL');
   const contentType = match[1] || 'application/octet-stream';
-  const buffer = match[2]
-    ? Buffer.from(match[3], 'base64')
-    : Buffer.from(decodeURIComponent(match[3]), 'utf8');
+  let buffer: Buffer;
+  if (match[2]) {
+    buffer = Buffer.from(match[3], 'base64');
+  } else {
+    try {
+      buffer = Buffer.from(decodeURIComponent(match[3]), 'utf8');
+    } catch {
+      // 非 base64 的 data URL 里可能是坏的 %-转义：按「素材不合法」回 400，而不是 500
+      throw new MediaError('data URL 格式无效', 400, 'INVALID_DATA_URL');
+    }
+  }
   return { buffer, contentType };
 }
 

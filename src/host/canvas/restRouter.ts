@@ -38,6 +38,8 @@ import { handleCloudChannelsApi } from './cloudChannelsRouter';
 import { handleTaskQueueApi, trackCloudTask } from './taskQueueRouter';
 import type { GenerationEvents } from './generationEvents';
 import type { GenerationPlans } from './generationPlans';
+import type { CanvasSessions } from './canvasSessions';
+import type { SpendLedger } from './spendLedger';
 import { handleWorkflowCoversApi } from './workflowCoversRouter';
 import { workflowCoversStatus } from '../comfyui/workflowCovers';
 import { handleUpdateApi, updateDiagnostics } from '../update/updateRouter';
@@ -102,14 +104,35 @@ export interface CanvasApiExtras {
    */
   plans?: GenerationPlans;
   /**
+   * 画布右侧栏会话在场登记（P0-1）：CanvasChatDock 心跳写这里；`/status` 里报计数。
+   */
+  dockSessions?: CanvasSessions;
+  /** P1：项目级生成估算账本（软预算/账本面板用）。 */
+  spend?: SpendLedger;
+  /** P1：当前会话上下文压力（tokenMeter）等读数；老宿主/测试可缺省。 */
+  usage?: { sessionUsage(sessionId: string): Promise<Record<string, unknown>> };
+  /**
    * 画布助手 P1（v1.59）：项目记忆 / 主动副驾 / 长任务。
    * 缺省时 `/memory`、`/copilot`、`/jobs` 全都落到 NOT_PORTED（老装配/单测兼容）。
    */
   copilot?: Omit<CopilotApiDeps, 'store'>;
 }
 
-function segment(pathname: string): string[] {
-  return pathname.split('/').filter(Boolean).map((part) => decodeURIComponent(part));
+/**
+ * URL 路径 → 解码后的段。坏的 %-转义返回 null（调用方回 400），
+ * 不让一个畸形请求把路由 handler 变成未捕获异常。
+ */
+function segment(pathname: string): string[] | null {
+  const parts = pathname.split('/').filter(Boolean);
+  const decoded: string[] = [];
+  for (const part of parts) {
+    try {
+      decoded.push(decodeURIComponent(part));
+    } catch {
+      return null;
+    }
+  }
+  return decoded;
 }
 
 /** 上游没实现的后端能力：明确告知「未移植」，而不是假装 404。 */
@@ -136,6 +159,10 @@ export async function handleCanvasApi(
   const method = (req.method ?? 'GET').toUpperCase();
   const rest = pathname.slice(CANVAS_API_PREFIX.length);
   const parts = segment(rest);
+  if (!parts) {
+    sendJson(res, 400, { error: '请求路径编码无效。', code: 'INVALID_PATH_ENCODING' });
+    return;
+  }
 
   // ---- agent 外部控制通道（画布 -> 后端的长轮询） ----
   if (parts[0] === 'agent' && parts[1] === 'external') {
@@ -189,6 +216,10 @@ export async function handleCanvasApi(
       events: extras.events ? extras.events.stats() : null,
       // 生成批次记录（v1.57）：prepareGeneration 的落库与状态（pending 一直不动 = 用户还没确认）
       plans: extras.plans ? extras.plans.stats() : null,
+      // 画布右侧栏会话在场（P0）：哪些 DSH 会话当前被画布面板持有（换模型仍能注入画布模式）
+      dockSessions: extras.dockSessions ? extras.dockSessions.stats() : null,
+      // P1 成本治理：估算账本的项目/批次数与已设软预算数
+      spend: extras.spend ? extras.spend.stats() : null,
       // 画布助手 P1（v1.59）：项目记忆条数 / 长任务计数 / 锚点（记忆没生效时先看这里）
       memory: extras.copilot ? extras.copilot.memory.stats() : null,
       jobs: extras.copilot ? extras.copilot.jobs.stats() : null,
@@ -216,6 +247,109 @@ export async function handleCanvasApi(
       }
       return;
     }
+  }
+
+  // ---- 画布右侧栏会话在场（P0-1）：client 心跳登记/注销 ----
+  if (parts[0] === 'dock' && parts[1] === 'presence' && parts.length === 2) {
+    const sessions = extras.dockSessions;
+    if (!sessions) {
+      sendJson(res, 503, { ok: false, code: 'DOCK_PRESENCE_UNAVAILABLE', message: '在场登记服务不可用。' });
+      return;
+    }
+    if (method === 'DELETE') {
+      const body = ((await readJsonBody(req, 8 * 1024)) ?? {}) as Record<string, unknown>;
+      const sessionId =
+        (typeof body.sessionId === 'string' ? body.sessionId : '') ||
+        (url.searchParams.get('sessionId') ?? '');
+      if (!sessionId) {
+        sendJson(res, 422, { ok: false, code: 'INVALID', message: 'DELETE 需要 sessionId。' });
+        return;
+      }
+      sessions.remove(sessionId);
+      sendJson(res, 200, { ok: true, sessionId, removed: true });
+      return;
+    }
+    if (method === 'PUT' || method === 'POST') {
+      const body = ((await readJsonBody(req, 8 * 1024)) ?? {}) as Record<string, unknown>;
+      const sessionId = typeof body.sessionId === 'string' ? body.sessionId : '';
+      if (!sessionId.trim()) {
+        sendJson(res, 422, { ok: false, code: 'INVALID', message: '在场登记需要 sessionId（当前 DSH 会话）。' });
+        return;
+      }
+      const projectId = typeof body.projectId === 'string' ? body.projectId : undefined;
+      const entry = sessions.touch(sessionId, projectId);
+      if (!entry) {
+        sendJson(res, 422, { ok: false, code: 'INVALID', message: 'sessionId 非法或过长。' });
+        return;
+      }
+      sendJson(res, 200, { ok: true, ...entry });
+      return;
+    }
+    sendJson(res, 405, { ok: false, code: 'METHOD_NOT_ALLOWED', message: '在场登记只支持 PUT/POST/DELETE。' });
+    return;
+  }
+
+  // ---- P1 成本治理：估算账本 + 软预算 ----
+  if (parts[0] === 'spend' && parts.length === 1 && method === 'GET') {
+    if (!extras.spend) {
+      sendJson(res, 503, { ok: false, code: 'SPEND_UNAVAILABLE', message: '估算账本不可用。' });
+      return;
+    }
+    const projectId = url.searchParams.get('projectId') ?? '';
+    if (!projectId) {
+      sendJson(res, 422, { ok: false, code: 'INVALID', message: 'GET /spend 需要 projectId。' });
+      return;
+    }
+    const entriesRaw = Number(url.searchParams.get('entries'));
+    const summary = extras.spend.summarize(projectId, {
+      entries: Number.isFinite(entriesRaw) && entriesRaw > 0 ? Math.min(50, Math.trunc(entriesRaw)) : 10,
+    });
+    sendJson(res, 200, { ok: true, ...summary });
+    return;
+  }
+  if (parts[0] === 'spend' && parts[1] === 'budget' && parts.length === 2 && (method === 'POST' || method === 'PUT')) {
+    if (!extras.spend) {
+      sendJson(res, 503, { ok: false, code: 'SPEND_UNAVAILABLE', message: '估算账本不可用。' });
+      return;
+    }
+    const body = ((await readJsonBody(req, 16 * 1024)) ?? {}) as Record<string, unknown>;
+    const projectId = typeof body.projectId === 'string' ? body.projectId : '';
+    if (!projectId) {
+      sendJson(res, 422, { ok: false, code: 'INVALID', message: '设置软预算需要 projectId。' });
+      return;
+    }
+    const saved = extras.spend.setBudget(projectId, body.budgetCny);
+    if (!saved.ok) {
+      sendJson(res, 422, { ok: false, code: 'INVALID', message: saved.error });
+      return;
+    }
+    sendJson(res, 200, { ok: true, budgetCny: saved.budgetCny, summary: extras.spend.summarize(projectId, { entries: 10 }) });
+    return;
+  }
+
+  // ---- P1 可观测性：当前会话上下文压力（tokenMeter） ----
+  if (parts[0] === 'session' && parts[1] === 'usage' && parts.length === 2 && method === 'GET') {
+    if (!extras.usage) {
+      sendJson(res, 200, { ok: true, available: false, reason: '宿主没有提供 usage 读取服务。' });
+      return;
+    }
+    const sessionId = url.searchParams.get('sessionId') ?? '';
+    if (!sessionId) {
+      sendJson(res, 422, { ok: false, code: 'INVALID', message: 'GET /session/usage 需要 sessionId。' });
+      return;
+    }
+    try {
+      const usage = await extras.usage.sessionUsage(sessionId);
+      sendJson(res, 200, { ok: true, available: true, sessionId, ...usage });
+    } catch (error) {
+      sendJson(res, 200, {
+        ok: true,
+        available: false,
+        sessionId,
+        reason: error instanceof Error ? error.message : String(error),
+      });
+    }
+    return;
   }
 
   // ---- 诊断：画布运行时错误回传（client 半上报，agent 读取） ----

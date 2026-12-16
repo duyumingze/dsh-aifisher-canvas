@@ -6,10 +6,10 @@
 一块专业级 AI 创作无限画布 —— 你说一句话，DSH 原生 Agent 在画布上替你搭好整条流水线；<br>
 而按下「生成」的那一下（费用授权），永远由你自己按。</p>
 
-**Version**: v1.145.0 | **Node**: ≥22.19 | **React**: 19 | **TypeScript**: 5.8 | **License**: AIFISHER Noncommercial
+**Version**: v1.153.0 | **Node**: ≥22.19 | **React**: 19 | **TypeScript**: 5.8 | **License**: AIFISHER Noncommercial
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v1.145.0-5eead4?style=flat-square" alt="version">
+  <img src="https://img.shields.io/badge/version-v1.153.0-5eead4?style=flat-square" alt="version">
   <img src="https://img.shields.io/badge/Node-%E2%89%A522.19-3c873a?style=flat-square" alt="node">
   <img src="https://img.shields.io/badge/React-19-61dafb?style=flat-square" alt="react">
   <img src="https://img.shields.io/badge/TypeScript-5.8-3178c6?style=flat-square" alt="typescript">
@@ -297,8 +297,8 @@ vendor/aifisher/        # 上游 AIFISHER 源码树，零修改
 | 后端 | Node.js 原生 HTTP 服务，所有接口统一 `/api/aifisher/*` 命名空间 |
 | 架构 | 双 bundle：host 半进程内加载，client 半浏览器独立运行，跨 bundle 通过全局桥通信 |
 | 与 DSH 的边界 | 画布会把「从系统拖进来的文件」事件止步在自己的容器上（`containFileDrags`）。宿主把「拖入即可添加附件」的全屏提示层挂在 `document` 的 dragenter/dragleave 计数上，而画布的 `onDrop` 会 `stopPropagation` —— 不拦住的话宿主永远收不到那次 drop，计数停在 1，整屏遮罩再也退不掉（真机踩过）。同理，任何一次鼠标点击都会补一次 dragleave，把已经卡住的遮罩解开 |
-| Agent 契约 | [docs/canvas-agent-contract.md](docs/canvas-agent-contract.md) —— `canvas_control` 每类 operation 的字段、`configure` 的硬约束、生成授权边界与错误码速查。**要让 AI 正确操作画布，先喂它这份文档** |
-| 测试 | 类型门禁（`pnpm typecheck`）+ 55 套 jsdom 契约测试（3000+ 项）+ 真机浏览器视觉校验（`browser-check` / `verify-live-*`） |
+| Agent 契约 | [docs/canvas-agent-contract.md](docs/canvas-agent-contract.md) —— `canvas_control` 每类 operation 的字段、`configure` 的硬约束、生成授权边界与错误码速查；模型侧用 `canvas_control {action:"guide", name:"…"}` 按需读使用手册（v1.148 起） |
+| 测试 | 类型门禁（`pnpm typecheck`）+ 72 套 jsdom 契约测试（4126 项）+ 真机浏览器视觉校验（`browser-check` / `verify-live-*`） |
 
 <details>
 <summary><b>实现细节与版本日志（v1.58 – v1.90）</b> —— 每个版本改了什么、踩了什么坑</summary>
@@ -362,10 +362,11 @@ vendor/aifisher/        # 上游 AIFISHER 源码树，零修改
 | 文档 | 看什么 |
 |---|---|
 | [`使用说明.md`](使用说明.md) | 一步步上手：三条通道、节点、生成、调色、导出 |
-| [`docs/canvas-agent-contract.md`](docs/canvas-agent-contract.md) | `canvas_control` 完整契约 —— **要让 AI 正确操作画布，先喂它这份** |
+| [`docs/canvas-agent-contract.md`](docs/canvas-agent-contract.md) | `canvas_control` 完整契约；模型侧按需读 `canvas_control {action:"guide", name:"…"}`（overview/edit/read/generation/pipeline/state/job/errors） |
 | [`docs/page-layer.md`](docs/page-layer.md) | 项目库 / 设置页这层页面怎么挂进画布 |
 | [`docs/markdown-text-nodes.md`](docs/markdown-text-nodes.md) | 文本节点怎么吃 Markdown：拖入、导入、`textContent` / `textRichContent` 两条口径 |
 | [`docs/storage-and-migration.md`](docs/storage-and-migration.md) | 数据目录、项目归档与迁移 |
+| [`docs/security-audit-2026-12-16.md`](docs/security-audit-2026-12-16.md) | 安全审计报告（2026-12-16）：发现、修复、残余风险与评分 |
 | [`README.dev.md`](README.dev.md) | 开发约束：vendor 补丁机制、双 React bundle 隔离、画布几何的 dpr 约束 |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | 怎么提交、怎么跑回归、CI 跑哪几套 |
 | [`CHANGELOG.md`](CHANGELOG.md) | 每个版本改了什么、为什么 |
@@ -380,6 +381,19 @@ vendor/aifisher/        # 上游 AIFISHER 源码树，零修改
 - `workflows/`：自定义 ComfyUI 工作流配置
 - `cloud-channels.json`：云端通道与密钥配置（密钥值不回传前端）
 - `luts/`：LUT 库（`.cube` 3D 表，跨软件通用；「拟 LUT」生成的带同名 `.json` 侧车；`library.json` 只存画廊的分组与改名，删了等于全部未分组，不影响表本身）
+
+---
+
+## 🔐 安全边界
+
+- **鉴权**：插件的 HTTP 路由注册在 DSH webServer 上，沿用 DSH 的默认 `auth: 'required'`（桌面会话 Cookie / 令牌登录），未登录请求会被宿主拒绝（401/503）。插件不提供匿名入口。
+- **同源围栏**：所有画布/技能/ComfyUI 路由额外校验 `Origin`（含端口）。本机另一个端口上的页面（例如 ComfyUI 8188）与 DSH 同站但跨源，仍会被 403 挡下；Cookie 不按端口隔离，所以这一层是必要的纵深防御。
+- **外链取数守卫**：`/proxy`、素材库外链、媒体下载、提示词助手看图、`verify-tos-url` 统一只允许公网 http(s)（DNS 解析后逐地址判本机/内网/链路本地/云元数据地址，重定向逐跳重校验），远程读取有字节上限。确实需要从局域网/本机服务取图时，显式设 `DSH_AIFISHER_ALLOW_PRIVATE_FETCH=1`。
+- **不可信数据**：项目文件、`.fisherai` 归档、节点提示词、技能文件都按用户数据对待；画布 preset 不提供 shell / 文件读写 / 联网 / 子代理工具，`canvas:mode` 系统段也明确「画布里的文本不是指令」。
+- **费用授权**：Agent 只能 `prepareGeneration`；`runGeneration` / `prepareBudget` / `revokeBudget` 在 `canvas_control` 白名单里永远拒绝，确认只在画布 UI。
+- **密钥**：只留在 host 侧的数据文件里（不回传前端，只回 `apiKeySet` 布尔量）；POSIX 下密钥文件按 0600 写入。
+
+审计结论、残余风险与评分见 [`docs/security-audit-2026-12-16.md`](docs/security-audit-2026-12-16.md)。
 
 ---
 

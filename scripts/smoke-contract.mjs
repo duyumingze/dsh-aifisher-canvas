@@ -241,6 +241,12 @@ try {
     check('host 产物含画布助手上下文提示（第一回合注入）',
       hostSrc.includes('画布助手模式') && hostSrc.includes('plugin:dsh-aifisher-canvas'),
       '');
+    check('host 产物含 P0 持久画布系统段 / dock presence / 参数预检',
+      hostSrc.includes('canvas:mode') &&
+        hostSrc.includes('DOCK_PRESENCE_UNAVAILABLE') &&
+        hostSrc.includes('PENDING_BATCH_EXISTS') &&
+        hostSrc.includes('TOO_MANY_NODES'),
+      '');
     check('host 产物把会话存档落在画布数据目录',
       hostSrc.includes('agent-chat.json'),
       '');

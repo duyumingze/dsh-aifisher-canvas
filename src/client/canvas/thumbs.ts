@@ -37,11 +37,28 @@ const MAX_CONCURRENT = 2;
 const GESTURE_DEFER_MS = 400;
 
 const NODES_LAYER = '[data-canvas-nodes-layer]';
-const MEDIA_URL_RE = /\/api\/aifisher\/canvas\/media\/([^/?#]+)\/(images|videos|audios)\/([^/?#]+)/;
+const MEDIA_PATH_RE = /^\/api\/aifisher\/canvas\/media\/[^/]+\/(images|videos|audios)\/[^/]+$/;
 
-/** 是不是本插件素材库的 URL（远程直链、data URL 一律不动）。 */
+/**
+ * 是不是本插件素材库的 URL（远程直链、data URL 一律不动）。
+ *
+ * 必须**同源 + 路径完全匹配**：以前只做不锚定的子串匹配，于是共享项目里一个
+ * `https://evil.example/api/aifisher/canvas/media/x/images/y` 这种远程 URL 也会被当成
+ * 本站素材，触发浏览器对它的 HEAD / 缩略图请求（host 侧虽然会再校验、不会落盘，
+ * 但浏览器白发了外链请求）。
+ */
 export function isCanvasMediaUrl(raw: string | null | undefined): boolean {
-  return typeof raw === 'string' && MEDIA_URL_RE.test(raw);
+  if (typeof raw !== 'string' || !raw) return false;
+  try {
+    const base =
+      typeof location !== 'undefined' && location.origin && location.origin !== 'null'
+        ? location.origin
+        : 'http://localhost';
+    const url = new URL(raw, base);
+    return url.origin === base && MEDIA_PATH_RE.test(url.pathname);
+  } catch {
+    return false;
+  }
 }
 
 /** 同一张素材的缩略图 URL（带 `?w=`；已有 query 就用 `&`）。 */

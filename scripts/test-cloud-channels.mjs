@@ -107,6 +107,8 @@ const layerPolls = new Map();
  * 提交回 `{code:'success', data:{task_id}}` → 轮询 → `data.status='SUCCESS'`、`data.result_url`。
  */
 const GPT_IMAGE_MODEL_ID = 'zhenzhen-image-g-v2.6-lowprice';
+const GPT_26_FLARE_MODEL_ID = 'zhenzhen-image-g-v2.6-flare';
+const GPT_26_SUNBURST_MODEL_ID = 'zhenzhen-image-g-v2.6-sunburst';
 let gptImageSeq = 0;
 const gptImagePolls = new Map();
 /**
@@ -116,6 +118,11 @@ const gptImagePolls = new Map();
  */
 const NB_MODEL_ID = 'zhenzhen-image-nb-2.1-lowprice';
 const NB_TWO_MODEL_ID = 'zhenzhen-image-nb-2';
+/** v1.151 Nano Banana 3：档位/比例在顶层（大写 1K/2K/4K，低价版加 8K），请求形状与旧 NB 不同。 */
+const NB3_MODEL_ID = 'zhenzhen-image-nb-3';
+const NB3_LOWPRICE_MODEL_ID = 'zhenzhen-image-nb-3-lowprice';
+const NB3_LAYER_MODEL_ID = 'zhenzhen-image-nb-3-layer-decomposition';
+const NB3_LAYER_LOWPRICE_MODEL_ID = 'zhenzhen-image-nb-3-layer-decomposition-lowprice';
 let nbSeq = 0;
 const nbPolls = new Map();
 /**
@@ -339,7 +346,7 @@ const upstream = createServer((req, res) => {
     if (
       req.method === 'POST' &&
       req.url === '/v1/image/generations' &&
-      /-layer-decomposition$/.test(String(body?.model ?? ''))
+      /-layer-decomposition(?:-lowprice)?$/.test(String(body?.model ?? ''))
     ) {
       const taskId = `ly-${++layerSeq}`;
       return json(200, { code: 'success', message: '', data: { task_id: taskId, status: 'SUBMITTED' } });
@@ -407,7 +414,7 @@ const upstream = createServer((req, res) => {
     if (
       req.method === 'POST' &&
       req.url === '/v1/image/generations' &&
-      body?.model === GPT_IMAGE_MODEL_ID
+      /^zhenzhen-image-g-v2\.6-(?:lowprice|flare|sunburst)$/.test(String(body?.model ?? ''))
     ) {
       const taskId = `gi-${++gptImageSeq}`;
       return json(200, {
@@ -2194,6 +2201,105 @@ console.log('\n=== 通道表：读取 / 探测 / 保存 ===');
     await channelsApi('POST', '', { action: 'delete', id: gptChannel.id });
   }
 
+  // ---- 3d-sexies-bis. 图像通道：ZZAI GPT Image 2.6 Flare / Sunburst（v1.151）----------
+  //
+  // 2026-12-16 用户原话「最近它加了几个新模型，香蕉模型3和GPT2.6」，定价页
+  // https://www.zzai.app/pricing?kind=image&sort=hottest 。
+  // 与 2.6 低价版共用顶层 size/resolution/quality/output_format/n=1，多一个
+  // `complexity`（low/medium/high，默认 high）与独立的 flare / sunburst 两个模型 ID。
+  console.log('\n=== 图像通道：ZZAI GPT Image 2.6 Flare / Sunburst（v1.151） ===');
+  {
+    const saved26 = await channelsApi('POST', '', {
+      action: 'save',
+      channel: {
+        label: 'ZZAI 2.6 两档',
+        baseUrl: CHANNEL_BASE_URL,
+        apiKey: 'sk-gpt26',
+        dialect: 'zhenzhen',
+        models: [
+          { id: GPT_26_FLARE_MODEL_ID, kind: 'image' },
+          { id: GPT_26_SUNBURST_MODEL_ID, kind: 'image' },
+        ],
+      },
+    });
+    const ch26 =
+      (saved26.json().channels ?? []).find((item) => item.label === 'ZZAI 2.6 两档') ?? {};
+    const flareProfile = (ch26.models ?? []).find(
+      (model) => model.id === GPT_26_FLARE_MODEL_ID,
+    )?.imageProfile;
+    const sunburstProfile = (ch26.models ?? []).find(
+      (model) => model.id === GPT_26_SUNBURST_MODEL_ID,
+    )?.imageProfile;
+    check(
+      'GPT Image 2.6 Flare/Sunburst：参数表带规划强度三档 + 画质/格式 + n 固定 1',
+      flareProfile?.resolutions?.join(',') === '1K,2K,4K' &&
+        flareProfile?.qualities?.join(',') === 'auto,low,medium,high,xhigh,max' &&
+        flareProfile?.complexities?.join(',') === 'low,medium,high' &&
+        flareProfile?.defaultComplexity === 'high' &&
+        flareProfile?.outputFormats?.join(',') === 'png,jpeg,webp' &&
+        flareProfile?.fixedCount === true &&
+        sunburstProfile?.complexities?.join(',') === 'low,medium,high' &&
+        sunburstProfile?.fixedCount === true,
+      JSON.stringify([flareProfile ?? null, sunburstProfile ?? null]).slice(0, 360),
+    );
+
+    const refImage = seedLibraryImage('gpt26-src.png');
+    const beforeFlare = received.length;
+    await host.dispatch('POST', '/api/aifisher/canvas/generate-image', {
+      projectId: PROJECT_ID,
+      nodeId: 'node-gpt26-flare',
+      prompt: '雨夜霓虹街道上的红色跑车',
+      imageModel: `ZZAI 2.6 两档 · ${GPT_26_FLARE_MODEL_ID}`,
+      imageMode: 'image-to-image',
+      resolution: '2K',
+      aspectRatio: '16:9',
+      quality: 'high',
+      output_format: 'webp',
+      complexity: 'low',
+      generateCount: 3,
+      imageBase64: [refImage],
+    });
+    const flarePosts = received
+      .slice(beforeFlare)
+      .filter((item) => item.method === 'POST' && item.url === '/v1/image/generations');
+    const flarePost = flarePosts[0];
+    check(
+      'GPT Image 2.6 Flare：顶层 complexity 进请求体，画质/格式/档位照旧，n 仍是 1 且只提交一次',
+      flarePost?.body?.complexity === 'low' &&
+        flarePost?.body?.quality === 'high' &&
+        flarePost?.body?.output_format === 'webp' &&
+        flarePost?.body?.resolution === '2k' &&
+        flarePost?.body?.size === '16:9' &&
+        flarePost?.body?.n === 1 &&
+        !('metadata' in (flarePost?.body ?? {})) &&
+        flarePosts.length === 1,
+      JSON.stringify(flarePost?.body ?? null).slice(0, 260),
+    );
+
+    const beforeSun = received.length;
+    await host.dispatch('POST', '/api/aifisher/canvas/generate-image', {
+      projectId: PROJECT_ID,
+      nodeId: 'node-gpt26-sunburst',
+      prompt: '产品海报：一瓶矿泉水的棚拍',
+      imageModel: `ZZAI 2.6 两档 · ${GPT_26_SUNBURST_MODEL_ID}`,
+      resolution: '1K',
+      aspectRatio: '1:1',
+    });
+    const sunPost = received
+      .slice(beforeSun)
+      .find((item) => item.method === 'POST' && item.url === '/v1/image/generations');
+    check(
+      'GPT Image 2.6 Sunburst：缺省 planning 按 high、quality 按 auto、格式按 png',
+      sunPost?.body?.complexity === 'high' &&
+        sunPost?.body?.quality === 'auto' &&
+        sunPost?.body?.output_format === 'png' &&
+        sunPost?.body?.resolution === '1k',
+      JSON.stringify(sunPost?.body ?? null).slice(0, 220),
+    );
+
+    await channelsApi('POST', '', { action: 'delete', id: ch26.id });
+  }
+
   // ---- 3d-septies. 图像通道：ZZAI Nano Banana（香蕉）系列（v1.121）------------
   //
   // 用户原话（2026-12-06）：「给画布接上真真网站的香蕉模型」。
@@ -2343,6 +2449,167 @@ console.log('\n=== 通道表：读取 / 探测 / 保存 ===');
     );
 
     await channelsApi('POST', '', { action: 'delete', id: nbChannel.id });
+  }
+
+  // ---- 3d-septies-bis. 图像通道：ZZAI Nano Banana 3（v1.151）------------------
+  //
+  // 2026-12-16 用户原话「香蕉模型3」，定价页
+  // https://www.zzai.app/pricing?kind=image&sort=hottest 。
+  // 请求形状与旧 NB 不同（照上游 ComfyUI_Seedance 的 NB3 / dec09 节点实现复读）：
+  //   文生图：{ model, prompt, images?[≤14], aspect_ratio:'1:1'|…|'auto',
+  //            resolution:'1K'|'2K'|'4K'（低价版多 '8K'） } —— 档位/比例都在顶层、大写 K；
+  //   图层拆分：{ model, images:[1], metadata:{ resolution:'1K'|'2K'|'4K',
+  //               aspect_ratio, num_layers:3–6 }, prompt?, seed? }
+  // 两条都不发 n / quality / output_format；一次固定 1 张，生成数量 >1 也只提交一次。
+  console.log('\n=== 图像通道：ZZAI Nano Banana 3（zhenzhen-image-nb-3*） ===');
+  {
+    const savedNb3 = await channelsApi('POST', '', {
+      action: 'save',
+      channel: {
+        label: 'ZZAI 香蕉3',
+        baseUrl: CHANNEL_BASE_URL,
+        apiKey: 'sk-nano-banana-3',
+        dialect: 'zhenzhen',
+        models: [
+          { id: NB3_MODEL_ID, kind: 'image' },
+          { id: NB3_LOWPRICE_MODEL_ID, kind: 'image' },
+          { id: NB3_LAYER_MODEL_ID, kind: 'image' },
+          { id: NB3_LAYER_LOWPRICE_MODEL_ID, kind: 'image' },
+        ],
+      },
+    });
+    const ch3 =
+      (savedNb3.json().channels ?? []).find((item) => item.label === 'ZZAI 香蕉3') ?? {};
+    const p3 = (id) => (ch3.models ?? []).find((model) => model.id === id)?.imageProfile;
+    check(
+      'Nano Banana 3：标准档 1K/2K/4K + 14 种画幅（含 1:8/8:1）+ 参考图 ≤14 + n 固定 1',
+      p3(NB3_MODEL_ID)?.resolutions?.join(',') === '1K,2K,4K' &&
+        p3(NB3_MODEL_ID)?.aspectRatios?.includes('1:8') === true &&
+        p3(NB3_MODEL_ID)?.aspectRatios?.includes('8:1') === true &&
+        p3(NB3_MODEL_ID)?.maxImages === 14 &&
+        p3(NB3_MODEL_ID)?.fixedCount === true &&
+        !p3(NB3_MODEL_ID)?.qualities &&
+        !p3(NB3_MODEL_ID)?.outputFormats,
+      JSON.stringify(p3(NB3_MODEL_ID) ?? null).slice(0, 280),
+    );
+    check(
+      'Nano Banana 3 低价版：多一档 8K，画幅含 auto',
+      p3(NB3_LOWPRICE_MODEL_ID)?.resolutions?.join(',') === '1K,2K,4K,8K' &&
+        p3(NB3_LOWPRICE_MODEL_ID)?.aspectRatios?.[0] === 'auto' &&
+        p3(NB3_LOWPRICE_MODEL_ID)?.fixedCount === true,
+      JSON.stringify(p3(NB3_LOWPRICE_MODEL_ID) ?? null).slice(0, 240),
+    );
+    check(
+      'Nano Banana 3 图层拆分两条：带 layerDecomposition 标记 + 1K/2K/4K + auto 画幅',
+      p3(NB3_LAYER_MODEL_ID)?.layerDecomposition === true &&
+        p3(NB3_LAYER_MODEL_ID)?.resolutions?.join(',') === '1K,2K,4K' &&
+        p3(NB3_LAYER_MODEL_ID)?.aspectRatios?.[0] === 'auto' &&
+        p3(NB3_LAYER_LOWPRICE_MODEL_ID)?.layerDecomposition === true,
+      JSON.stringify([p3(NB3_LAYER_MODEL_ID) ?? null, p3(NB3_LAYER_LOWPRICE_MODEL_ID) ?? null]).slice(0, 300),
+    );
+
+    const refImage = seedLibraryImage('nb3-src.png');
+    const beforeNb3 = received.length;
+    await host.dispatch('POST', '/api/aifisher/canvas/generate-image', {
+      projectId: PROJECT_ID,
+      nodeId: 'node-nb3-lowprice',
+      prompt: '把参考图改成黄昏暖光，人物不动',
+      imageModel: `ZZAI 香蕉3 · ${NB3_LOWPRICE_MODEL_ID}`,
+      imageMode: 'image-to-image',
+      resolution: '8K',
+      aspectRatio: '8:1',
+      // 旧 NB / g 系才有这两个字段：NB3 的端点不收，host 一个都不许发
+      quality: 'xhigh',
+      output_format: 'webp',
+      generateCount: 3,
+      imageBase64: [refImage],
+    });
+    const nb3Calls = received.slice(beforeNb3);
+    const nb3Posts = nb3Calls.filter(
+      (item) => item.method === 'POST' && item.url === '/v1/image/generations',
+    );
+    const nb3Post = nb3Posts[0];
+    check(
+      'Nano Banana 3 低价版：档位/比例在顶层且大写（8K + 8:1），不发 metadata/size/n/quality/output_format',
+      nb3Post?.body?.resolution === '8K' &&
+        nb3Post?.body?.aspect_ratio === '8:1' &&
+        nb3Post?.body?.images?.length === 1 &&
+        !('metadata' in (nb3Post?.body ?? {})) &&
+        !('size' in (nb3Post?.body ?? {})) &&
+        !('n' in (nb3Post?.body ?? {})) &&
+        !('quality' in (nb3Post?.body ?? {})) &&
+        !('output_format' in (nb3Post?.body ?? {})),
+      JSON.stringify(nb3Post?.body ?? null).slice(0, 280),
+    );
+    check(
+      'Nano Banana 3：生成数量 3 只提交一次（每次固定 1 张，重复提交就是多付钱）',
+      nb3Posts.length === 1,
+      `POST 次数=${nb3Posts.length}`,
+    );
+    check(
+      'Nano Banana 3 低价版：参考图换成端点上传回来的公网直链',
+      /^https?:\/\/.+uploaded-\d+/.test(String(nb3Post?.body?.images?.[0] ?? '')),
+      String(nb3Post?.body?.images?.[0] ?? ''),
+    );
+
+    // 标准档只收 1K/2K/4K + 14 种固定比例：选了 8K / auto（旧节点残留）要夹回合法值
+    const beforeNb3Std = received.length;
+    await host.dispatch('POST', '/api/aifisher/canvas/generate-image', {
+      projectId: PROJECT_ID,
+      nodeId: 'node-nb3-standard',
+      prompt: '一只橘猫',
+      imageModel: `ZZAI 香蕉3 · ${NB3_MODEL_ID}`,
+      resolution: '8K',
+      aspectRatio: 'auto',
+    });
+    const nb3StdPost = received
+      .slice(beforeNb3Std)
+      .find((item) => item.method === 'POST' && item.url === '/v1/image/generations');
+    check(
+      'Nano Banana 3 标准档：8K 不在档位表里夹回 1K，auto 不在画幅表里回 1:1',
+      nb3StdPost?.body?.resolution === '1K' && nb3StdPost?.body?.aspect_ratio === '1:1',
+      JSON.stringify(nb3StdPost?.body ?? null).slice(0, 200),
+    );
+
+    // 图层拆分（低价版）：与 Seedream 那批不同的 metadata 形状
+    const beforeNb3Layer = received.length;
+    const nb3LayerGen = await host.dispatch('POST', '/api/aifisher/canvas/generate-image', {
+      projectId: PROJECT_ID,
+      nodeId: 'node-nb3-layer',
+      prompt: '',
+      imageModel: `ZZAI 香蕉3 · ${NB3_LAYER_LOWPRICE_MODEL_ID}`,
+      imageMode: 'layer-decomposition',
+      resolution: '2K',
+      aspectRatio: 'auto',
+      generateCount: 3,
+      imageBase64: [refImage],
+    });
+    const nb3LayerBody = JSON.parse(nb3LayerGen.body);
+    const nb3LayerPosts = received
+      .slice(beforeNb3Layer)
+      .filter((item) => item.method === 'POST' && item.url === '/v1/image/generations');
+    const nb3LayerPost = nb3LayerPosts[0];
+    check(
+      'Nano Banana 3 图层拆分：恰好一张输入 + metadata 档位大写/aspect_ratio/num_layers，没有 output_format',
+      nb3LayerPost?.body?.images?.length === 1 &&
+        nb3LayerPost?.body?.metadata?.resolution === '2K' &&
+        nb3LayerPost?.body?.metadata?.aspect_ratio === 'auto' &&
+        nb3LayerPost?.body?.metadata?.num_layers === 4 &&
+        !('output_format' in (nb3LayerPost?.body?.metadata ?? {})) &&
+        !('prompt' in (nb3LayerPost?.body ?? {})) &&
+        !('resolution' in (nb3LayerPost?.body ?? {})),
+      JSON.stringify(nb3LayerPost?.body ?? null).slice(0, 260),
+    );
+    check(
+      'Nano Banana 3 图层拆分：生成数量 3 只提交一次，底图 + N 层全部落盘',
+      nb3LayerPosts.length === 1 &&
+        nb3LayerGen.status === 200 &&
+        nb3LayerBody.resultUrls?.length === 3 &&
+        nb3LayerBody.resultUrl === nb3LayerBody.resultUrls?.[0],
+      `POST=${nb3LayerPosts.length} ${nb3LayerGen.status} ${JSON.stringify(nb3LayerBody.resultUrls ?? null).slice(0, 160)}`,
+    );
+
+    await channelsApi('POST', '', { action: 'delete', id: ch3.id });
   }
 
   // ---- 3f. 音频通道：ZZAI MiniMax Speech 2.8 语音合成（v1.109）----------------

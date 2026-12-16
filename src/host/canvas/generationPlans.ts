@@ -82,6 +82,8 @@ export interface GenerationPlansOptions {
   maxPlans?: number;
   /** 新批次落库后的回调（生成事件推送据此绑定 nodeId → sessionId）。 */
   onPrepare?(record: GenerationPlanRecord): void;
+  /** 批次状态/条目更新后的回调（账本同步、诊断等）。 */
+  onUpdate?(record: GenerationPlanRecord): void;
 }
 
 /** 内存里保留的批次数上限（含 pending/running）。 */
@@ -131,6 +133,18 @@ export function createGenerationPlans(options: GenerationPlansOptions = {}) {
   const records = new Map<string, GenerationPlanRecord>();
   let prepared = 0;
   let updated = 0;
+
+  function notifyUpdate(record: GenerationPlanRecord): void {
+    try {
+      options.onUpdate?.(record);
+    } catch (error) {
+      console.error(
+        `[aifisher-canvas] 批次更新回调失败（已忽略）：${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+  }
 
   function prune(): void {
     if (records.size <= maxPlans) return;
@@ -221,6 +235,7 @@ export function createGenerationPlans(options: GenerationPlansOptions = {}) {
       record.state = 'running';
       record.revision += 1;
       updated += 1;
+      notifyUpdate(record);
       return record;
     },
 
@@ -243,6 +258,7 @@ export function createGenerationPlans(options: GenerationPlansOptions = {}) {
       item.state = state;
       record.revision += 1;
       updated += 1;
+      notifyUpdate(record);
       return { record, changed: true };
     },
 
@@ -254,6 +270,7 @@ export function createGenerationPlans(options: GenerationPlansOptions = {}) {
       record.finishedAt = Date.now();
       record.revision += 1;
       updated += 1;
+      notifyUpdate(record);
       return record;
     },
 
