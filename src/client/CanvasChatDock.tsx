@@ -128,15 +128,19 @@ export type CanvasSessionResult =
  * 两个都保证**不把主区域切走**：画布面板在动作结束后仍是激活面板。
  */
 export interface CanvasSessionActions {
-  /** 新建（或复用同工作区的空白）会话并切到它，留在画布。mode 省略 = 画布助手。 */
-  create(mode?: CanvasChatMode): Promise<CanvasSessionResult>;
+  /**
+   * 新建（或复用同工作区的空白）会话并切到它，留在画布。mode 省略 = 画布助手。
+   * sessionId = 当前会话；DSH 0.3.0-rc.2 起会话列表不再带 current，用它来找所属工作区。
+   */
+  create(mode?: CanvasChatMode, activeSessionId?: string): Promise<CanvasSessionResult>;
   /** 切到另一个已有会话，留在画布。 */
   open(sessionId: string): CanvasSessionResult;
   /**
    * 切换当前对话的预设：空白会话原地换；已经开始过的会话由宿主新建一条所选预设的对话。
    * 返回值里的 sessionId 是宿主实际使用的会话 id。
+   * 必须带上槽位给的当前 sessionId：DSH 0.3.0-rc.2 起 `sessions.list` 快照里没有 current。
    */
-  switchMode?(mode: CanvasChatMode): Promise<CanvasSessionResult>;
+  switchMode?(mode: CanvasChatMode, activeSessionId?: string): Promise<CanvasSessionResult>;
 }
 
 /**
@@ -843,7 +847,7 @@ function ChatDockBody(props: CanvasChatDockProps) {
     const next: CanvasChatMode = chatMode === 'canvas' ? 'native' : 'canvas';
     setModeBusy(true);
     setModeError(undefined);
-    void switchMode(next)
+    void switchMode(next, sessionId)
       .then(
         (result) => {
           if (!result.ok) {
@@ -943,7 +947,7 @@ function ChatDockBody(props: CanvasChatDockProps) {
         if (!sessionActions || typeof sessionActions.create !== 'function') {
           return { ok: false, message: '画布没有暴露新建会话的动作（sessionActions）' };
         }
-        const created = await sessionActions.create(chatModeRef.current);
+        const created = await sessionActions.create(chatModeRef.current, sessionIdRef.current);
         if (!created || created.ok !== true) {
           return { ok: false, message: created?.message ?? '新建会话失败' };
         }
@@ -1039,7 +1043,7 @@ function ChatDockBody(props: CanvasChatDockProps) {
     if (!sessionActions || busy) return;
     setBusy(true);
     setError(undefined);
-    sessionActions.create(chatModeRef.current).then(
+    sessionActions.create(chatModeRef.current, sessionId).then(
       (result) => {
         setBusy(false);
         if (result.ok && result.mode) {

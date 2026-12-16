@@ -67,9 +67,27 @@ interface LayoutLike {
  * 这些成员有的在类型面上、有的只在实现类上（ui-workspace 内部就是这么调的）。
  * 这里只声明「调用时会先检查存在性」的那几个方法，缺了就走降级分支。
  */
+/**
+ * DSH 会话列表快照里本插件用到的部分（新旧版本字段并存）。
+ */
+interface SessionListSnapshot {
+  /** 旧版 DSH 才有；0.3.0-rc.2 起列表快照不再带当前会话。 */
+  current?: string;
+  byId?: Record<
+    string,
+    {
+      id?: string;
+      blank?: boolean;
+      cwd?: string;
+      /** 官方口径：mainView 保留数 > 0 的那一行就是当前会话（root 作用域取当前会话的惯用法）。 */
+      retainedBy?: { mainView?: number };
+    }
+  >;
+}
+
 interface SessionsLike {
-  /** 会话列表快照：拿 `current` 与 `byId[id].blank`。 */
-  list?: { getSnapshot(): { current?: string; byId?: Record<string, { blank?: boolean }> } };
+  /** 会话列表快照：拿 `byId[id].blank/cwd`、旧宿主的 `current`、以及 mainView 保留标记。 */
+  list?: { getSnapshot(): SessionListSnapshot };
   /** 把某个会话设为当前（不动主面板）。 */
   open?(id: string): void;
   /** 老版本 DSH 的 `ctx.workspaces` 没有 connectWorkspace 时，最后的兜底是直接建会话。 */
@@ -82,10 +100,11 @@ interface SessionsLike {
 }
 
 interface WorkspacesLike {
-  /** 工作区列表快照：拿 items[].sessionIds / recentWorkspaceId。 */
+  /** 工作区列表快照：拿 items[].workspaceId / sessionIds / path。 */
   list?: {
     getSnapshot(): {
-      items?: ReadonlyArray<{ workspaceId?: string; sessionIds?: string[] }>;
+      items?: ReadonlyArray<{ workspaceId?: string; sessionIds?: string[]; path?: string }>;
+      /** 旧版 DSH 的字段；0.3.0-rc.2 的 WorkspaceSnapshot 已移除它。 */
       recentWorkspaceId?: string;
     };
   };
@@ -244,6 +263,52 @@ function createSessionActions(resolveService: (name: string) => unknown, keepCan
   };
 
   /**
+   * 当前会话 id：调用方（会话栏槽位）给的优先。
+   *
+   * DSH 0.3.0-rc.2 起 `sessions.list` 只剩目录（ids / byId / phase / projectionsBySession），
+   * 不再带 `current`——「当前会话」由 session-maybe 槽位按 mainView 保留集算出来后当 prop 下发。
+   * 继续只读 `list.current` 会永远得到 undefined，界面就会误报「没有选中的会话」。
+   * 调用方没带 id 时：旧宿主回退 `current`，新宿主按官方 root 作用域惯用法看
+   * `byId[*].retainedBy.mainView > 0`（docs/dsh-host-client-bridge.md §5.1）。
+   */
+  const currentSessionIdOf = (list: SessionListSnapshot | undefined, sessionId: string | undefined): string | undefined => {
+    if (typeof sessionId === 'string' && sessionId !== '') return sessionId;
+    if (typeof list?.current === 'string' && list.current) return list.current;
+    const main = Object.entries(list?.byId ?? {}).find(
+      ([, row]) => (row?.retainedBy?.mainView ?? 0) > 0,
+    );
+    return main === undefined ? undefined : (main[1]?.id ?? main[0]);
+  };
+
+  /**
+   * 当前会话所在的工作区。
+   *
+   * 先按工作区成员表找，再用会话 cwd 对工作区 path（0.3.0-rc.2 起没有 recentWorkspaceId），
+   * 旧宿主才回退 recentWorkspaceId，最后才兜底第一个工作区。
+   */
+  const workspaceIdFor = (
+    list: SessionListSnapshot | undefined,
+    workspace:
+      | { items?: ReadonlyArray<{ workspaceId?: string; sessionIds?: string[]; path?: string }>; recentWorkspaceId?: string }
+      | undefined,
+    current: string | undefined,
+  ): string | undefined => {
+    const items = Array.isArray(workspace?.items) ? workspace.items : [];
+    if (current !== undefined) {
+      const byMembership = items.find(
+        (item) => Array.isArray(item?.sessionIds) && item.sessionIds.includes(current),
+      )?.workspaceId;
+      if (byMembership !== undefined) return byMembership;
+      const cwd = list?.byId?.[current]?.cwd;
+      if (typeof cwd === 'string' && cwd) {
+        const byPath = items.find((item) => item?.path === cwd)?.workspaceId;
+        if (byPath !== undefined) return byPath;
+      }
+    }
+    return workspace?.recentWorkspaceId ?? items[0]?.workspaceId;
+  };
+
+  /**
    * 切到某个会话，并保证动作结束时画布还是激活面板。
    *
    * 顺序不能反：`openSession` 内部自己会 `selectPanel(null)`，所以「拉回画布」必须跟在它
@@ -277,7 +342,7 @@ function createSessionActions(resolveService: (name: string) => unknown, keepCan
       }
     },
 
-    async create(mode: CanvasChatMode = 'canvas') {
+    async create(mode: CanvasChatMode = 'canvas', activeSessionId?: string) {
       const service = sessions();
       const workspaceService = workspaces();
       const ui = uiWorkspace();
@@ -315,18 +380,12 @@ function createSessionActions(resolveService: (name: string) => unknown, keepCan
       }
 
       const list = service.list.getSnapshot();
-      const current = typeof list?.current === 'string' ? list.current : undefined;
+      const current = currentSessionIdOf(list, activeSessionId);
       const currentRow = current === undefined ? undefined : list?.byId?.[current];
 
-      // 目标工作区按 DSH 自己的口径找：当前会话所属工作区 → 最近活跃工作区 → 第一个。
+      // 目标工作区：当前会话所属工作区 → 会话 cwd 对应的工作区 → 旧宿主最近活跃工作区 → 第一个。
       const workspace = workspaceService.list.getSnapshot();
-      const items = Array.isArray(workspace?.items) ? workspace.items : [];
-      const workspaceId =
-        (current === undefined
-          ? undefined
-          : items.find((item) => Array.isArray(item?.sessionIds) && item.sessionIds.includes(current))?.workspaceId) ??
-        workspace?.recentWorkspaceId ??
-        items[0]?.workspaceId;
+      const workspaceId = workspaceIdFor(list, workspace, current);
       if (workspaceId === undefined) {
         // 没有工作区但当前已经是空白会话：它本身就是「新会话」，直接打开即可。
         if (current !== undefined && currentRow?.blank === true) {
@@ -387,7 +446,7 @@ function createSessionActions(resolveService: (name: string) => unknown, keepCan
       };
     },
 
-    async switchMode(mode: CanvasChatMode) {
+    async switchMode(mode: CanvasChatMode, activeSessionId?: string) {
       const service = sessions();
       const workspaceService = workspaces();
       const ui = uiWorkspace();
@@ -395,16 +454,12 @@ function createSessionActions(resolveService: (name: string) => unknown, keepCan
         return { ok: false, message: '当前 DSH 没有暴露会话服务，无法切换对话预设。' };
       }
       const list = service.list.getSnapshot();
-      const current = typeof list?.current === 'string' ? list.current : undefined;
+      const current = currentSessionIdOf(list, activeSessionId);
       if (!current) {
         return { ok: false, message: '当前没有选中的会话，无法切换对话预设。' };
       }
       const workspace = workspaceService?.list?.getSnapshot();
-      const items = Array.isArray(workspace?.items) ? workspace.items : [];
-      const workspaceId =
-        items.find((item) => Array.isArray(item?.sessionIds) && item.sessionIds.includes(current))?.workspaceId ??
-        workspace?.recentWorkspaceId ??
-        items[0]?.workspaceId;
+      const workspaceId = workspaceIdFor(list, workspace, current);
       const targetPreset = presetOfMode(mode);
 
       /**

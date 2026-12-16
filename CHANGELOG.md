@@ -6,6 +6,22 @@
 > 对不上的（v1.70–v1.76 调色面板迭代、v1.82–v1.83 整页扩图）按批次合并并保留日期，
 > 不再写「未发布」这种既不是版本也不是日期的标题。
 
+## v1.153.1 — 2026-12-17
+
+### 修：画布对话栏切「原生对话」报「没有选中的会话」（DSH 0.3.0-rc.2）
+
+- 根因：DSH 0.3.0-rc.2 的 `sessions.list` 快照只剩目录
+  （`ids` / `byId` / `phase` / `projectionsBySession`），不再带 `current`；
+  `WorkspaceSnapshot` 也移除了 `recentWorkspaceId`。预设开关仍从列表上读 `current`，
+  永远拿到 `undefined`，于是每次切换都落进「当前没有选中的会话」。
+- 修法：会话栏把 `session-maybe` 槽位下发的当前 `sessionId` 直接传给
+  `switchMode` / `create`；当前会话 id 优先用传入值，没带时按 DSH 官方 root 口径
+  取 `byId[*].retainedBy.mainView > 0` 的那一行，旧宿主再回退 `list.current`。
+  工作区按「工作区成员表 → 会话 cwd 对工作区 path → 旧宿主的 recentWorkspaceId →
+  第一个工作区」解析，多工作区下「新对话 / 切换预设」不会再落到列表第一个工作区。
+- 回归：`test-canvas-chat-dock` 的列表快照改成 0.3.0-rc.2 的真实形状（无 `current`、
+  无 `recentWorkspaceId`，且当前会话所在工作区不在 items[0]），预设开关与新建对话断言继续通过。
+
 ## v1.153.0 — 2026-12-16
 
 > v1.146.0–v1.153.0 一起上线（上一个已发布的 tag 是 v1.145.0）；按仓库约定只在最后一个版本打

@@ -115,8 +115,8 @@ const panelCalls = [];
 let connectResult = 'session-new';
 const sessionsStub = {
   list: {
+    // DSH 0.3.0-rc.2 的真实形状：目录快照里没有 current（当前会话由槽位下发）。
     getSnapshot: () => ({
-      current: 'session-dock-test',
       ids: ['session-dock-test', 'session-other', 'session-blank-other', 'session-sub', 'session-archived'],
       byId: {
         'session-dock-test': { displayTitle: '测试会话', blank: false, updatedAt: 1_700_000_000_000 },
@@ -141,8 +141,15 @@ const sessionsStub = {
 const workspacesStub = {
   list: {
     getSnapshot: () => ({
-      items: [{ workspaceId: 'ws-1', sessionIds: ['session-dock-test', 'session-other'] }],
-      recentWorkspaceId: 'ws-1',
+      // 0.3.0-rc.2 起没有 recentWorkspaceId；把当前会话所在工作区放在第二位，
+      // 确保「新建对话」是按传入的 sessionId 找对工作区，而不是退到 items[0]。
+      items: [
+        { workspaceId: 'ws-other', sessionIds: ['session-other'] },
+        {
+          workspaceId: 'ws-1',
+          sessionIds: ['session-dock-test', 'session-blank-other', 'session-sub', 'session-archived'],
+        },
+      ],
     }),
   },
   connectWorkspace: async (workspaceId, options) => {
@@ -230,7 +237,6 @@ function standardSessionProps(options = {}) {
   const withFactory = options.withFactory ?? true;
   const sessionsSnapshot = {
     ids: ['session-dock-test', 'session-other', 'session-blank-other', 'session-sub', 'session-archived'],
-    current: sessionId,
     byId: {
       'session-dock-test': {
         displayTitle: '测试会话',
