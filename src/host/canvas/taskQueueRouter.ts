@@ -222,7 +222,12 @@ export function trackCloudTask(input: {
   kind: 'image' | 'video' | 'audio' | 'text';
   body: Record<string, unknown> | null;
   res: ServerResponse;
-}): () => void {
+}): {
+  /** 响应真正写完（或抛错）后收口，记得放进 finally。 */
+  settle(): void;
+  /** 上游刚给出任务号时立刻记进日记（供画布先超时时显示「重新获取」）。 */
+  attachRemoteTask(info: { nodeId?: string; taskId: string; channelId?: string; model?: string }): void;
+} {
   const { journal, kind, body, res } = input;
   const nodeId = typeof body?.nodeId === 'string' ? body.nodeId : '';
   const attemptId =
@@ -257,33 +262,44 @@ export function trackCloudTask(input: {
     return originalEnd(chunk, ...rest);
   }) as typeof res.end;
 
-  return () => {
-    if (settled) return;
-    settled = true;
-    const status = res.statusCode ?? 0;
-    let payload: Record<string, unknown> | null = null;
-    try {
-      payload = chunks.length ? (JSON.parse(chunks.join('')) as Record<string, unknown>) : null;
-    } catch {
-      payload = null;
-    }
-    if (status >= 200 && status < 300) {
-      const urls = Array.isArray(payload?.resultUrls)
-        ? payload.resultUrls.filter((value): value is string => typeof value === 'string')
-        : [];
-      const single = typeof payload?.resultUrl === 'string' ? payload.resultUrl : undefined;
-      journal.succeed(key, attemptId, {
-        ...(single ? { resultUrl: single } : {}),
-        ...(urls.length ? { resultUrls: urls } : {}),
+  return {
+    attachRemoteTask(info) {
+      if (settled) return;
+      journal.attachRemoteTask(key, attemptId, info);
+    },
+    settle() {
+      if (settled) return;
+      settled = true;
+      const status = res.statusCode ?? 0;
+      let payload: Record<string, unknown> | null = null;
+      try {
+        payload = chunks.length ? (JSON.parse(chunks.join('')) as Record<string, unknown>) : null;
+      } catch {
+        payload = null;
+      }
+      if (status >= 200 && status < 300) {
+        const urls = Array.isArray(payload?.resultUrls)
+          ? payload.resultUrls.filter((value): value is string => typeof value === 'string')
+          : [];
+        const single = typeof payload?.resultUrl === 'string' ? payload.resultUrl : undefined;
+        journal.succeed(key, attemptId, {
+          ...(single ? { resultUrl: single } : {}),
+          ...(urls.length ? { resultUrls: urls } : {}),
+        });
+        return;
+      }
+      journal.fail(key, attemptId, {
+        code: typeof payload?.code === 'string' ? payload.code : `CLOUD_HTTP_${status}`,
+        error:
+          typeof payload?.error === 'string' && payload.error
+            ? payload.error
+            : `云端生成失败（HTTP ${status}）。`,
+        ...(typeof payload?.taskId === 'string' && payload.taskId ? { taskId: payload.taskId } : {}),
+        ...(typeof payload?.channel === 'string' && payload.channel
+          ? { channelId: payload.channel }
+          : {}),
+        ...(typeof payload?.taskPending === 'boolean' ? { taskPending: payload.taskPending } : {}),
       });
-      return;
-    }
-    journal.fail(key, attemptId, {
-      code: typeof payload?.code === 'string' ? payload.code : `CLOUD_HTTP_${status}`,
-      error:
-        typeof payload?.error === 'string' && payload.error
-          ? payload.error
-          : `云端生成失败（HTTP ${status}）。`,
-    });
+    },
   };
 }

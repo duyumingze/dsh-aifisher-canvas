@@ -267,6 +267,11 @@ export function createCanvasGeneration(
           generationAttemptId: attempt,
           generationDiagnosticCode: undefined,
           errorMessage: undefined,
+          generationTaskId: undefined,
+          generationTaskChannelId: undefined,
+          generationTaskModel: undefined,
+          generationTaskKind: undefined,
+          generationRefetching: undefined,
           ...(['Image', 'Video'].includes(node.type) ? {} : { resultUrl: undefined, resultUrls: undefined }),
         };
         publish(loading);
@@ -343,6 +348,10 @@ export function createCanvasGeneration(
           generationAttemptId: undefined,
           generationDurationMs: runtime.now() - startedAt,
           generationDiagnosticCode: undefined,
+          generationTaskId: undefined,
+          generationTaskChannelId: undefined,
+          generationTaskModel: undefined,
+          generationTaskKind: undefined,
         });
       } catch (error) {
         const failure = error instanceof Error ? error : new Error(String(error));
@@ -358,6 +367,27 @@ export function createCanvasGeneration(
           !hostDetailed && /permission_denied|\b403\b/i.test(rawMessage)
             ? '权限被拒绝。请检查 API Key 配置。'
             : rawMessage;
+        const remote = failure as Error & {
+          taskId?: string;
+          channel?: string;
+          model?: string;
+          taskPending?: boolean;
+        };
+        const remoteTask =
+          typeof remote.taskId === 'string' &&
+          remote.taskId &&
+          remote.taskPending !== false
+            ? {
+                generationTaskId: remote.taskId,
+                ...(typeof remote.channel === 'string' && remote.channel
+                  ? { generationTaskChannelId: remote.channel }
+                  : {}),
+                ...(typeof remote.model === 'string' && remote.model
+                  ? { generationTaskModel: remote.model }
+                  : {}),
+                generationTaskKind: node.type.toLowerCase(),
+              }
+            : {};
         publish({
           status: 'error',
           errorMessage: message,
@@ -365,6 +395,7 @@ export function createCanvasGeneration(
           generationStartTime: undefined,
           generationAttemptId: undefined,
           generationDurationMs: startedAt === undefined ? undefined : runtime.now() - startedAt,
+          ...remoteTask,
           ...(startedAt === undefined
             ? {}
             : interruptedGenerationPatch(Object.assign(failure, { code }), attempt)),

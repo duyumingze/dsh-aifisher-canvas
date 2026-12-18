@@ -15,10 +15,7 @@
     "types": ["node"],
     "baseUrl": ".",
     "paths": {
-      "@/*": ["./src/canvas-ui/*"],
-      "three": ["./src/client/canvas/stubs/three.ts"],
-      "@react-three/fiber": ["./src/client/canvas/stubs/react-three-fiber.tsx"],
-      "@react-three/drei": ["./src/client/canvas/stubs/react-three-drei.tsx"]
+      "@/*": ["./src/canvas-ui/*"]
     }
   },
   "include": ["src/**/*"],

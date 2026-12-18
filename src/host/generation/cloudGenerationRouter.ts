@@ -54,6 +54,7 @@ import {
   buildChannelRequest,
   channelAsyncHeaders,
   channelDialect,
+  channelPath,
   channelRequestCount,
   channelTaskError,
   channelTaskId,
@@ -158,6 +159,8 @@ interface FinishContext {
   body: Record<string, unknown> | null;
   provider: string;
   model?: string;
+  /** 异步通道的上游任务号；「重新获取」按钮靠它回到原任务查询结果，不重新提交。 */
+  taskId?: string;
   /** 自配通道：回执里带上通道信息（含实际生效的请求方言），画布/日志能看出这批图是走哪条通道、哪套方言来的。 */
   channel?: { id: string; label: string; dialect?: ChannelDialect };
   /** 图层拆分的几何（远端 URL）；落盘后换成素材库 URL 再回给画布。 */
@@ -279,12 +282,15 @@ async function finishCloudResponse(
   }
   sendJson(res, 200, {
     success: true,
+    status: 'success',
+    type: kind,
     provider: context.provider,
     resultUrl: urls[0],
     resultUrls: urls,
     ...(layerStack ? { layerStack } : {}),
     ...(context.model ? { model: context.model } : {}),
     ...(isObject(parsed) && typeof parsed.created === 'number' ? { createdAt: parsed.created } : {}),
+    ...(context.taskId ? { taskId: context.taskId } : {}),
     ...channel,
   });
   return true;
@@ -316,6 +322,8 @@ interface ChannelAttemptError {
   endpoint?: string;
   /** 异步任务失败时带上任务号，方便用户去端点后台查。 */
   taskId?: string;
+  /** true = 上游任务还在跑/结果还没就绪，可用同一个任务号再查；false = 上游已明确失败。 */
+  taskPending?: boolean;
 }
 
 /** 提交一次（POST）—— 只负责发出去，不解读结果。 */
@@ -345,11 +353,14 @@ async function postChannelRequest(input: {
           accept: 'application/json',
           // 文本请求本来不带异步头；但 ZZAI 的入口有 Cloudflare 防护，**所有**请求都得带 UA，
           // 所以这一处单独补（其余方言维持原样）。
+          // plan.sync（百炼 Qwen-Image 同步编辑口）也不带异步头：那张口收同步调用。
           ...(kind === 'text'
             ? plan.dialect === 'zhenzhen'
               ? { 'user-agent': CHANNEL_USER_AGENT }
               : {}
-            : channelAsyncHeaders(plan.dialect)),
+            : plan.sync
+              ? {}
+              : channelAsyncHeaders(plan.dialect)),
           ...authHeader,
         },
         body: JSON.stringify(plan.payload),
@@ -392,6 +403,8 @@ async function resolveChannelResult(input: {
   plan: ChannelRequestPlan;
   fetcher: typeof fetch;
   authHeader: Record<string, string>;
+  /** 一拿到上游任务号就通知调用方（不必等轮询结束）。 */
+  onTaskId?: (taskId: string) => void;
 }): Promise<{ ok: true; parsed: unknown; raw: string; taskId?: string } | { ok: false; error: ChannelAttemptError }> {
   const { kind, channel, response, plan, fetcher, authHeader } = input;
   let { parsed, raw } = await readUpstreamBody(response);
@@ -424,6 +437,7 @@ async function resolveChannelResult(input: {
   }
   // 异步端点：没有素材但有 task_id → 轮询到收尾再归一（魔搭的 task_status 当场就是 SUCCEED，不能信）
   const taskId = kind === 'text' ? null : channelTaskId(parsed);
+  if (taskId) input.onTaskId?.(taskId);
   if (taskId && !collectResultRefs(parsed).length) {
     const completed = await pollChannelTask({
       kind,
@@ -452,6 +466,77 @@ function mergeChannelResults(urls: readonly string[], b64: readonly string[]): R
   return {
     output_images: [...urls],
     ...(b64.length ? { data: b64.map((value) => ({ b64_json: value })) } : {}),
+  };
+}
+
+/**
+ * 把异步通道返回的「任务已结束」统一成画布结果（Suno 双曲 / MJ 候选 / 图层拆分）。
+ *
+ * 初次提交和「重新获取」共用这一段，避免两条路对同一份上游响应的解读慢慢漂开。
+ */
+function normalizeChannelCompletedResult(input: {
+  kind: CloudKind;
+  channel: CloudChannel;
+  model: CloudChannelModel;
+  dialect: ChannelDialect;
+  parsed: unknown;
+  raw: string;
+  body: Record<string, unknown> | null;
+  taskId?: string;
+}): {
+  parsed: unknown;
+  raw: string;
+  layerStack: ReturnType<typeof layerStackOf>;
+  mj?: { taskId?: string; action?: string };
+} {
+  const { kind, model, dialect, body, taskId } = input;
+  let { parsed, raw } = input;
+  let layerStack: ReturnType<typeof layerStackOf> = null;
+
+  // Suno 音乐：一次任务回两首，结果埋在 data.data.result.music[] 里。
+  if (kind === 'audio' && isSunoMusicModel(model.id)) {
+    const tracks = sunoMusicTracks(parsed);
+    if (tracks.length) {
+      parsed = { audios: tracks.map((track) => track.url) };
+      raw = JSON.stringify(parsed);
+    }
+  }
+
+  // Midjourney：一个 Imagine 任务固定回 4 张候选，按节点上的「保留结果数」截取。
+  if (dialect === 'midjourney') {
+    const candidates = midjourneyImageUrls(parsed);
+    const grid =
+      isObject(parsed) && typeof parsed.grid_image_url === 'string' && parsed.grid_image_url.trim()
+        ? parsed.grid_image_url.trim()
+        : '';
+    const pool = candidates.length ? candidates : grid ? [grid] : [];
+    if (!candidates.length && pool.length) {
+      console.warn(
+        `[aifisher-canvas] Midjourney 任务没有 image_urls，回退为四宫格大图（${grid.slice(0, 80)}）`,
+      );
+    }
+    const keep = Math.min(channelRequestCount(body), pool.length);
+    parsed = { output_images: pool.slice(0, keep) };
+    raw = JSON.stringify(parsed);
+  }
+
+  // 图层拆分：收尾只认 data.data.content.image_urls（上游按 zindex 排好）。
+  if (kind === 'image' && isLayerDecompositionModel(model.id)) {
+    layerStack = layerStackOf(parsed);
+    const ordered = layerResultUrls(parsed);
+    if (ordered.length) {
+      parsed = { output_images: ordered };
+      raw = JSON.stringify(parsed);
+    }
+  }
+
+  return {
+    parsed,
+    raw,
+    layerStack,
+    ...(dialect === 'midjourney' && taskId
+      ? { mj: { taskId, action: midjourneyActionSpec(model.id)?.action || 'imagine' } }
+      : {}),
   };
 }
 
@@ -493,7 +578,7 @@ async function handleChannelGeneration(
       channel: channel.id,
       channelLabel: channel.label,
       model: model.id,
-      hint: '百炼已翻：可灵 v3 系图像、Qwen-Image 3.0/2.1 异步文生图、万相3.0 视频；音频任务还没翻。',
+      hint: '百炼已翻：可灵 v3 系图像、Qwen-Image 3.0/2.1 文生图（异步）与图生图（同步编辑）、万相3.0 视频；音频任务还没翻。',
     });
     return true;
   }
@@ -536,21 +621,11 @@ async function handleChannelGeneration(
     });
     return true;
   }
-  // 百炼 Qwen-Image（异步文生图 3.0/2.1 接口）：content 有且只有一个 text 对象，参考图在端点是 400。
-  // 在这里先给可操作的 422 —— 别放进 publicChannelReferences 拿一条可灵口径的「请给公网直链」：
-  // 这套接口根本不要图，公网直链也一样拒。
-  if (dialect === 'dashscope' && kind === 'image' && isQwenImageAsyncModel(model.id) && references.length) {
-    sendJson(res, 422, {
-      error: `通道「${channel.label}」的 ${model.id} 异步文生图只收文字提示词，这次连的参考图不能提交。`,
-      code: 'CHANNEL_REFERENCE_UNSUPPORTED',
-      channel: channel.id,
-      channelLabel: channel.label,
-      model: model.id,
-      hint: 'qwen-image-3.0 / 2.1 异步接口的 content 有且只有一个 text。要改图：断开参考图当纯文生图用，'
-        + '或换可灵 v3（收参考图，公网直链）/ 支持参考图编辑的通道。',
-    });
-    return true;
-  }
+  // 百炼 Qwen-Image（3.0/2.1 系列）：没连参考图走异步文生图口（content 只收一个 text）；
+  // 连了参考图**自动切同步多模态编辑口**（multimodal-generation/generation，base64 直喂、
+  // 无需图床）—— 模型本身支持图生图（官方「图像编辑-千问」文档方法二收 base64），
+  // 切口逻辑在 buildChannelRequest（plan.sync）与 buildChannelPayload 的 qwen 分支。
+  // 旧版在这里 422（CHANNEL_REFERENCE_UNSUPPORTED）一刀切拦死，2026-12-14 移除。
 
   let images: string[] = [];
   let videos: string[] = [];
@@ -571,8 +646,9 @@ async function handleChannelGeneration(
     if (references.length && (kind === 'image' || kind === 'video')) {
       // FisherAI 只收公网直链：data URL / 本站素材要先 /files/upload 换链接；
       // 魔搭/OpenAI 兼容要的是内联（或原样带公网链接）；
-      // 百炼**图像**（可灵）同样只收公网直链，但它没有自己的上传口 —— 本机素材直接给可操作的 422，
+      // 百炼**可灵**图像只收公网直链，且它没有自己的上传口 —— 本机素材直接给可操作的 422，
       // 不把 data URL 发过去被当成「没传参考图」。
+      // 百炼 **Qwen-Image** 图生图走同步编辑口：文档明确收 base64 data URL，本机素材内联直喂。
       // 百炼**视频**（万相3.0）不一样：文档明确 media[].url 收 base64（data:{MIME};base64,…），
       // 本机素材走内联，不需要图床。
       // Midjourney 与 FisherAI 同一个网关，`image_urls` 同样只认公网直链，走同一个上传口。
@@ -582,7 +658,7 @@ async function handleChannelGeneration(
             ...(deps.mediaStore ? { mediaStore: deps.mediaStore } : {}),
             fetcher,
           })
-        : dialect === 'dashscope' && kind === 'image'
+        : dialect === 'dashscope' && kind === 'image' && !isQwenImageAsyncModel(model.id)
           ? await publicChannelReferences(references, {
               ...(deps.mediaStore ? { mediaStore: deps.mediaStore } : {}),
             })
@@ -777,6 +853,14 @@ async function handleChannelGeneration(
   const authHeader: Record<string, string> = channel.apiKey
     ? { authorization: `Bearer ${channel.apiKey}` }
     : {};
+  const noticeTask = (taskId: string) => {
+    deps.onRemoteTask?.({
+      ...(typeof body?.nodeId === 'string' && body.nodeId ? { nodeId: body.nodeId } : {}),
+      taskId,
+      channelId: channel.id,
+      model: model.id,
+    });
+  };
   const fail = (error: ChannelAttemptError): true => {
     sendJson(res, error.status, {
       error: error.message,
@@ -784,6 +868,7 @@ async function handleChannelGeneration(
       ...(error.hint ? { hint: error.hint } : {}),
       ...(error.endpoint ? { endpoint: error.endpoint } : {}),
       ...(error.taskId ? { taskId: error.taskId } : {}),
+      ...(error.taskPending !== undefined ? { taskPending: error.taskPending } : {}),
       channel: channel.id,
       channelLabel: channel.label,
       model: model.id,
@@ -801,82 +886,35 @@ async function handleChannelGeneration(
     plan,
     fetcher,
     authHeader,
+    onTaskId: noticeTask,
   });
   if (!settled.ok) return fail(settled.error);
 
-  let parsed = settled.parsed;
-  let raw = settled.raw;
   /** Midjourney：这次（父）任务号 —— 落盘时写进每张图的 sidecar，供下一张图做二次动作。 */
   const mjTaskId = settled.taskId;
-
-  /**
-   * Suno 音乐：一次任务回**两首**，结果埋在 `data.data.result.music[]` 里，而通用收集只认得到
-   * `data.result_url`（第一首的 mp3）。这里改成「两首都在」，否则画布上永远只回来一首，
-   * 而钱是按一次任务（两首）付的。
-   */
-  if (kind === 'audio' && isSunoMusicModel(model.id)) {
-    const tracks = sunoMusicTracks(parsed);
-    if (tracks.length) {
-      parsed = { audios: tracks.map((track) => track.url) };
-      raw = JSON.stringify(parsed);
-    }
-  }
-
-  /**
-   * Midjourney：一个 Imagine 任务**固定出 4 张候选**（`n` 传了也无效，计费按任务）。
-   * 画布上的「生成数量」在这里表示「保留几张」，所以收尾时按 `image_urls` 截取；
-   * 同时把 `grid_image_url`（四宫格大图）挡在结果之外 —— 通用提取会把它也算一条。
-   */
-  if (plan.dialect === 'midjourney') {
-    const candidates = midjourneyImageUrls(parsed);
-    /**
-     * 少数情况下上游只回四宫格、不给裁剪后的 `image_urls`（文档里两个字段是并列的，
-     * 但中转链路出过只有 grid 的状况）。这时**至少把那张四宫格交出去** ——
-     * 任务已经按次计费，回一句「没认出结果」等于白花一次钱。
-     */
-    const grid =
-      isObject(parsed) && typeof parsed.grid_image_url === 'string' && parsed.grid_image_url.trim()
-        ? parsed.grid_image_url.trim()
-        : '';
-    const pool = candidates.length ? candidates : grid ? [grid] : [];
-    if (!pool.length) {
-      return fail({
-        status: 502,
-        code: 'CLOUD_RESULT_UNRECOGNIZED',
-        message:
-          `通道「${channel.label}」的 Midjourney 任务已结束，但响应里既没有 image_urls 也没有 grid_image_url` +
-          '（可能是上游还在收尾，稍后重试；也可以拿着任务号到端点后台看）。',
-        endpoint: plan.endpoint,
-      });
-    }
-    if (!candidates.length) {
-      console.warn(
-        `[aifisher-canvas] Midjourney 任务没有 image_urls，回退为四宫格大图（${grid.slice(0, 80)}）`,
-      );
-    }
-    const keep = Math.min(channelRequestCount(body), pool.length);
-    parsed = { output_images: pool.slice(0, keep) };
-    raw = JSON.stringify(parsed);
-  }
-
-  /**
-   * 图层拆分：收尾只认 `data.data.content.image_urls`（上游按 zindex 排好：底图 → 图层 1 → …）。
-   *
-   * 为什么不能交给通用收集：同一个底图在回执里会出现两次且 URL 域不同
-   * （`data.result_url` 走 xiaoyaoyou 域名、`content.image_url` 走 COS 域名，指向同一份对象），
-   * 通用收集按完整 URL 去重 → 画布上多出一张底图、后面每一格都错位（2026-11-21 真机踩到）。
-   *
-   * 几何（每层贴哪儿、多大）必须**在改写 parsed 之前**从原始回执里取 —— 改成
-   * `{output_images}` 之后就只剩 URL 了。画布的调色合成器靠它把图层贴回原位。
-   */
-  let layerStack: ReturnType<typeof layerStackOf> = null;
-  if (kind === 'image' && isLayerDecompositionModel(model.id)) {
-    layerStack = layerStackOf(parsed);
-    const ordered = layerResultUrls(parsed);
-    if (ordered.length) {
-      parsed = { output_images: ordered };
-      raw = JSON.stringify(parsed);
-    }
+  const normalized = normalizeChannelCompletedResult({
+    kind,
+    channel,
+    model,
+    dialect: plan.dialect,
+    parsed: settled.parsed,
+    raw: settled.raw,
+    body,
+    ...(mjTaskId ? { taskId: mjTaskId } : {}),
+  });
+  let parsed = normalized.parsed;
+  let raw = normalized.raw;
+  const layerStack = normalized.layerStack;
+  if (plan.dialect === 'midjourney' && !collectResultRefs(parsed).length) {
+    return fail({
+      status: 502,
+      code: 'CLOUD_RESULT_UNRECOGNIZED',
+      ...(mjTaskId ? { taskId: mjTaskId, taskPending: true } : {}),
+      message:
+        `通道「${channel.label}」的 Midjourney 任务已结束，但响应里既没有 image_urls 也没有 grid_image_url` +
+        '（可能是上游还在收尾，稍后点「重新获取」查询原任务；不要重复生成）。',
+      endpoint: plan.endpoint,
+    });
   }
 
   // 视频超分一个任务只处理一段源视频：生成数量 > 1 也不该真的提交多次
@@ -899,9 +937,10 @@ async function handleChannelGeneration(
   const wanted = singleShot ? 1 : channelRequestCount(body);
   // 魔搭与 FisherAI 都不认「一次多张」：魔搭忽略 n，FisherAI 的低价扩展版一个任务只回一张；
   // ZZAI 的这批工作流同样是一任务一结果（n 不参与），所以叫了几张就真的提交几次，再合并 ——
-  // 不能让「生成数量」那个控件空转。
+  // 不能让「生成数量」那个控件空转。百炼 Qwen-Image 同步编辑口同理（不发 n，一次一张）。
   if (
-    (plan.dialect === 'modelscope' || plan.dialect === 'workfisher' || plan.dialect === 'zhenzhen') &&
+    (plan.dialect === 'modelscope' || plan.dialect === 'workfisher' || plan.dialect === 'zhenzhen' ||
+      (plan.dialect === 'dashscope' && plan.sync === true)) &&
     wanted > 1
   ) {
     const urls: string[] = [];
@@ -911,7 +950,7 @@ async function handleChannelGeneration(
     const missing = Math.max(0, wanted - (urls.length + b64.length));
     const rest = await Promise.all(
       Array.from({ length: missing }, () =>
-        submitChannelOnce({ plan, kind, channel, fetcher, authHeader }),
+        submitChannelOnce({ plan, kind, channel, fetcher, authHeader, onTaskId: noticeTask }),
       ),
     );
     const failures = rest.filter((item) => !item.ok) as Array<{ ok: false; error: ChannelAttemptError }>;
@@ -941,12 +980,11 @@ async function handleChannelGeneration(
     body,
     provider: 'cloud',
     model: model.id,
+    ...(mjTaskId ? { taskId: mjTaskId } : {}),
     channel: { id: channel.id, label: channel.label, dialect: plan.dialect },
     ...(layerStack ? { layerStack } : {}),
     // 父任务号写进每张结果的 sidecar：下一张图（upscale / variation / …）靠它认出这一格
-    ...(plan.dialect === 'midjourney' && mjTaskId
-      ? { mj: { taskId: mjTaskId, action: mjSpec?.action || 'imagine' } }
-      : {}),
+    ...(normalized.mj ? { mj: normalized.mj } : {}),
   });
 }
 
@@ -957,6 +995,7 @@ async function submitChannelOnce(input: {
   channel: CloudChannel;
   fetcher: typeof fetch;
   authHeader: Record<string, string>;
+  onTaskId?: (taskId: string) => void;
 }): Promise<{ ok: true; parsed: unknown } | { ok: false; error: ChannelAttemptError }> {
   const posted = await postChannelRequest(input);
   if (!posted.ok) return posted;
@@ -1008,6 +1047,7 @@ async function pollChannelTask(input: {
           status: 504,
           code: 'CHANNEL_TASK_TIMEOUT',
           taskId,
+          taskPending: true,
           message:
             `云端通道「${channel.label}」的任务在 ${Math.round(budgetMs / 1000)}s 内没结束` +
             `（任务号 ${taskId}）。可以稍后到端点后台看它是否还在跑。`,
@@ -1033,6 +1073,7 @@ async function pollChannelTask(input: {
             status: 502,
             code: 'CLOUD_UNREACHABLE',
             taskId,
+            taskPending: true,
             message:
               `查询云端通道「${channel.label}」的任务状态连续 ${failures} 次失败：${reason}` +
               `（任务号 ${taskId}，可能还在跑；它已经计费，别急着重发）。`,
@@ -1064,6 +1105,7 @@ async function pollChannelTask(input: {
           status: 502,
           code: 'CLOUD_UPSTREAM_ERROR',
           taskId,
+          taskPending: response.status !== 404,
           message: `查询云端通道「${channel.label}」的任务状态失败（HTTP ${response.status}）：${upstreamErrorMessage(read.parsed, read.raw, response.status)}`,
         },
       };
@@ -1089,6 +1131,7 @@ async function pollChannelTask(input: {
           status: 502,
           code: 'CHANNEL_TASK_FAILED',
           taskId,
+          taskPending: false,
           message: modal
             ? `云端通道「${channel.label}」的任务停在 MODAL（等待补参数，画布不支持二次补参）` +
               `（任务号 ${taskId}）。`
@@ -1104,6 +1147,175 @@ async function pollChannelTask(input: {
       };
     }
   }
+}
+
+/**
+ * 「重新获取」：只拿原任务号去上游查结果并落盘，**绝不重新提交生成**。
+ *
+ * 画布客户端会反复调用它直到终态：202=原任务还在跑/结果还没就绪；200=已取回并落进素材库；
+ * 其余=查不了或上游明确失败（taskPending 告诉客户端还能不能再点）。
+ * 轮询地址从当前通道配置重新算，不接受客户端传入任意 URL。
+ */
+export async function handleGenerationRefetch(
+  body: Record<string, unknown> | null,
+  res: ServerResponse,
+  deps: CloudGenerationDeps & { dataDir?: string } = {},
+): Promise<boolean> {
+  if (body === null) {
+    sendJson(res, 422, { error: '请求体不是合法 JSON。', code: 'INVALID_BODY' });
+    return true;
+  }
+  const kindRaw = typeof body.kind === 'string' ? body.kind.trim().toLowerCase() : '';
+  if (!['image', 'video', 'audio'].includes(kindRaw)) {
+    sendJson(res, 422, {
+      error: '重新获取只支持图片、视频、音频的异步通道任务。',
+      code: 'INVALID_REFETCH_KIND',
+    });
+    return true;
+  }
+  const kind = kindRaw as CloudKind;
+  const taskId = typeof body.taskId === 'string' ? body.taskId.trim() : '';
+  const channelId = typeof body.channelId === 'string' ? body.channelId.trim() : '';
+  const modelId = typeof body.model === 'string' ? body.model.trim() : '';
+  if (!taskId || taskId.length > 512 || /[\u0000-\u001f\u007f]/.test(taskId) || !channelId) {
+    sendJson(res, 422, {
+      error: '缺少可用的原任务号或通道信息，无法重新获取。',
+      code: 'INVALID_REFETCH_REQUEST',
+    });
+    return true;
+  }
+  const channels = deps.dataDir ? await readCloudChannels(deps.dataDir) : [];
+  const channel = channels.find((candidate) => candidate.id === channelId);
+  if (!channel) {
+    sendJson(res, 404, {
+      error: `找不到原任务所属的通道「${channelId}」（可能已被删除或改名）。`,
+      code: 'CHANNEL_NOT_FOUND',
+      taskId,
+      taskPending: false,
+    });
+    return true;
+  }
+  const model: CloudChannelModel =
+    channel.models.find((candidate) => candidate.id === modelId) ??
+    ({ id: modelId, kind } as CloudChannelModel);
+  const dialect = channelDialect(channel);
+  const fetcher = deps.fetcher ?? globalThis.fetch;
+  const authHeader: Record<string, string> = channel.apiKey
+    ? { authorization: `Bearer ${channel.apiKey}` }
+    : {};
+  const submitUrl =
+    `${channel.baseUrl.replace(/\/+$/u, '')}${channelPath(channel, kind, model.id)}`;
+  const poll = channelTaskPoll({ channel, kind, taskId, submitUrl });
+  const fail = (error: ChannelAttemptError): true => {
+    sendJson(res, error.status, {
+      status: 'error',
+      error: error.message,
+      code: error.code,
+      ...(error.hint ? { hint: error.hint } : {}),
+      taskId,
+      ...(error.taskPending !== undefined ? { taskPending: error.taskPending } : {}),
+      channel: channel.id,
+      channelLabel: channel.label,
+      model: model.id,
+      channelDialect: dialect,
+    });
+    return true;
+  };
+
+  let response: Response;
+  try {
+    response = await fetcher(poll.url, {
+      method: 'GET',
+      headers: { ...poll.headers, ...authHeader },
+      signal: AbortSignal.timeout(20_000),
+    });
+  } catch (error) {
+    return fail({
+      status: 502,
+      code: 'CLOUD_UNREACHABLE',
+      taskId,
+      taskPending: true,
+      message:
+        `暂时查不到云端通道「${channel.label}」的原任务（任务号 ${taskId}）：` +
+        `${describeFetchFailure(error)}。没有重新提交；可以稍后再点「重新获取」。`,
+    });
+  }
+
+  const read = await readUpstreamBody(response);
+  const hasRefsAlready = collectResultRefs(read.parsed).length > 0;
+  if (!response.ok && !hasRefsAlready) {
+    return fail({
+      status: 502,
+      code: 'CLOUD_UPSTREAM_ERROR',
+      taskId,
+      // 404 多是一次查询没命中，任务可能仍在；保留重试入口，让用户稍后再点。
+      taskPending: true,
+      message:
+        `查询云端通道「${channel.label}」的原任务失败（HTTP ${response.status}）：` +
+        `${upstreamErrorMessage(read.parsed, read.raw, response.status)}`,
+    });
+  }
+
+  const status = hasRefsAlready
+    ? ({ state: 'succeeded', raw: 'SUCCESS' } as const)
+    : channelTaskState(read.parsed);
+  if (status.state === 'failed') {
+    const reason = channelTaskError(read.parsed);
+    return fail({
+      status: 502,
+      code: 'CHANNEL_TASK_FAILED',
+      taskId,
+      taskPending: false,
+      message:
+        `云端通道「${channel.label}」的原任务已失败${reason ? `：${reason}` : '（端点没给原因）'}。` +
+        '这是上游给出的终态，重新获取不会改变结果；如需继续请重新生成。',
+    });
+  }
+  if (status.state === 'running') {
+    sendJson(res, 202, {
+      status: 'pending',
+      taskId,
+      taskPending: true,
+      message: `原任务还在生成（任务号 ${taskId}），继续等待…`,
+    });
+    return true;
+  }
+
+  const normalized = normalizeChannelCompletedResult({
+    kind,
+    channel,
+    model,
+    dialect,
+    parsed: read.parsed,
+    raw: read.raw,
+    body,
+    taskId,
+  });
+  if (!collectResultRefs(normalized.parsed).length) {
+    sendJson(res, 202, {
+      status: 'pending',
+      taskId,
+      taskPending: true,
+      message: `原任务已完成，结果链接还在准备（任务号 ${taskId}），继续等待…`,
+    });
+    return true;
+  }
+  return finishCloudResponse(kind, normalized.parsed, normalized.raw, res, deps, {
+    body: {
+      projectId:
+        typeof body.projectId === 'string' && body.projectId.trim()
+          ? body.projectId.trim()
+          : 'default',
+      ...(typeof body.nodeId === 'string' && body.nodeId ? { nodeId: body.nodeId } : {}),
+      ...(typeof body.prompt === 'string' && body.prompt ? { prompt: body.prompt } : {}),
+    },
+    provider: 'cloud',
+    model: model.id,
+    taskId,
+    channel: { id: channel.id, label: channel.label, dialect },
+    ...(normalized.layerStack ? { layerStack: normalized.layerStack } : {}),
+    ...(normalized.mj ? { mj: normalized.mj } : {}),
+  });
 }
 
 /**

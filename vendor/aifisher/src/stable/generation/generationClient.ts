@@ -47,6 +47,14 @@ async function submit(
               ? 'GENERATION_OBSERVATION_INTERRUPTED'
               : 'GENERATION_FAILED',
         status: response.status,
+        // dsh-aifisher-canvas：原任务号和通道信息要跟到节点上，「重新获取」才能只查原任务、不重新生成。
+        ...(typeof result.taskId === 'string' && result.taskId ? { taskId: result.taskId } : {}),
+        ...(typeof result.channel === 'string' && result.channel ? { channel: result.channel } : {}),
+        ...(typeof result.channelLabel === 'string' && result.channelLabel
+          ? { channelLabel: result.channelLabel }
+          : {}),
+        ...(typeof result.model === 'string' && result.model ? { model: result.model } : {}),
+        ...(typeof result.taskPending === 'boolean' ? { taskPending: result.taskPending } : {}),
       },
     );
   }

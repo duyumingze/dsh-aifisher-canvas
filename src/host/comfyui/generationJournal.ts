@@ -63,6 +63,12 @@ export interface GenerationTask {
   durationMs?: number;
   /** ComfyUI 的 prompt_id（取消时用它清队列） */
   promptId?: string;
+  /** 云端异步通道的任务号：失败后画布可凭它「重新获取」原任务结果，而不重新生成。 */
+  remoteTaskId?: string;
+  /** 原任务所属的自配通道 id。 */
+  remoteChannelId?: string;
+  /** true = 原任务仍在跑或结果未就绪；false/缺省 = 上游明确失败，不再提供重新获取。 */
+  remoteTaskPending?: boolean;
   /** 由调用方（任务执行器）注册的取消钩子 */
   cancel?: () => Promise<void> | void;
 }
@@ -217,6 +223,23 @@ export function createGenerationJournal() {
       if (task?.attemptId === attemptId) task.promptId = promptId;
     },
 
+    /**
+     * 异步通道刚拿到上游任务号就挂进日记（不等轮询结束）。
+     * 画布先于宿主超时时，自动恢复从 `/generation-status` 读到它，就能立刻显示「重新获取」。
+     */
+    attachRemoteTask(
+      nodeId: string,
+      attemptId: string,
+      info: { taskId: string; channelId?: string; model?: string },
+    ): void {
+      const task = resolve(nodeId, attemptId);
+      if (!task || task.attemptId !== attemptId) return;
+      task.remoteTaskId = info.taskId;
+      if (info.channelId) task.remoteChannelId = info.channelId;
+      if (info.model && !task.model) task.model = info.model;
+      task.remoteTaskPending = true;
+    },
+
     succeed(
       nodeId: string,
       attemptId: string,
@@ -239,12 +262,25 @@ export function createGenerationJournal() {
       emit('success', task);
     },
 
-    fail(nodeId: string, attemptId: string, failure: { code?: string; error: string }): void {
+    fail(
+      nodeId: string,
+      attemptId: string,
+      failure: {
+        code?: string;
+        error: string;
+        taskId?: string;
+        channelId?: string;
+        taskPending?: boolean;
+      },
+    ): void {
       const task = resolve(nodeId, attemptId);
       if (task?.attemptId !== attemptId) return;
       finish(task, 'failed', Date.now());
       task.code = failure.code;
       task.error = failure.error;
+      if (failure.taskId) task.remoteTaskId = failure.taskId;
+      if (failure.channelId) task.remoteChannelId = failure.channelId;
+      if (failure.taskPending !== undefined) task.remoteTaskPending = failure.taskPending;
       emit('failed', task);
     },
 
@@ -372,7 +408,14 @@ export function taskResponse(task: GenerationTask): Record<string, unknown> {
     durationMs: task.durationMs,
     diagnosticCode: task.code,
   };
-  if (task.status === 'loading') return { status: 'pending', attemptId: task.attemptId };
+  if (task.status === 'loading') {
+    return {
+      status: 'pending',
+      attemptId: task.attemptId,
+      ...(task.remoteTaskId ? { taskId: task.remoteTaskId, taskPending: true } : {}),
+      ...(task.remoteChannelId ? { channelId: task.remoteChannelId } : {}),
+    };
+  }
   if (task.status === 'success') {
     return {
       status: 'success',
@@ -389,6 +432,9 @@ export function taskResponse(task: GenerationTask): Record<string, unknown> {
     status: task.status,
     code: task.code,
     error: task.error,
+    ...(task.remoteTaskId ? { taskId: task.remoteTaskId } : {}),
+    ...(task.remoteChannelId ? { channelId: task.remoteChannelId } : {}),
+    ...(task.remoteTaskPending !== undefined ? { taskPending: task.remoteTaskPending } : {}),
     ...diagnostics,
   };
 }

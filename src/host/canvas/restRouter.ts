@@ -54,6 +54,7 @@ import {
   cloudGenerationStatus,
   cloudKindOfPath,
   handleCloudGeneration,
+  handleGenerationRefetch,
 } from '../generation/cloudGenerationRouter';
 import { arkImageStatus } from '../generation/arkImageProvider';
 import { arkVideoStatus } from '../generation/arkVideoProvider';
@@ -722,6 +723,19 @@ export async function handleCanvasApi(
   //   ② 火山方舟（豆包）直连
   // 两条都对不上时回 501 CLOUD_NOT_CONFIGURED —— 比笼统的 NOT_PORTED 更能说明「该配什么」。
   // （v1.4–v1.12 的第三条「旧版单端点 AIFISHER_CLOUD_BASE_URL」已在 v1.13 移除。）
+  // 「重新获取」：只按原任务号查询并落盘，不重新提交生成。
+  if (parts.length === 1 && parts[0] === 'generation-refetch') {
+    if (method !== 'POST') {
+      sendJson(res, 405, { error: 'method not allowed' });
+      return;
+    }
+    const body = (await readJsonBody(req, 2 * 1024 * 1024)) as Record<string, unknown> | null;
+    await handleGenerationRefetch(body, res, {
+      ...(extras.mediaStore ? { mediaStore: extras.mediaStore } : {}),
+      dataDir: dirname(store.filePath),
+    });
+    return;
+  }
   {
     const cloudKind = cloudKindOfPath(pathname);
     if (cloudKind) {
@@ -732,7 +746,7 @@ export async function handleCanvasApi(
       const body = (await readJsonBody(req, CLOUD_REQUEST_LIMIT_BYTES)) as Record<string, unknown> | null;
       // v1.24：云端生成也要出现在画布右侧的任务队列面板里（面板是「一处看全」，
       // 不区分本地/云端）。日记在响应收尾时按状态码写成功/失败，云端任务没有取消钩子。
-      const settle = extras.tasks
+      const tracked = extras.tasks
         ? trackCloudTask({ journal: extras.tasks, kind: cloudKind, body, res })
         : null;
       try {
@@ -740,9 +754,19 @@ export async function handleCanvasApi(
           ...(extras.mediaStore ? { mediaStore: extras.mediaStore } : {}),
           // 自配通道表在画布数据目录里（store.filePath 的同级）
           dataDir: dirname(store.filePath),
+          ...(tracked
+            ? {
+                onRemoteTask: (info: {
+                  nodeId?: string;
+                  taskId: string;
+                  channelId?: string;
+                  model?: string;
+                }) => tracked.attachRemoteTask(info),
+              }
+            : {}),
         });
       } finally {
-        settle?.();
+        tracked?.settle();
       }
       return;
     }

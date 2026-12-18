@@ -893,6 +893,14 @@ const GENERATION_ERROR_HINT_PATCHES = [
     );
   return result;`,
     to: `        status: response.status,
+        // dsh-aifisher-canvas：原任务号和通道信息要跟到节点上，「重新获取」才能只查原任务、不重新生成。
+        ...(typeof result.taskId === 'string' && result.taskId ? { taskId: result.taskId } : {}),
+        ...(typeof result.channel === 'string' && result.channel ? { channel: result.channel } : {}),
+        ...(typeof result.channelLabel === 'string' && result.channelLabel
+          ? { channelLabel: result.channelLabel }
+          : {}),
+        ...(typeof result.model === 'string' && result.model ? { model: result.model } : {}),
+        ...(typeof result.taskPending === 'boolean' ? { taskPending: result.taskPending } : {}),
       },
     );
   }
@@ -7085,6 +7093,374 @@ const SLIDER_AND_MJ_COUNT_PATCHES = [
   console.log(
     `[vendor] 滑块进度条 + MJ 默认 4 张：${SLIDER_AND_MJ_COUNT_PATCHES.length} 处（自绘轨道 / 节点默认值 / 内置模型默认值）`,
   );
+}
+
+// ---------------------------------------------------------------- 3.8ac) 生成超时后的「重新获取」（原任务号 → 查询 → 下载）
+
+/**
+ * 生成等待超时后，节点上要留下「原任务号 + 通道 id」，并在报错框里多一个
+ * 「重新获取」按钮。按钮只查原任务、不重新提交；宿主侧的新路由见
+ * src/host/generation/cloudGenerationRouter.ts 的 handleGenerationRefetch。
+ */
+const REFETCH_ADD_ROOT = path.join(REPO, 'scripts', 'patches', 'aifisher-add');
+if (fs.existsSync(REFETCH_ADD_ROOT)) {
+  const addFiles = [];
+  walk(REFETCH_ADD_ROOT, (file) => addFiles.push(file));
+  let added = 0;
+  for (const file of addFiles.sort()) {
+    const rel = path.relative(REFETCH_ADD_ROOT, file);
+    const target = path.join(VENDOR, rel);
+    if (fs.existsSync(target)) {
+      throw new Error(`[vendor] 新增文件补丁与 vendor 已有文件重名：${rel}`);
+    }
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.copyFileSync(file, target);
+    added += 1;
+  }
+  console.log(`[vendor] 新增生成超时重新获取模块：${added} 个`);
+}
+
+const GENERATION_REFETCH_PATCHES = [
+  {
+    file: 'src/stable/generation/canvasGeneration.ts',
+    why: '开始新一轮时清掉旧的原任务号（否则按钮会拿旧任务查结果）',
+    from: `        const loading = {
+          status: 'loading',
+          generationStartTime: runtime.now(),
+          generationAttemptId: attempt,
+          generationDiagnosticCode: undefined,
+          errorMessage: undefined,
+          ...(['Image', 'Video'].includes(node.type) ? {} : { resultUrl: undefined, resultUrls: undefined }),
+        };`,
+    to: `        const loading = {
+          status: 'loading',
+          generationStartTime: runtime.now(),
+          generationAttemptId: attempt,
+          generationDiagnosticCode: undefined,
+          errorMessage: undefined,
+          generationTaskId: undefined,
+          generationTaskChannelId: undefined,
+          generationTaskModel: undefined,
+          generationTaskKind: undefined,
+          generationRefetching: undefined,
+          ...(['Image', 'Video'].includes(node.type) ? {} : { resultUrl: undefined, resultUrls: undefined }),
+        };`,
+  },
+  {
+    file: 'src/stable/generation/canvasGeneration.ts',
+    why: '成功后清掉原任务号，避免重新获取按钮挂在已完成节点上',
+    from: `        publish({
+          ...patch,
+          status: 'success',
+          errorMessage: undefined,
+          networkUrl: null,
+          generationStartTime: undefined,
+          generationAttemptId: undefined,
+          generationDurationMs: runtime.now() - startedAt,
+          generationDiagnosticCode: undefined,
+        });`,
+    to: `        publish({
+          ...patch,
+          status: 'success',
+          errorMessage: undefined,
+          networkUrl: null,
+          generationStartTime: undefined,
+          generationAttemptId: undefined,
+          generationDurationMs: runtime.now() - startedAt,
+          generationDiagnosticCode: undefined,
+          generationTaskId: undefined,
+          generationTaskChannelId: undefined,
+          generationTaskModel: undefined,
+          generationTaskKind: undefined,
+        });`,
+  },
+  {
+    file: 'src/stable/generation/canvasGeneration.ts',
+    why: '超时错误要带上原任务号和通道 id（「重新获取」按钮的定位凭据）',
+    from: `        publish({
+          status: 'error',
+          errorMessage: message,
+          generationDiagnosticCode: code,
+          generationStartTime: undefined,
+          generationAttemptId: undefined,
+          generationDurationMs: startedAt === undefined ? undefined : runtime.now() - startedAt,
+          ...(startedAt === undefined
+            ? {}
+            : interruptedGenerationPatch(Object.assign(failure, { code }), attempt)),
+        });`,
+    to: `        const remote = failure as Error & {
+          taskId?: string;
+          channel?: string;
+          model?: string;
+          taskPending?: boolean;
+        };
+        const remoteTask =
+          typeof remote.taskId === 'string' &&
+          remote.taskId &&
+          remote.taskPending !== false
+            ? {
+                generationTaskId: remote.taskId,
+                ...(typeof remote.channel === 'string' && remote.channel
+                  ? { generationTaskChannelId: remote.channel }
+                  : {}),
+                ...(typeof remote.model === 'string' && remote.model
+                  ? { generationTaskModel: remote.model }
+                  : {}),
+                generationTaskKind: node.type.toLowerCase(),
+              }
+            : {};
+        publish({
+          status: 'error',
+          errorMessage: message,
+          generationDiagnosticCode: code,
+          generationStartTime: undefined,
+          generationAttemptId: undefined,
+          generationDurationMs: startedAt === undefined ? undefined : runtime.now() - startedAt,
+          ...remoteTask,
+          ...(startedAt === undefined
+            ? {}
+            : interruptedGenerationPatch(Object.assign(failure, { code }), attempt)),
+        });`,
+  },
+  {
+    file: 'src/stable/generation/generationRecovery.ts',
+    why: '恢复查询的结果类型要带原任务号和通道 id',
+    from: `  error?: string;
+  diagnosticCode?: string;
+  code?: string;`,
+    to: `  error?: string;
+  diagnosticCode?: string;
+  code?: string;
+  taskId?: string;
+  channelId?: string;
+  taskPending?: boolean;`,
+  },
+  {
+    file: 'src/stable/generation/generationRecovery.ts',
+    why: '客户端先超时、宿主随后超时时，自动恢复也要把原任务号补回节点',
+    from: `  const diagnostics = {
+    generationStartTime: undefined,
+    generationAttemptId: undefined,
+    generationDiagnosticCode: result.diagnosticCode || result.code,
+    generationDurationMs: result.durationMs,
+    generationEstimatedCost: result.estimatedCost,
+    generationProviderName: result.providerName,
+  };`,
+    to: `  const diagnostics = {
+    generationStartTime: undefined,
+    generationAttemptId: undefined,
+    generationDiagnosticCode: result.diagnosticCode || result.code,
+    generationDurationMs: result.durationMs,
+    generationEstimatedCost: result.estimatedCost,
+    generationProviderName: result.providerName,
+  };
+  const remoteTask =
+    result.taskPending === true && typeof result.taskId === 'string' && result.taskId
+      ? {
+          generationTaskId: result.taskId,
+          ...(typeof result.channelId === 'string' && result.channelId
+            ? { generationTaskChannelId: result.channelId }
+            : {}),
+          generationTaskKind: node.type.toLowerCase(),
+        }
+      : {};`,
+  },
+  {
+    file: 'src/stable/generation/generationRecovery.ts',
+    why: '恢复到的失败结果要把原任务号带到节点上',
+    from: `    return {
+      ...diagnostics,
+      ...(result.code === 'GENERATION_PARTIAL_RESULTS' &&`,
+    to: `    return {
+      ...diagnostics,
+      ...remoteTask,
+      ...(result.code === 'GENERATION_PARTIAL_RESULTS' &&`,
+  },
+  {
+    file: 'src/stable/generation/generationRecovery.ts',
+    why: '恢复成功时清掉原任务号',
+    from: `  return {
+    ...diagnostics,
+    status: 'success',
+    errorMessage: undefined,
+    resultUrl: result.type === 'text' ? undefined : resultUrl,`,
+    to: `  return {
+    ...diagnostics,
+    status: 'success',
+    errorMessage: undefined,
+    generationTaskId: undefined,
+    generationTaskChannelId: undefined,
+    generationTaskModel: undefined,
+    generationTaskKind: undefined,
+    resultUrl: result.type === 'text' ? undefined : resultUrl,`,
+  },
+  {
+    file: 'src/stable/nodes/canvasImageComposer.tsx',
+    why: '图片节点报错框渲染「重新获取」',
+    from: `import { installMidjourneyReferenceAdapter } from '../generation/midjourneyReferences';`,
+    to: `import { installMidjourneyReferenceAdapter } from '../generation/midjourneyReferences';
+import { CanvasGenerationRefetchButton } from '../generation/CanvasGenerationRefetch';`,
+  },
+  {
+    file: 'src/stable/nodes/canvasImageComposer.tsx',
+    why: '图片节点报错框渲染「重新获取」',
+    from: `          {node.errorMessage}
+        </div>
+      )}
+      {!node.errorMessage && (modeWarning || warning) && (`,
+    to: `          {node.errorMessage}
+          <CanvasGenerationRefetchButton React={React} node={node} onUpdate={onUpdate} />
+        </div>
+      )}
+      {!node.errorMessage && (modeWarning || warning) && (`,
+  },
+  {
+    file: 'src/stable/nodes/canvasVideoComposer.tsx',
+    why: '视频节点报错框渲染「重新获取」',
+    from: `import { videoUnitPrice } from '../generation/canvasGenerationRequests';`,
+    to: `import { videoUnitPrice } from '../generation/canvasGenerationRequests';
+import { CanvasGenerationRefetchButton } from '../generation/CanvasGenerationRefetch';`,
+  },
+  {
+    file: 'src/stable/nodes/canvasVideoComposer.tsx',
+    why: '视频节点报错框渲染「重新获取」',
+    from: `          {node.errorMessage}
+        </div>
+      )}
+      {!node.errorMessage && !modeSupported && (`,
+    to: `          {node.errorMessage}
+          <CanvasGenerationRefetchButton React={React} node={node} onUpdate={onUpdate} />
+        </div>
+      )}
+      {!node.errorMessage && !modeSupported && (`,
+  },
+  {
+    file: 'src/stable/nodes/canvasAudioNode.tsx',
+    why: '音频节点报错框渲染「重新获取」',
+    from: `import type { CanvasComponent } from '../app/canvasComponentType';
+import { useGenerationAvailability } from './useGenerationAvailability';`,
+    to: `import type { CanvasComponent } from '../app/canvasComponentType';
+import { useGenerationAvailability } from './useGenerationAvailability';
+import { CanvasGenerationRefetchButton } from '../generation/CanvasGenerationRefetch';`,
+  },
+  {
+    file: 'src/stable/nodes/canvasAudioNode.tsx',
+    why: '音频节点报错框渲染「重新获取」',
+    from: `                  {node.errorMessage}
+                </div>
+              )}
+              {!node.errorMessage && warning && (`,
+    to: `                  {node.errorMessage}
+                  <CanvasGenerationRefetchButton React={React} node={node} onUpdate={onUpdate} />
+                </div>
+              )}
+              {!node.errorMessage && warning && (`,
+  },
+  {
+    file: 'src/stable/nodes/canvasImageComposer.tsx',
+    why: '重新获取期间禁用重复生成（避免新生成与旧任务回填互相覆盖）',
+    from: `              onClick={(j) => {
+                j.stopPropagation();
+                if (!disabled) onGenerate(node.id);
+              }}
+              disabled={disabled}
+              className={\`aspect-square w-8 h-8 rounded-full flex items-center justify-center transition-all shadow-md active:scale-95 \${busy ? 'bg-[var(--af-hover)] text-[var(--af-text-muted)] cursor-wait' : !hasInput || checking || blocked || !modeSupported ? 'bg-[var(--af-selected)] text-[var(--af-text-muted)] cursor-not-allowed' : 'bg-[var(--af-primary)] text-[var(--af-on-primary)] hover:opacity-90'}\`}`,
+    to: `              onClick={(j) => {
+                j.stopPropagation();
+                if (!disabled && node.generationRefetching !== true) onGenerate(node.id);
+              }}
+              disabled={disabled || node.generationRefetching === true}
+              className={\`aspect-square w-8 h-8 rounded-full flex items-center justify-center transition-all shadow-md active:scale-95 \${busy ? 'bg-[var(--af-hover)] text-[var(--af-text-muted)] cursor-wait' : !hasInput || checking || blocked || !modeSupported || node.generationRefetching === true ? 'bg-[var(--af-selected)] text-[var(--af-text-muted)] cursor-not-allowed' : 'bg-[var(--af-primary)] text-[var(--af-on-primary)] hover:opacity-90'}\`}`,
+  },
+  {
+    file: 'src/stable/nodes/canvasVideoComposer.tsx',
+    why: '重新获取期间禁用重复生成（避免新生成与旧任务回填互相覆盖）',
+    from: `              onClick={(J) => {
+                J.stopPropagation();
+                if (!disabled) onGenerate(node.id);
+              }}
+              disabled={disabled}
+              className={\`aspect-square w-8 h-8 rounded-full flex items-center justify-center transition-all shadow-md active:scale-95 \${busy ? 'bg-[var(--af-hover)] text-[var(--af-text-muted)] cursor-wait' : !hasInput || checking || blocked ? 'bg-[var(--af-selected)] text-[var(--af-text-muted)] cursor-not-allowed' : 'bg-[var(--af-primary)] text-[var(--af-on-primary)] hover:opacity-90'}\`}`,
+    to: `              onClick={(J) => {
+                J.stopPropagation();
+                if (!disabled && node.generationRefetching !== true) onGenerate(node.id);
+              }}
+              disabled={disabled || node.generationRefetching === true}
+              className={\`aspect-square w-8 h-8 rounded-full flex items-center justify-center transition-all shadow-md active:scale-95 \${busy ? 'bg-[var(--af-hover)] text-[var(--af-text-muted)] cursor-wait' : !hasInput || checking || blocked || node.generationRefetching === true ? 'bg-[var(--af-selected)] text-[var(--af-text-muted)] cursor-not-allowed' : 'bg-[var(--af-primary)] text-[var(--af-on-primary)] hover:opacity-90'}\`}`,
+  },
+  {
+    file: 'src/stable/nodes/canvasAudioNode.tsx',
+    why: '重新获取期间禁用重复生成（避免新生成与旧任务回填互相覆盖）',
+    from: `                      onClick={(re) => {
+                        re.stopPropagation();
+                        if (!disabled) onGenerate(node.id);
+                      }}
+                      disabled={disabled}
+                      className={\`aspect-square w-8 h-8 rounded-full flex items-center justify-center transition-all shadow-md active:scale-95 \${busy ? 'bg-[var(--af-hover)] text-[var(--af-text-muted)] cursor-wait' : !hasInput || checking || blocked ? 'bg-[var(--af-selected)] text-[var(--af-text-muted)] cursor-not-allowed' : 'bg-[var(--af-primary)] text-[var(--af-on-primary)] hover:opacity-90'}\`}`,
+    to: `                      onClick={(re) => {
+                        re.stopPropagation();
+                        if (!disabled && node.generationRefetching !== true) onGenerate(node.id);
+                      }}
+                      disabled={disabled || node.generationRefetching === true}
+                      className={\`aspect-square w-8 h-8 rounded-full flex items-center justify-center transition-all shadow-md active:scale-95 \${busy ? 'bg-[var(--af-hover)] text-[var(--af-text-muted)] cursor-wait' : !hasInput || checking || blocked || node.generationRefetching === true ? 'bg-[var(--af-selected)] text-[var(--af-text-muted)] cursor-not-allowed' : 'bg-[var(--af-primary)] text-[var(--af-on-primary)] hover:opacity-90'}\`}`,
+  },
+  {
+    file: 'src/stable/generation/generationRecovery.ts',
+    why: '宿主已拿到任务号但还在跑时，自动恢复先把任务号补到节点上（画布超时后立刻有「重新获取」）',
+    from: `      } else missing.delete(node.id);
+      const patch = terminalPatch(result, current);`,
+    to: `      } else missing.delete(node.id);
+      if (
+        result.status === 'pending' &&
+        result.taskPending === true &&
+        typeof result.taskId === 'string' &&
+        result.taskId
+      ) {
+        const remoteTask = {
+          generationTaskId: result.taskId,
+          ...(typeof result.channelId === 'string' && result.channelId
+            ? { generationTaskChannelId: result.channelId }
+            : {}),
+          generationTaskKind: current.type.toLowerCase(),
+        };
+        if (
+          current.generationTaskId !== remoteTask.generationTaskId ||
+          current.generationTaskChannelId !== remoteTask.generationTaskChannelId ||
+          current.generationTaskKind !== remoteTask.generationTaskKind
+        ) {
+          // 宿主已经拿到上游任务号但还没收尾：先把任务号补到节点上，用户超时后立刻能点「重新获取」。
+          clearTimeout(timeout);
+          if (requests.get(node.id) === request) requests.delete(node.id);
+          binding.updateNode(node.id, remoteTask);
+        }
+        return;
+      }
+      const patch = terminalPatch(result, current);`,
+  },
+];
+
+{
+  const problems = [];
+  for (const patch of GENERATION_REFETCH_PATCHES) {
+    const target = path.join(VENDOR, patch.file);
+    if (!fs.existsSync(target)) {
+      problems.push(`${patch.file}（文件不存在）`);
+      continue;
+    }
+    const original = fs.readFileSync(target, 'utf8');
+    const hits = original.split(patch.from).length - 1;
+    if (hits !== 1) {
+      problems.push(`${patch.file}: ${patch.why} —— 锚点命中 ${hits} 次（预期 1 次）`);
+      continue;
+    }
+    fs.writeFileSync(target, original.split(patch.from).join(patch.to));
+  }
+  if (problems.length > 0) {
+    throw new Error(
+      `[vendor] 生成超时「重新获取」补丁没对齐（上游可能改了写法，请核对）：\n  - ${problems.join('\n  - ')}`,
+    );
+  }
+  console.log(`[vendor] 生成超时「重新获取」：${GENERATION_REFETCH_PATCHES.length} 处`);
 }
 
 // ---------------------------------------------------------------- 

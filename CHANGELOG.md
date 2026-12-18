@@ -6,6 +6,58 @@
 > 对不上的（v1.70–v1.76 调色面板迭代、v1.82–v1.83 整页扩图）按批次合并并保留日期，
 > 不再写「未发布」这种既不是版本也不是日期的标题。
 
+## v1.155.0 — 2026-12-18
+
+### 修：「进入全景」球面预览恢复可用（three.js 不再替身）
+
+- 现象：图片节点工具条「全景图 → 进入全景」只显示占位文字「全景预览未随插件移植
+  （three.js 已剔除）」。原因是移植时为了省体积，把 `three` / `@react-three/fiber` /
+  `@react-three/drei` alias 成了 `src/client/canvas/stubs/` 的替身（`tsdown.config.ts`
+  + `tsconfig.json` 的 paths 两处都指过去）。
+- 修复：装回真实的 `three@0.187.0` + `@react-three/fiber@9.8.2` + `@react-three/drei@10.7.9`
+  （MIT，均进 devDependencies、按 `noExternal` 打进 `lib/canvas/canvas-app.js`），
+  删掉 `tsdown.config.ts` 的 `THREE_STUBS` alias 与 `tsconfig.json` 里三条 stub paths。
+  vendor 的 `CanvasPanoramaScene` / `CanvasImageCrop` 一行未改：球面贴图、拖拽看、
+  滚轮调 FOV、「截图」与 4/12 视角导出沿用上游实现。
+- 体积：`lib/canvas/canvas-app.js` 3.39 MB → 4.41 MB（+1.02 MB）。
+- 验证：typecheck 0 错；test-canvas-pages 113、test-canvas-shadcn-ui 164、
+  test-canvas-preview 10、test-canvas-render 31、test-canvas-save 19、test-canvas-outpaint 143 全绿。
+  构建产物里「全景预览未随插件移植」已消失、`WebGLRenderer` 字符串在。属 client 半改动，刷新画布页即生效。
+
+## v1.154.1 — 2026-12-18
+
+### 修：百炼 Qwen-Image 的图像参考（图生图）失效 —— 找回被覆盖的同步编辑口
+
+- 现象：画布上「百炼 · qwen-image-2.1-pro」连参考图直接报
+  `CHANNEL_REFERENCE_UNSUPPORTED`「异步文生图只收文字提示词」，而同项目 GPT Image 的低价版
+  用同一张参考图成功。查节点与源码：报错来自 v1.146 的旧一刀切拦截（422），
+  12-14 已为 Qwen-Image 补过同步编辑口（连参考图自动切 `multimodal-generation/generation`，
+  base64 直喂、无需图床），但 12-16 把另一份源码副本（`Y:\开源项目\dsh-aifisher-canvas`，
+  没有这个补丁）整批同步进安装目录，`cloudChannels.ts / cloudGenerationRouter.ts` 连同
+  回归测试、模型提示一起被旧版盖掉，功能等于回滚。
+- 修复：重新落回同步编辑口（`plan.sync`）：连参考图自动切
+  `/api/v1/services/aigc/multimodal-generation/generation`、去掉异步头、参考图在前文本在后、
+  本机素材 base64 内联、`prompt_extend:false`、不发 n（多张按次提交合并）；没连参考图的
+  文生图仍走异步口。移除旧 422 拦截与错误提示，恢复模型说明「连参考图可改图」。
+- 回归：`test-cloud-channels-dashscope` 恢复同步编辑整段（切口/无异步头/base64 直喂/
+  不轮询/按次提交/公网直链/转存落盘），并加「产物里不含 CHANNEL_REFERENCE_UNSUPPORTED」断言。
+
+## v1.154.0 — 2026-12-17
+
+### 新：生成等待失败后，节点上多一个「重新获取」按钮
+
+- 云端通道（中转站）的异步任务超过等待时间后，画布不再只留一条报错：
+  - 节点报错框下方出现 **重新获取** 按钮，旁边注明「用任务号查询并下载，不会重新生成或扣费」；
+  - 按钮只拿节点上保留的**上游任务号 + 通道 id** 去查原任务（`POST /api/aifisher/canvas/generation-refetch`），
+    原任务仍在跑时显示等待提示并自动继续查询，成功就同原始生成一样把结果下载进本站素材库；
+  - 原任务被上游明确判失败时，显示失败原因并收起按钮（再查也不会改变结果）；
+  - 首次报错响应里就带上了 `taskId / channel / taskPending`，即使画布先于宿主超时，
+    自动恢复查询也会把原任务号补回节点；重新生成会清掉旧任务号，成功后清掉按钮。
+- 覆盖图片、视频、音频节点（任何带原任务号的异步通道）；一次性生成多个任务时，
+  重新获取只取回节点上记录的那条任务结果。
+- 回归：新增 `scripts/test-canvas-generation-refetch.mjs`（真画布 + 真 host + 假中转站），
+  钉住「只提交 1 次、原任务还在跑时继续等待、成功后素材落盘、上游终态失败不再给按钮」。
+
 ## v1.153.1 — 2026-12-17
 
 ### 修：画布对话栏切「原生对话」报「没有选中的会话」（DSH 0.3.0-rc.2）

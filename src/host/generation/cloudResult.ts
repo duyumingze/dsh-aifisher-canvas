@@ -278,6 +278,16 @@ export interface CloudGenerationDeps {
   mediaStore?: MediaStore;
   /** 注入 fetcher 便于测试 */
   fetcher?: typeof fetch;
+  /**
+   * 异步通道刚拿到上游任务号时立即回调（不等轮询收尾）。
+   * 画布先于宿主超时时，任务日记靠它把任务号补到节点上，让「重新获取」按钮不用等满宿主超时。
+   */
+  onRemoteTask?: (info: {
+    nodeId?: string;
+    taskId: string;
+    channelId?: string;
+    model?: string;
+  }) => void;
 }
 
 export interface LocalizeContext {

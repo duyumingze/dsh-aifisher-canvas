@@ -79,12 +79,12 @@ function svgAsDataUrl() {
   };
 }
 
-/** three / @react-three/* 的替身（见 src/client/canvas/stubs/ 里的说明）。 */
-const THREE_STUBS = {
-  three: path.join(REPO, 'src/client/canvas/stubs/three.ts'),
-  '@react-three/fiber': path.join(REPO, 'src/client/canvas/stubs/react-three-fiber.tsx'),
-  '@react-three/drei': path.join(REPO, 'src/client/canvas/stubs/react-three-drei.tsx'),
-};
+/**
+ * three / @react-three/* 不再替身（v1.155.0）：
+ * 「进入全景」的球面预览 + 多视角截图要用真实的 three.js 渲染器，
+ * 所以这里不再把 three / @react-three/fiber / @react-three/drei alias 到
+ * src/client/canvas/stubs/（三个替身文件留作历史记录，已无人引用）。
+ */
 
 /**
  * `@/*` → src/canvas-ui/*（shadcn 组件内部用它互相引用、并 import `@/lib/utils`）。
@@ -148,7 +148,7 @@ export default defineConfig([
     clean: false,
     sourcemap: false,
     minify: true,
-    alias: { ...THREE_STUBS, ...CANVAS_ALIAS },
+    alias: { ...CANVAS_ALIAS },
     plugins: [svgAsDataUrl()],
     /**
      * 画布内 shadcn 组件的 JSX 走 `@/lib/react` 的 `h` 工厂，而不是标准

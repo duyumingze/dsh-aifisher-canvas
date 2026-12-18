@@ -2850,12 +2850,12 @@ export function dashscopeCount(body: Record<string, unknown> | null): number {
   return Number.isFinite(raw) && raw > 1 ? Math.min(Math.trunc(raw), 9) : 1;
 }
 
-// ------------------------------------------------------------------ 百炼 Qwen-Image（异步文生图 3.0 / 2.1 系列）
+// ------------------------------------------------------------------ 百炼 Qwen-Image（3.0 / 2.1 系列：异步文生图 + 同步图生图）
 
 /**
- * 百炼「Qwen-Image」异步文生图接口（3.0 / 2.1 系列，2026-12-14 接入，
- * 文档：platform.qianwenai.com「Qwen — 异步图像生成（3.0 与 2.1 系列）」）。
+ * 百炼「Qwen-Image」3.0 / 2.1 系列有**两张口**（2026-12-14 接入文生图，同日补图生图）：
  *
+ * 【文生图 · 异步】（没连参考图时走这条，文档：platform.qianwenai.com「Qwen — 异步图像生成」）
  *   POST {base}/api/v1/services/aigc/image-generation/generation   ← 与可灵 v3 同一条路径
  *   X-DashScope-Async: enable
  *   { model, input:{messages:[{role:'user', content:[{text}]}]},   ← content 有且只有一个 text（items:1–1）
@@ -2865,16 +2865,25 @@ export function dashscopeCount(body: Record<string, unknown> | null): number {
  *   GET {base}/api/v1/tasks/{task_id}
  *   → SUCCEEDED：output.results[] = [{orig_prompt, actual_prompt, url}]   ← 不是可灵的 choices[].image
  *
+ * 【图生图 · 同步】（连了参考图时自动切这条，文档：help.aliyun.com「图像编辑-千问 Qwen-Image-Edit」）
+ *   POST {base}/api/v1/services/aigc/multimodal-generation/generation
+ *   **不带**异步头（这张口收同步调用；带了反而可能被当异步任务）
+ *   { model, input:{messages:[{role:'user', content:[{image},…,{text}]}]},   ← 参考图在前、文本在后
+ *     parameters:{ size?:'宽*高', prompt_extend:false } }
+ *   → 当场回 { output:{ choices:[{ message:{ content:[{image:'https://…'}] } }] }, request_id }
+ *   参考图收**公网 URL 或 base64 data URL**（文档「方法二」）—— 本机素材由 router 内联，不用图床。
+ *   不发 n：一次只出一张，「生成数量」由 router 按次提交合并（plan.sync 标记）。
+ *   prompt_extend 显式 false：改图指令已经很详细，智能改写会破坏「只改招牌文字」这类约束。
+ *
  * 与同路径的可灵分支有三处不同（错一处就是 400 或静默错）：
  *   ① 分辨率走 `size`（"宽*高"，总像素 512*512 到 2048*2048、宽高比 1:8 到 8:1），
  *      **不是** `aspect_ratio` / `resolution` 档位词；
- *   ② `n` 是 1–6（可灵是 1–9）；
- *   ③ content 不收参考图 —— router 会先用可操作的 422（CHANNEL_REFERENCE_UNSUPPORTED）拦下，
- *      公网直链也一样拒（这套接口根本不要图）。
+ *   ② 异步口 `n` 是 1–6（可灵是 1–9）；
+ *   ③ 异步口 content 不收参考图 —— 带图必须切同步编辑口，而不是把图塞进异步请求。
  *
- * 结果在 `output.results[].url`：通用收集器（collectResultRefs）本来就遍历 results + url，
- * 那边不用动；签名链接 24 小时过期，照旧走 localizeCloudResult 立刻转存。
- * prompt_extend / watermark / enable_thinking 全走端点默认（true / false / true），
+ * 结果：异步口在 `output.results[].url`，同步口在 `output.choices[].message.content[].image`，
+ * 通用收集器（collectResultRefs）两种都认；签名链接 24 小时过期，照旧走 localizeCloudResult 立刻转存。
+ * 异步口的 prompt_extend / watermark / enable_thinking 全走端点默认（true / false / true），
  * 画布没有对应开关，就不发 —— 少一个字段少一处 400 的可能。
  */
 const QWEN_IMAGE_ASYNC_MODEL_IDS: readonly string[] = Object.freeze([
@@ -2903,7 +2912,7 @@ const QWEN_IMAGE_PROFILES: Readonly<Record<string, ChannelImageProfile>> = Objec
     cost: { '1K': 0.25, '2K': 0.5 },
     description:
       '百炼通道 · 千问旗舰生图：4.5k token 输入，报纸/分镜/菜单/试卷等密集排版、10px 小字精准渲染。'
-      + '异步接口只收文字提示词（一次 1–6 张，不收参考图）。',
+      + '文生图走异步口（一次 1–6 张）；连参考图自动切同步编辑口（本机图 base64 直喂，无需图床）。',
   }),
   'qwen-image-3.0': Object.freeze({
     resolutions: ['1K', '2K'],
@@ -2913,7 +2922,7 @@ const QWEN_IMAGE_PROFILES: Readonly<Record<string, ChannelImageProfile>> = Objec
     cost: { '1K': 0.18, '2K': 0.18 },
     description:
       '百炼通道 · 千问图像 3.0：密集排版与小字渲染强，比 Pro 便宜（两档都 ¥0.18/张）。'
-      + '异步接口只收文字提示词（一次 1–6 张，不收参考图）。',
+      + '文生图走异步口（一次 1–6 张）；连参考图自动切同步编辑口（本机图 base64 直喂，无需图床）。',
   }),
   'qwen-image-2.1-pro': Object.freeze({
     resolutions: ['1K', '2K'],
@@ -2922,7 +2931,7 @@ const QWEN_IMAGE_PROFILES: Readonly<Record<string, ChannelImageProfile>> = Objec
     // 定价页按张一价（不分档）：0.25 元/张 —— 档位不影响价，cost 表放不下，写进说明。
     description:
       '百炼通道 · 千问图像 2.1 Pro：高质量档（¥0.25/张，不分档）。'
-      + '异步接口只收文字提示词（一次 1–6 张，不收参考图）。',
+      + '文生图走异步口（一次 1–6 张）；连参考图自动切同步编辑口（本机图 base64 直喂，无需图床）。',
   }),
   'qwen-image-2.1-turbo': Object.freeze({
     resolutions: ['1K', '2K'],
@@ -2930,7 +2939,7 @@ const QWEN_IMAGE_PROFILES: Readonly<Record<string, ChannelImageProfile>> = Objec
     maxCount: 6,
     description:
       '百炼通道 · 千问图像 2.1 Turbo：快速便宜档（¥0.1/张），适合试稿。'
-      + '异步接口只收文字提示词（一次 1–6 张，不收参考图）。',
+      + '文生图走异步口（一次 1–6 张）；连参考图自动切同步编辑口（本机图 base64 直喂，无需图床）。',
   }),
 });
 
@@ -3409,13 +3418,24 @@ export function buildChannelPayload(input: {
      * 真到了这里还带着图就抛错（不静默丢、也不发一张必然 400 的图）。
      */
     if (isQwenImageAsyncModel(model.id)) {
+      /**
+       * 连了参考图 → 同步多模态编辑口（官方「图像编辑-千问」）：content 参考图在前、文本在后，
+       * 图收 base64 data URL（router 已把本机素材内联）或公网直链。路径与异步头由
+       * buildChannelRequest 按 plan.sync 一起切 —— 这里只管请求体。
+       * 不发 n（一次一张，张数由 router 按次提交合并）；prompt_extend 显式 false，
+       * 免得智能改写把「只改招牌文字」这类详细改图指令重写跑偏。
+       */
       if (images.length) {
-        throw new ChannelRequestError(
-          'Qwen-Image 异步文生图只收文字提示词，参考图不能进请求。',
-          422,
-          'CHANNEL_REFERENCE_UNSUPPORTED',
-          '断开参考图当纯文生图用；要改图请换可灵 v3（收参考图，公网直链）或支持参考图编辑的通道。',
-        );
+        const editContent: Array<Record<string, unknown>> = images.map((image) => ({ image }));
+        editContent.push({ text: prompt });
+        const editParameters: Record<string, unknown> = { prompt_extend: false };
+        const editSize = qwenImageSize(body);
+        if (editSize) editParameters.size = editSize;
+        return {
+          model: model.id,
+          input: { messages: [{ role: 'user', content: editContent }] },
+          parameters: editParameters,
+        };
       }
       const qwenParameters: Record<string, unknown> = { n: qwenImageCount(body) };
       const size = qwenImageSize(body);
@@ -3887,6 +3907,11 @@ export interface ChannelRequestPlan {
   dialect: ChannelDialect;
   /** 诊断/报错里回给用户的端点地址（不含密钥）。 */
   endpoint: string;
+  /**
+   * 同步调用（百炼 Qwen-Image 图生图）：不带异步头、POST 当场回结果、
+   * 「生成数量」由 router 按次提交合并。缺省 = 异步任务（提交拿号 → 轮询）。
+   */
+  sync?: boolean;
 }
 
 /**
@@ -4120,6 +4145,16 @@ export function dashscopeImagePath(baseUrl: string): string {
   return `${prefix}/services/aigc/image-generation/generation`;
 }
 
+/**
+ * 百炼 Qwen-Image **同步图生图/图像编辑**的提交路径（相对 Base URL）。
+ * 与异步文生图不是同一张口：multimodal-generation/generation，不带异步头，POST 当场回结果。
+ */
+export function dashscopeImageEditPath(baseUrl: string): string {
+  const base = baseUrl.replace(/\/+$/u, '');
+  const prefix = /\/api\/v1$/i.test(base) ? '' : '/api/v1';
+  return `${prefix}/services/aigc/multimodal-generation/generation`;
+}
+
 /** 百炼万相3.0 视频任务的提交路径（相对 Base URL；轮询与图像任务同走 /api/v1/tasks/{id}）。 */
 export function dashscopeVideoPath(baseUrl: string): string {
   const base = baseUrl.replace(/\/+$/u, '');
@@ -4156,7 +4191,12 @@ export function ecloudTaskPath(baseUrl: string): string {
  * 计费 SKU 完全由路径决定 —— 把 `midjourney-upscale` 发到 imagine 的路径上，
  * 端点不会报错，只会**当成一次 imagine 收钱**。用户显式填的 paths 仍然压过它。
  */
-export function channelPath(channel: CloudChannel, kind: CloudKind, modelId?: string): string {
+export function channelPath(
+  channel: CloudChannel,
+  kind: CloudKind,
+  modelId?: string,
+  opts?: { syncEdit?: boolean },
+): string {
   const override = channel.paths?.[kind];
   if (override && override.startsWith('/')) return override;
   const dialect = channelDialect(channel);
@@ -4165,9 +4205,14 @@ export function channelPath(channel: CloudChannel, kind: CloudKind, modelId?: st
     return `/midjourney/generations${spec?.action ? `/${spec.action}` : ''}`;
   }
   // 百炼的图像路径依赖 baseUrl 是否已经带 /api/v1，必须按实例算（见 dashscopeImagePath）；
+  // Qwen-Image 连参考图时切同步编辑口（dashscopeImageEditPath）；
   // 万相3.0 视频是另一条路径（video-generation/video-synthesis），同样按实例算；
   // 文本走兼容模式，路径固定。
-  if (dialect === 'dashscope' && kind === 'image') return dashscopeImagePath(channel.baseUrl);
+  if (dialect === 'dashscope' && kind === 'image') {
+    return opts?.syncEdit
+      ? dashscopeImageEditPath(channel.baseUrl)
+      : dashscopeImagePath(channel.baseUrl);
+  }
   if (dialect === 'dashscope' && kind === 'video' && isWan3VideoModel(modelId ?? '')) {
     return dashscopeVideoPath(channel.baseUrl);
   }
@@ -4190,13 +4235,23 @@ export function buildChannelRequest(input: {
   mjTask?: { taskId?: string; index?: number };
 }): ChannelRequestPlan {
   const dialect = channelDialect(input.channel);
-  const url = `${input.channel.baseUrl.replace(/\/+$/u, '')}${channelPath(input.channel, input.kind, input.model.id)}`;
+  /**
+   * Qwen-Image 连了参考图 → 同步编辑口：路径、异步头、张数策略三处一起切
+   * （payload 分支在 buildChannelPayload，头与按次提交在 router，都认 plan.sync）。
+   */
+  const syncEdit =
+    dialect === 'dashscope' &&
+    input.kind === 'image' &&
+    isQwenImageAsyncModel(input.model.id) &&
+    (input.images?.length ?? 0) > 0;
+  const url = `${input.channel.baseUrl.replace(/\/+$/u, '')}${channelPath(input.channel, input.kind, input.model.id, { syncEdit })}`;
   return {
     url,
     payload: buildChannelPayload({ ...input, dialect }),
     timeoutMs: input.channel.timeoutMs,
     dialect,
     endpoint: url,
+    ...(syncEdit ? { sync: true } : {}),
   };
 }
 

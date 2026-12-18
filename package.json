@@ -1,6 +1,6 @@
 {
   "name": "dsh-aifisher-canvas",
-  "version": "1.153.1",
+  "version": "1.155.0",
   "description": "把专业 AI 创作无限画布做成 DSH 插件：DSH 原生 Agent 通过 canvas_control 直接接管画布（建节点、连线、填参、整理素材），支持本地 ComfyUI 与多云端生成。",
   "keywords": [
     "dsh",
@@ -187,6 +187,8 @@
     "@deepseek-ai/cordis": "^4.0.4",
     "@deepseek-ai/dsh-client-runtime": "0.1.1-rc.2",
     "@deepseek-ai/dsh-tools": "0.2.0-rc.2",
+    "@react-three/drei": "10.7.9",
+    "@react-three/fiber": "9.8.2",
     "@tailwindcss/cli": "4.2.2",
     "@tiptap/core": "3.31.3",
     "@tiptap/extension-mention": "3.31.3",
@@ -205,6 +207,7 @@
     "react-markdown": "10.1.0",
     "remark-gfm": "4.0.1",
     "tailwindcss": "4.2.2",
+    "three": "0.187.0",
     "tippy.js": "6.3.7",
     "tsdown": "^0.10.0",
     "typescript": "^5.8.0",

@@ -411,7 +411,7 @@ function imageEntry(
       : '价格按端点实际结算，失败退款。');
   return {
     ...baseEntry(name, channelLabel),
-    // host 参数表自带的说明优先（qwen-image 那套要写清「只收文字、不收参考图」，
+    // host 参数表自带的说明优先（qwen-image 那套要写清「文生图异步口 / 图生图同步编辑口」，
     // 通用文案会让人以为连上参考图也能改图）。放在最前：layer / fixedCount / MJ 的专用文案还能压过它。
     ...(profile?.description ? { description: profile.description } : {}),
     ...(layer

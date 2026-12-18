@@ -19,9 +19,13 @@
  *   ③ 结果从 output.choices[0].message.content[].image 里认出来并落素材库；
  *   ④ 只收公网直链参考图 —— 本机素材给可操作的 422，不静默丢掉；
  *   ⑤ 模型类型推断：名字带 image-generation 的不能被 `kling` 这个视频词根带偏成视频；
- *   ⑥ Qwen-Image 异步文生图（3.0/2.1 系列，2026-12-14 接）：同路径但参数不同 ——
+ *   ⑥ Qwen-Image（3.0/2.1 系列，2026-12-14 接）：文生图走异步口 ——
  *      `size`（"宽*高"）替代 aspect_ratio/resolution、n 夹 1–6、content 只一个 text；
- *      结果从 output.results[].url 认出来；参考图（公网直链也不要）给 422 CHANNEL_REFERENCE_UNSUPPORTED。
+ *      结果从 output.results[].url 认出来。
+ *   ⑦ Qwen-Image 连参考图 → **同步多模态编辑口**（2026-12-14 补，官方「图像编辑-千问」）：
+ *      路径切 multimodal-generation/generation、不带异步头、content 图在前文在后、
+ *      本机素材 base64 直喂（不用图床）、prompt_extend:false、不发 n；
+ *      POST 当场回 choices[].message.content[].image，不轮询；张数按次提交合并。
  *
  * 用法：node scripts/test-cloud-channels-dashscope.mjs   （需要先 pnpm build）
  */
@@ -59,9 +63,11 @@ const OK_TASK = 'task-ds-ok';
 const BAD_TASK = 'task-ds-bad';
 const QWEN_TASK = 'task-ds-qwen';
 const SUBMIT_PATH = '/api/v1/services/aigc/image-generation/generation';
+const EDIT_PATH = '/api/v1/services/aigc/multimodal-generation/generation';
 
 const received = [];
 let submitCount = 0;
+let editSubmitCount = 0;
 /** 任务 → 已经被轮询几次（第一次给 PENDING，之后给 SUCCEEDED，验「没把 PENDING 当结果」）。 */
 const pollCounts = new Map();
 
@@ -100,6 +106,26 @@ const upstream = createServer((req, res) => {
       return json(200, {
         output: { task_id: taskId, task_status: 'PENDING' },
         request_id: 'rid-submit',
+      });
+    }
+
+    if (req.method === 'POST' && req.url === EDIT_PATH) {
+      // 同步编辑口：不带任务号，POST 当场回结果（choices[].message.content[].image）。
+      editSubmitCount += 1;
+      return json(200, {
+        output: {
+          choices: [
+            {
+              finish_reason: 'stop',
+              message: {
+                role: 'assistant',
+                content: [{ type: 'image', image: `${base}/ds-result.png?edit=${editSubmitCount}` }],
+              },
+            },
+          ],
+        },
+        usage: { image_count: 1 },
+        request_id: 'rid-edit',
       });
     }
 
@@ -184,6 +210,10 @@ function diskPathOf(url) {
 /** 最后一次提交（排除结果图床与轮询 GET）。 */
 function lastSubmit() {
   return [...received].reverse().find((item) => item.method === 'POST' && item.url === SUBMIT_PATH);
+}
+/** 最后一次同步编辑口提交。 */
+function lastEditSubmit() {
+  return [...received].reverse().find((item) => item.method === 'POST' && item.url === EDIT_PATH);
 }
 function pollCalls() {
   return received.filter((item) => item.method === 'GET' && item.url.startsWith('/api/v1/tasks/'));
@@ -441,22 +471,78 @@ console.log('\n=== Qwen-Image（百炼异步文生图 3.0/2.1 系列）===');
     noRatio.status === 200 && lastSubmit()?.body?.parameters?.size === undefined,
     JSON.stringify(lastSubmit()?.body?.parameters ?? null));
 
-  // 参考图：这套接口根本不要图（公网直链也拒），422 且不提交
+  // 参考图：自动切同步多模态编辑口（base64 直喂，不用图床），不再 422
   const beforeRef = submitCount;
+  const beforeEdit = editSubmitCount;
+  const beforePolls = pollCalls().length;
   const refResult = await generate({
     projectId: 'proj-dashscope',
     prompt: '把这张图改成水彩',
     imageModel: QWEN_MODEL,
+    aspectRatio: '16:9',
+    resolution: '1K',
     imageBase64: `data:image/png;base64,${PNG_BYTES.toString('base64')}`,
   });
   const refBody = JSON.parse(refResult.body);
-  check('参考图 → 422', refResult.status === 422, `status=${refResult.status} ${refResult.body.slice(0, 160)}`);
-  check('错误码是 CHANNEL_REFERENCE_UNSUPPORTED（不是可灵那条 CHANNEL_REFERENCE_NOT_PUBLIC）',
-    refBody.code === 'CHANNEL_REFERENCE_UNSUPPORTED', String(refBody.code));
-  check('hint 说清了出路（当纯文生图 / 换可灵或支持参考图的通道）',
-    /文生图/.test(String(refBody.hint)) && /可灵/.test(String(refBody.hint)),
-    String(refBody.hint).slice(0, 120));
-  check('**没有**把请求发出去（不静默丢图、也不白花钱）', submitCount === beforeRef, `${beforeRef} → ${submitCount}`);
+  check('参考图 → 200（同步编辑口，不再一刀切 422）', refResult.status === 200,
+    `status=${refResult.status} ${refResult.body.slice(0, 160)}`);
+  const editSubmit = lastEditSubmit() ?? {};
+  check('提交路径切到 multimodal-generation/generation', editSubmit.url === EDIT_PATH, String(editSubmit.url));
+  check('不带 X-DashScope-Async（同步口收同步调用）',
+    editSubmit.headers?.['x-dashscope-async'] === undefined, String(editSubmit.headers?.['x-dashscope-async']));
+  check('没有打到异步文生图口', submitCount === beforeRef, `${beforeRef} → ${submitCount}`);
+  check('没有轮询（POST 当场回结果）', pollCalls().length === beforePolls,
+    `${beforePolls} → ${pollCalls().length}`);
+  const editContent = editSubmit.body?.input?.messages?.[0]?.content ?? [];
+  check(
+    'content = [{image:dataURL},{text}]（参考图在前、文本在后，本机图 base64 直喂）',
+    editContent.length === 2 &&
+      String(editContent[0]?.image).startsWith('data:image/png;base64,') &&
+      editContent[1]?.text === '把这张图改成水彩',
+    JSON.stringify(editContent).slice(0, 120),
+  );
+  const editParams = editSubmit.body?.parameters ?? {};
+  check(
+    'parameters = {prompt_extend:false, size:"1024*576"}，不发 n（张数按次提交）',
+    editParams.prompt_extend === false && editParams.size === '1024*576' && editParams.n === undefined,
+    JSON.stringify(editParams),
+  );
+  check(
+    '结果从 choices[].message.content[].image 认出来（一张）',
+    Array.isArray(refBody.resultUrls) && refBody.resultUrls.length === 1,
+    JSON.stringify(refBody.resultUrls ?? null),
+  );
+  check('编辑结果转存本站素材', String(refBody.resultUrl).startsWith('/api/aifisher/canvas/media/'),
+    String(refBody.resultUrl));
+  const editDisk = diskPathOf(refBody.resultUrl);
+  check('编辑结果落盘且字节与图床一致',
+    existsSync(editDisk) && readFileSync(editDisk).equals(PNG_BYTES), editDisk.slice(-70));
+
+  // 生成数量 2 → 同步口按次提交合并（一次一张）
+  const two = await generate({
+    projectId: 'proj-dashscope',
+    prompt: '改两张',
+    imageModel: QWEN_MODEL,
+    imageBase64: `data:image/png;base64,${PNG_BYTES.toString('base64')}`,
+    generateCount: 2,
+  });
+  const twoBody = JSON.parse(two.body);
+  check('生成数量 2 → 200 且两张都回来', two.status === 200 && twoBody.resultUrls?.length === 2,
+    `status=${two.status} n=${twoBody.resultUrls?.length}`);
+  check('同步口真的提交了 2 次（不是 n 空转）', editSubmitCount === beforeEdit + 3,
+    `${beforeEdit} → ${editSubmitCount}`);
+
+  // 公网直链参考图也收（原样带上，文档方法一）
+  const pub = await generate({
+    projectId: 'proj-dashscope',
+    prompt: '公网参考',
+    imageModel: QWEN_MODEL,
+    imageBase64: `${base}/ds-result.png?ref=1`,
+  });
+  const pubContent = lastEditSubmit()?.body?.input?.messages?.[0]?.content ?? [];
+  check('公网直链参考图原样进 content（不强转 base64）',
+    pub.status === 200 && pubContent[0]?.image === `${base}/ds-result.png?ref=1`,
+    `status=${pub.status} image=${String(pubContent[0]?.image).slice(0, 60)}`);
 
   // 恢复可灵通道（后面的段落还用 MODEL_ID）
   await saveChannel();
@@ -483,7 +569,10 @@ console.log('\n=== 产物契约 ===');
   check('产物里有百炼提交路径', hostBundle.includes('services/aigc/image-generation/generation'));
   check('产物里有 X-DashScope-Async', hostBundle.includes('X-DashScope-Async'));
   check('产物里有 qwen-image 异步模型枚举', hostBundle.includes('qwen-image-3.0-pro'));
-  check('产物里有参考图拦截码 CHANNEL_REFERENCE_UNSUPPORTED', hostBundle.includes('CHANNEL_REFERENCE_UNSUPPORTED'));
+  check('产物里有同步编辑路径 multimodal-generation/generation',
+    hostBundle.includes('services/aigc/multimodal-generation/generation'));
+  check('旧的一刀切拦截码已移除（参考图改走同步编辑口）',
+    !hostBundle.includes('CHANNEL_REFERENCE_UNSUPPORTED'));
 }
 
 upstream.close();

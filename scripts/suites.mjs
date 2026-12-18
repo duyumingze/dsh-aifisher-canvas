@@ -56,6 +56,10 @@ export const SUITES = [
     note: 'v1.147 百炼万相3.0 视频（wan3.0-video/-prime，video-synthesis 异步 + base64 素材）',
   },
   { file: 'scripts/test-canvas-cloud-generation.mjs' },
+  {
+    file: 'scripts/test-canvas-generation-refetch.mjs',
+    note: 'v1.154 生成等待失败后用原任务号重新获取（不重新提交、不重复扣费）',
+  },
   { file: 'scripts/test-canvas-ui-services.mjs' },
   { file: 'scripts/test-canvas-grid.mjs' },
   { file: 'scripts/test-canvas-perf.mjs', note: 'v1.107 手势降载 + 缩略图管线（?w= / POST /media/thumb）' },

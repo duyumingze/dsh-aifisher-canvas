@@ -60,6 +60,9 @@ interface RecoveryResponse {
   error?: string;
   diagnosticCode?: string;
   code?: string;
+  taskId?: string;
+  channelId?: string;
+  taskPending?: boolean;
   durationMs?: number;
   estimatedCost?: number;
   providerName?: string;
@@ -131,9 +134,20 @@ function terminalPatch(
     generationEstimatedCost: result.estimatedCost,
     generationProviderName: result.providerName,
   };
+  const remoteTask =
+    result.taskPending === true && typeof result.taskId === 'string' && result.taskId
+      ? {
+          generationTaskId: result.taskId,
+          ...(typeof result.channelId === 'string' && result.channelId
+            ? { generationTaskChannelId: result.channelId }
+            : {}),
+          generationTaskKind: node.type.toLowerCase(),
+        }
+      : {};
   if (['failed', 'cancelled', 'unknown'].includes(result.status)) {
     return {
       ...diagnostics,
+      ...remoteTask,
       ...(result.code === 'GENERATION_PARTIAL_RESULTS' &&
       (result.type === 'image' || result.type === 'video') &&
       result.resultUrls?.length
@@ -164,6 +178,10 @@ function terminalPatch(
     ...diagnostics,
     status: 'success',
     errorMessage: undefined,
+    generationTaskId: undefined,
+    generationTaskChannelId: undefined,
+    generationTaskModel: undefined,
+    generationTaskKind: undefined,
     resultUrl: result.type === 'text' ? undefined : resultUrl,
     ...(result.type === 'image' || result.type === 'video'
       ? mergeResultHistory(node, result.type, resultUrls?.length ? resultUrls : [resultUrl])
@@ -226,6 +244,31 @@ export function mountGenerationRecovery(
           code: 'GENERATION_RECORD_MISSING',
           error: '未找到原生成任务记录，结果与费用尚未确认。请先核对服务商任务，勿重复生成。' };
       } else missing.delete(node.id);
+      if (
+        result.status === 'pending' &&
+        result.taskPending === true &&
+        typeof result.taskId === 'string' &&
+        result.taskId
+      ) {
+        const remoteTask = {
+          generationTaskId: result.taskId,
+          ...(typeof result.channelId === 'string' && result.channelId
+            ? { generationTaskChannelId: result.channelId }
+            : {}),
+          generationTaskKind: current.type.toLowerCase(),
+        };
+        if (
+          current.generationTaskId !== remoteTask.generationTaskId ||
+          current.generationTaskChannelId !== remoteTask.generationTaskChannelId ||
+          current.generationTaskKind !== remoteTask.generationTaskKind
+        ) {
+          // 宿主已经拿到上游任务号但还没收尾：先把任务号补到节点上，用户超时后立刻能点「重新获取」。
+          clearTimeout(timeout);
+          if (requests.get(node.id) === request) requests.delete(node.id);
+          binding.updateNode(node.id, remoteTask);
+        }
+        return;
+      }
       const patch = terminalPatch(result, current);
       if (patch) {
         // React will scan again after committing the terminal node. Release the

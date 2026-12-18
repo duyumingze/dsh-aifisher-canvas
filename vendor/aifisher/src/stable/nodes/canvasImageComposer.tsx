@@ -21,6 +21,7 @@ import {
   supportsImageGenerationMode,
 } from '../generation/imageMode';
 import { installMidjourneyReferenceAdapter } from '../generation/midjourneyReferences';
+import { CanvasGenerationRefetchButton } from '../generation/CanvasGenerationRefetch';
 const imageModes = { isAutomatic: isAutomaticImageMode };
 export function CanvasImageComposer(
   React: ComposerRuntime,
@@ -257,6 +258,7 @@ export function CanvasImageComposer(
           }
         >
           {node.errorMessage}
+          <CanvasGenerationRefetchButton React={React} node={node} onUpdate={onUpdate} />
         </div>
       )}
       {!node.errorMessage && (modeWarning || warning) && (
@@ -449,10 +451,10 @@ export function CanvasImageComposer(
               data-fisherai-image-generate-state={busy ? 'loading' : 'idle'}
               onClick={(j) => {
                 j.stopPropagation();
-                if (!disabled) onGenerate(node.id);
+                if (!disabled && node.generationRefetching !== true) onGenerate(node.id);
               }}
-              disabled={disabled}
-              className={`aspect-square w-8 h-8 rounded-full flex items-center justify-center transition-all shadow-md active:scale-95 ${busy ? 'bg-[var(--af-hover)] text-[var(--af-text-muted)] cursor-wait' : !hasInput || checking || blocked || !modeSupported ? 'bg-[var(--af-selected)] text-[var(--af-text-muted)] cursor-not-allowed' : 'bg-[var(--af-primary)] text-[var(--af-on-primary)] hover:opacity-90'}`}
+              disabled={disabled || node.generationRefetching === true}
+              className={`aspect-square w-8 h-8 rounded-full flex items-center justify-center transition-all shadow-md active:scale-95 ${busy ? 'bg-[var(--af-hover)] text-[var(--af-text-muted)] cursor-wait' : !hasInput || checking || blocked || !modeSupported || node.generationRefetching === true ? 'bg-[var(--af-selected)] text-[var(--af-text-muted)] cursor-not-allowed' : 'bg-[var(--af-primary)] text-[var(--af-on-primary)] hover:opacity-90'}`}
             >
               {busy ? (
                 <div

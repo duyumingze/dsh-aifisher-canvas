@@ -12,6 +12,7 @@ import {
 import { installVideoModeAdapter } from '../generation/videoMode';
 import { resolveConnectedText } from '../generation/generationScheduler';
 import { videoUnitPrice } from '../generation/canvasGenerationRequests';
+import { CanvasGenerationRefetchButton } from '../generation/CanvasGenerationRefetch';
 export function CanvasVideoComposer(
   React: ComposerRuntime,
   {
@@ -275,6 +276,7 @@ export function CanvasVideoComposer(
           }
         >
           {node.errorMessage}
+          <CanvasGenerationRefetchButton React={React} node={node} onUpdate={onUpdate} />
         </div>
       )}
       {!node.errorMessage && !modeSupported && (
@@ -409,10 +411,10 @@ export function CanvasVideoComposer(
             <button
               onClick={(J) => {
                 J.stopPropagation();
-                if (!disabled) onGenerate(node.id);
+                if (!disabled && node.generationRefetching !== true) onGenerate(node.id);
               }}
-              disabled={disabled}
-              className={`aspect-square w-8 h-8 rounded-full flex items-center justify-center transition-all shadow-md active:scale-95 ${busy ? 'bg-[var(--af-hover)] text-[var(--af-text-muted)] cursor-wait' : !hasInput || checking || blocked ? 'bg-[var(--af-selected)] text-[var(--af-text-muted)] cursor-not-allowed' : 'bg-[var(--af-primary)] text-[var(--af-on-primary)] hover:opacity-90'}`}
+              disabled={disabled || node.generationRefetching === true}
+              className={`aspect-square w-8 h-8 rounded-full flex items-center justify-center transition-all shadow-md active:scale-95 ${busy ? 'bg-[var(--af-hover)] text-[var(--af-text-muted)] cursor-wait' : !hasInput || checking || blocked || node.generationRefetching === true ? 'bg-[var(--af-selected)] text-[var(--af-text-muted)] cursor-not-allowed' : 'bg-[var(--af-primary)] text-[var(--af-on-primary)] hover:opacity-90'}`}
             >
               {busy ? (
                 <div
