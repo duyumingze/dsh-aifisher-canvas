@@ -45,7 +45,7 @@ export const SUITES = [
   { file: 'scripts/test-ark-generation.mjs' },
   { file: 'scripts/test-ark-video.mjs' },
   { file: 'scripts/test-cloud-channels.mjs' },
-  { file: 'scripts/test-cloud-channels-dashscope.mjs', note: 'v1.92 百炼 DashScope 方言（可灵 v3-omni 图像）' },
+  { file: 'scripts/test-cloud-channels-dashscope.mjs', note: 'v1.92 百炼 DashScope 方言（v1.159 补可灵 v4 / Vidu i2.5 FOS）' },
   { file: 'scripts/test-cloud-channels-midjourney.mjs', note: 'v1.93 Midjourney 方言（/v1/midjourney/*）' },
   {
     file: 'scripts/test-cloud-channels-ecloud.mjs',

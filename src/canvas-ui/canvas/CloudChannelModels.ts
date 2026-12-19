@@ -121,6 +121,11 @@ export interface ChannelMjProfileLike {
 /** 与 host 的 `ChannelImageProfile` 同形（只取界面用得到的那几个字段）。 */
 export interface ChannelImageProfileLike {
   layerDecomposition?: boolean;
+  /**
+   * true = 这个模型只做图片超分（画布上带「4K 图片超分」特殊功能 + 只吃 1 张源图）。
+   * VOSR2 4K 图片超分：固定 1 张、不读提示词 / 档位 / 宽高比。
+   */
+  upscaler?: boolean;
   resolutions?: string[];
   outputNote?: string;
   /** 画质词表（GPT Image 2.6 系：auto/low/medium/high/xhigh/max）→ 节点上的「画质」下拉。 */
@@ -131,6 +136,9 @@ export interface ChannelImageProfileLike {
   defaultComplexity?: string;
   /** 输出格式词表（png/jpeg/webp）→ 节点上的「输出格式」下拉。 */
   outputFormats?: string[];
+  /** 背景透明性词表（Vidu i2.5：auto/opaque/transparent）→「背景」下拉。 */
+  backgrounds?: string[];
+  defaultBackground?: string;
   /** true = 端点 n 固定 1：不给「生成数量」，免得以为能一次出多张。 */
   fixedCount?: boolean;
   /** 这个模型真收的参考图张数上限（Nano Banana 全系 14；缺省按 fixedCount 16 / 其它 14）。 */
@@ -147,6 +155,25 @@ export interface ChannelImageProfileLike {
   cost?: Record<string, number>;
   /** 价格随画质/参考图浮动时的说明（有它就不显示固定价表）。 */
   priceNote?: string;
+  /**
+   * host 额外下发的界面字段（可灵 v4 的 result_type / series_amount 等），
+   * 形状与 vendor 的 advancedParams 一致；值随请求回到 /generate-image 的 body 顶层。
+   */
+  advancedParams?: ChannelImageAdvancedParamLike[];
+}
+
+/** 与 host 的 `ChannelImageAdvancedParam` 同形（只取界面用得到的那几个字段）。 */
+export interface ChannelImageAdvancedParamLike {
+  key: string;
+  label: string;
+  type: string;
+  default?: unknown;
+  min?: number;
+  max?: number;
+  step?: number;
+  unit?: string;
+  placeholder?: string;
+  options?: readonly { value: string | number | boolean; label: string }[];
 }
 
 /** 与 host 的 `ChannelVideoProfile` 同形（只取界面用得到的那几个字段）。 */
@@ -388,6 +415,12 @@ function imageEntry(
    */
   const layer = profile?.layerDecomposition === true;
   /**
+   * 图片超分（v1.156，ZZAI 的 `vosr2-image-upscale`）：只做一件事 —— 把 1 张源图放大到 4K。
+   * 与上面「图层拆分」同样是单一用途模型：只留一张图的输入、不给生成数量、空提示词也放行
+   * （它**不读**提示词）；档位 / 画幅用 profile 给的固定值，请求体里一个都不发。
+   */
+  const upscaler = profile?.upscaler === true;
+  /**
    * GPT Image 2.6 低价版（v1.105，ZZAI 的 `zhenzhen-image-g-v2.6-lowprice`）：
    * 与普通自配图像模型只差三处界面语义 ——
    *   - 档位 1K/2K/4K（随 `profile.resolutions` 出）；
@@ -409,8 +442,75 @@ function imageEntry(
       ? `1K ¥${profile.cost['1K'] ?? '—'}/张、2K ¥${profile.cost['2K'] ?? '—'}/张、`
         + `4K ¥${profile.cost['4K'] ?? '—'}/张（按实际用量结算）。`
       : '价格按端点实际结算，失败退款。');
+  /**
+   * 可选项下拉（画质 / 规划强度 / 背景 / 输出格式）：以前只在 `fixedCount` 模型上出；
+   * v1.159 起只要 profile 给了词表就都出 —— Vidu i2.5 的 n 可到 10（不是固定单张），
+   * 但它的画质、输出格式、透明背景都是模型真收的参数。
+   */
+  const optionParams = [
+    ...(profile?.qualities?.length
+      ? [
+          {
+            key: 'quality',
+            label: '画质',
+            type: 'select',
+            default: profile.defaultQuality ?? profile.qualities[0],
+            options: profile.qualities.map((quality) => ({
+              label: quality,
+              value: quality,
+            })),
+          },
+        ]
+      : []),
+    ...(profile?.complexities?.length
+      ? [
+          {
+            key: 'complexity',
+            label: '规划强度',
+            type: 'select',
+            default: profile.defaultComplexity ?? profile.complexities[0],
+            options: profile.complexities.map((complexity) => ({
+              label: complexity,
+              value: complexity,
+            })),
+          },
+        ]
+      : []),
+    ...(profile?.backgrounds?.length
+      ? [
+          {
+            key: 'background',
+            label: '背景',
+            type: 'select',
+            default: profile.defaultBackground ?? profile.backgrounds[0],
+            options: profile.backgrounds.map((background) => ({
+              label: background,
+              value: background,
+            })),
+          },
+        ]
+      : []),
+    ...(profile?.outputFormats?.length
+      ? [
+          {
+            key: 'output_format',
+            label: '输出格式',
+            type: 'select',
+            default: profile.outputFormats.includes('png')
+              ? 'png'
+              : profile.outputFormats[0],
+            options: profile.outputFormats.map((format) => ({
+              label: format,
+              value: format,
+            })),
+          },
+        ]
+      : []),
+  ];
   return {
     ...baseEntry(name, channelLabel),
+    // 4K 超分比普通出图慢：给客户端等待预算留足（host 侧仍按通道 timeout 轮询）。
+    ...(upscaler ? { timeEstimate: '5min' } : {}),
     // host 参数表自带的说明优先（qwen-image 那套要写清「文生图异步口 / 图生图同步编辑口」，
     // 通用文案会让人以为连上参考图也能改图）。放在最前：layer / fixedCount / MJ 的专用文案还能压过它。
     ...(profile?.description ? { description: profile.description } : {}),
@@ -421,11 +521,18 @@ function imageEntry(
             + '按实际输出张数计费。提示词可留空（自动识别主要元素）。',
         }
       : {}),
-    ...(fixedCount && !layer
+    ...(fixedCount && !layer && !upscaler
       ? {
           description:
             `自配通道「${channelLabel}」提供的${profile?.label ?? '固定单张档'}：`
             + `文生图 / 参考图编辑，每次出 1 张（端点 n 固定 1）。${priceLine}`,
+        }
+      : {}),
+    ...(upscaler
+      ? {
+          description:
+            `自配通道「${channelLabel}」提供的 VOSR2 4K 图片超分：连 1 张源图就能把细节还原并放大到 4K，`
+            + '画幅跟随原图。不吃提示词 / 档位 / 宽高比，每次固定出 1 张（约 ¥0.10/次）。',
         }
       : {}),
     ...(midjourney
@@ -444,11 +551,11 @@ function imageEntry(
     // 有档位价的模型给画布一个「每张多少钱」的估算（按 host 参数表；没有价就不瞎给）。
     // 不再限 fixedCount：qwen-image 这类「n 可大于 1」的按档价模型同样该显示每档单价。
     ...(!layer && profile?.cost ? { cost: { ...profile.cost } } : {}),
-    maxInputs: layer ? 11 : midjourney ? Math.max(1, midjourneyInputs.image) : referenceCap,
+    maxInputs: layer ? 11 : upscaler ? 1 : midjourney ? Math.max(1, midjourneyInputs.image) : referenceCap,
     // composer 的「没提示词不让生成」那道门按这个放行（vendor 补丁 3.13）：
     // 图层拆分与 MJ 的无提示词动作（upscale / zoom / pan / blend / reroll …）都要放行。
-    ...(layer || (midjourney && mjNoPrompt) ? { promptOptional: true } : {}),
-    supportedReferenceTypes: ['text', 'image'],
+    ...(layer || upscaler || (midjourney && mjNoPrompt) ? { promptOptional: true } : {}),
+    supportedReferenceTypes: upscaler ? ['image'] : ['text', 'image'],
     supportedImageFormats: SUPPORTED_IMAGE_FORMATS,
     maxImageSizeMb: 20,
     maxResolution: '',
@@ -475,7 +582,16 @@ function imageEntry(
             ? ['1:1']
             : ['1:1', '2:3', '3:2', '3:4', '4:3', '9:16', '16:9', '21:9'],
     // ★ 必需：没有 imageModes 时 composer 会认为「当前模型不支持文生图」，生成按钮直接禁用
-    imageModes: layer
+    imageModes: upscaler
+      ? [
+          // 特殊功能：选到模型就自动落这一档（changeComposerModel 取 modes[0]）。
+          { label: '4K 图片超分（1 张源图）', value: 'image-upscale', allowedInputs: { image: 1 } },
+          // 普通生成（自动）那档还要能用：vendor 只把 text/image-to-image 当自动模式。
+          // 真提交时 host 按模型 id 一律走超分请求体（与这两档叫什么无关）。
+          { label: '文生图', value: 'text-to-image', allowedInputs: { text: 16 } },
+          { label: '图生图', value: 'image-to-image', allowedInputs: { image: 1 } },
+        ]
+      : layer
       ? [
           // 「图层拆分」是唯一的特殊功能；文生图/图生图两档留着只是为了「自动」不变成死路
           // （vendor 的 resolveImageGenerationMode 只认这两档名，否则连上图片就判成不支持）。
@@ -506,66 +622,30 @@ function imageEntry(
       ? []
       : midjourney
         ? buildMidjourneyParams(mj)
-        : fixedCount
-          ? [
-              ...(profile?.qualities?.length
-                ? [
-                    {
-                      key: 'quality',
-                      label: '画质',
-                      type: 'select',
-                      default: profile.defaultQuality ?? profile.qualities[0],
-                      options: profile.qualities.map((quality) => ({
-                        label: quality,
-                        value: quality,
-                      })),
-                    },
-                  ]
-                : []),
-              ...(profile?.complexities?.length
-                ? [
-                    {
-                      key: 'complexity',
-                      label: '规划强度',
-                      type: 'select',
-                      default: profile.defaultComplexity ?? profile.complexities[0],
-                      options: profile.complexities.map((complexity) => ({
-                        label: complexity,
-                        value: complexity,
-                      })),
-                    },
-                  ]
-                : []),
-              ...(profile?.outputFormats?.length
-                ? [
-                    {
-                      key: 'output_format',
-                      label: '输出格式',
-                      type: 'select',
-                      default: profile.outputFormats.includes('png')
-                        ? 'png'
-                        : profile.outputFormats[0],
-                      options: profile.outputFormats.map((format) => ({
-                        label: format,
-                        value: format,
-                      })),
-                    },
-                  ]
-                : []),
-            ]
-          : [
-              {
-                key: 'generateCount',
-                label: '生成数量',
-                type: 'number',
-                default: 1,
-                min: 1,
-                step: 1,
-                // host 参数表给了 n 上限就按它（qwen-image 异步接口收 1–6）；
-                // 可灵的 n 收 1–9；别的方言 host 侧统一夹在 8，这里只对百炼放到 9
-                ...(profile?.maxCount ? { max: profile.maxCount } : dashscope ? { max: 9 } : {}),
-              },
-            ],
+        : [
+            ...optionParams,
+            ...(profile?.advancedParams ?? []).map((parameter) => ({
+              ...parameter,
+              ...(parameter.options
+                ? { options: parameter.options.map((option) => ({ ...option })) }
+                : {}),
+            })),
+            ...(fixedCount
+              ? []
+              : [
+                  {
+                    key: 'generateCount',
+                    label: '生成数量',
+                    type: 'number',
+                    default: 1,
+                    min: 1,
+                    step: 1,
+                    // host 参数表给了 n 上限就按它（qwen-image 1–6 / Vidu 1–10）；
+                    // 可灵 v4 的 n 收 1–9；别的方言 host 侧统一夹在 8，这里只对百炼放到 9
+                    ...(profile?.maxCount ? { max: profile.maxCount } : dashscope ? { max: 9 } : {}),
+                  },
+                ]),
+          ],
   };
 }
 

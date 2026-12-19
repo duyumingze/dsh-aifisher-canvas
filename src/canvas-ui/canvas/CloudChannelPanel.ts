@@ -194,6 +194,14 @@ const DASHSCOPE_PRESET = Object.freeze({
   baseUrl: 'https://cn-beijing.maas.qianwenaiapi.com',
   models: Object.freeze([
     { id: 'kling/kling-v3-omni-image-generation', kind: 'image' as ChannelKind },
+    // v1.159：同一条百炼通道再加可灵 v4 与 Vidu i2.5 FOS（两条都是异步图像任务，
+    // 但参数表不同；host 侧按模型 ID 分流，见 cloudChannels 的 dashscopeImageProfile）。
+    { id: 'kling/kling-v4-image-generation', kind: 'image' as ChannelKind, label: '可灵 V4 图' },
+    {
+      id: 'vidu/vidu-i2.5-fos_reference2image',
+      kind: 'image' as ChannelKind,
+      label: 'Vidu i2.5 FOS 图',
+    },
   ]),
 });
 
@@ -220,7 +228,7 @@ const MIDJOURNEY_PRESET = Object.freeze({
  *
  * 它和 FisherAI 那套**同形但不同处**：路径 `/v1/video/generations` 同为单数 video、回执同样是
  * `{code:'success', data:{…}}`，但（①）`seconds` 的合法区间按工作流不同（通用 3–15、武戏/文戏 5–15）；
- * （②）档位词是 480p/608p/672p/768p/896p/1088p/1280p/1440p/2160p 这类**按短边**的档，
+ * （②）档位词是 480p/608p/672p/768p/896p/1088p/1280p/1440p/2160p，以及 -max 的 2k，这类**按短边**的档，
  * 与画布默认的 480p/720p/1080p 对不上；（③）通用档的宽高比只有 16:9 / 9:16。
  *
  * 所以预设把价格页上那一排 ComfyUI 工作流整批带进来（左侧「显示名」用短名，画布下拉里才看得清是哪个），
@@ -342,6 +350,13 @@ const ZHENZHEN_PRESET = Object.freeze({
       id: 'zhenzhen-image-nb-3-layer-decomposition-lowprice',
       kind: 'image' as ChannelKind,
       label: '图层拆分 · Nano Banana 3 低价版',
+    },
+    // v1.156：VOSR2 4K 图片超分（2026-12-19 用户原话「帮我接一下真真网站的vosr2-image-upscale这个模型」）——
+    // 只收 1 张源图、固定输出 4K、不读提示词 / 档位 / 画幅；请求体只发 model + images[1]。
+    {
+      id: 'vosr2-image-upscale',
+      kind: 'image' as ChannelKind,
+      label: 'VOSR2 4K 图片超分',
     },
     { id: 'zhenzhen-image-nb-2.1', kind: 'image' as ChannelKind, label: 'Nano Banana 2.1' },
     { id: 'zhenzhen-image-nb-pro', kind: 'image' as ChannelKind, label: 'Nano Banana Pro' },
@@ -691,7 +706,7 @@ function workfisherDraft(index: number): ChannelDraft {
   return draft;
 }
 
-/** 「+ 阿里云百炼（DashScope）」预设草稿：调好的地址、方言与可灵 omni 图像模型。 */
+/** 「+ 阿里云百炼（DashScope）」预设草稿：调好的地址、方言与可灵 / Vidu 图像模型。 */
 function dashscopeDraft(index: number): ChannelDraft {
   const draft = emptyDraft(index);
   draft.key = `ds${index}`;
@@ -706,9 +721,12 @@ function dashscopeDraft(index: number): ChannelDraft {
   draft.probedNote =
     '预设的地址是千问云镜像（不需要业务空间 ID）；用阿里云官方百炼就换成'
     + ' https://{业务空间ID}.cn-beijing.maas.aliyuncs.com（控制台 → 业务空间里能看到 ID）。'
-    + '填好 API Key 后点「保存通道」。出图走异步任务（提交→轮询），'
-    + '参数是 n / aspect_ratio（16:9、9:16、1:1）/ resolution（1k、2k、4k）。'
-    + '参考图只收公网 http(s) 直链：连画布本机素材会拿到一条说清原因的 422（不静默丢图）。';
+    + '填好 API Key 后点「保存通道」。出图都走异步任务（提交→轮询）：'
+    + '可灵 v3-omni 的 aspect_ratio 是 16:9 / 9:16 / 1:1、resolution 是 1k/2k/4k；'
+    + '可灵 v4 是 2K/4K/8K + auto 等九档画幅，高级设置可切单图 / 关联组图；'
+    + 'Vidu i2.5 FOS 的 size 随档位+比例自动算，最多 10 张、16 张参考图，可选画质 / 输出格式 / 透明背景。'
+    + '可灵 v4 / Vidu 连画布本机参考图时，插件会先上传百炼临时存储换 oss:// 临时 URL（48 小时）；'
+    + '可灵 v3-omni 仍只收公网 http(s) 直链（本机素材给可操作的 422）。';
   return draft;
 }
 
@@ -754,7 +772,7 @@ function zhenzhenDraft(index: number): ChannelDraft {
    */
   draft.probedNote =
     '预设的是价格页 /pricing?tag=comfyui 上那一排 MiniMax H3 ComfyUI 工作流：'
-    + '通用（最高 1440p）、WF漫剧 15 步、JY特调 12 步、武戏、文戏、角色替换；'
+    + '通用（最高 2k，含 1536p）、WF漫剧 15 步（到 1080p）、JY特调 12 步（到 2k）、武戏、文戏（到 2160p）、角色替换；'
     + '外加「视频超分（Topaz）」（Topaz-Upscale-LowPirce：把已有视频提升到 720p/1080p/2K/4K，'
     + '按源视频秒数计费）。'
     + '档位 / 宽高比 / 时长区间按每个工作流真收的范围出下拉（通用档只有 16:9、9:16）。'
@@ -762,7 +780,9 @@ function zhenzhenDraft(index: number): ChannelDraft {
     + '数字人（-digital-human）没预置：它要「一张图 + 一段驱动音频」，画布视频节点还没有音频入口。'
     + ' 另带一条图片模型「图层拆分 · Seedream 5.0 Flash」：一张图拆成底图 + 最多 16 个透明 PNG 图层，'
     + '提示词可留空（自动识别主要元素），按实际输出张数计费；'
-    + '生完在图片节点头部点「摊开 N」，即可把每层摊成独立节点并自动接一个调色节点。';
+    + '生完在图片节点头部点「摊开 N」，即可把每层摊成独立节点并自动接一个调色节点。'
+    + ' 另带图片超分「VOSR2 4K 图片超分」（vosr2-image-upscale）：只收 1 张源图、固定输出 4K 图片，'
+    + '不读提示词 / 档位 / 画幅，约 ¥0.10/次。';
   return draft;
 }
 
@@ -954,8 +974,9 @@ export function mountCloudChannelPanel(host: HTMLElement): () => void {
       drafts = [...drafts, dashscopeDraft(newCount++)];
       render();
       setStatus(
-        '已按阿里云百炼预设填好地址（qianwenaiapi 镜像）与可灵图像模型'
-          + '（kling/kling-v3-omni-image-generation）—— 填上 API Key、点「保存通道」即可在画布上用。',
+        '已按阿里云百炼预设填好地址（qianwenaiapi 镜像）与图像模型'
+          + '（kling-v3-omni / kling-v4 / vidu-i2.5-fos_reference2image）'
+          + '—— 填上 API Key、点「保存通道」即可在画布上用。',
       );
     });
     actions.append(dashscopePreset);

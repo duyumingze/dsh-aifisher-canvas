@@ -126,6 +126,13 @@ const NB3_LAYER_LOWPRICE_MODEL_ID = 'zhenzhen-image-nb-3-layer-decomposition-low
 let nbSeq = 0;
 const nbPolls = new Map();
 /**
+ * v1.156 VOSR2 4K 图片超分（`vosr2-image-upscale`）：只收恰好 1 张源图，
+ * 请求体只有 `model + images[1]`（没有 prompt / 档位 / 画幅 / n），固定出 4K 一张。
+ */
+const VOSR2_MODEL_ID = 'vosr2-image-upscale';
+let vosr2Seq = 0;
+const vosr2Polls = new Map();
+/**
  * v1.109 语音合成（`minimax-speech-2.8-turbo`）：异步 `POST /v1/audio/generations`
  * → 顶层 TaskDto → 轮询 `GET /v1/audio/generations/{id}`。
  * 收尾同一份 mp3 给两个地址（不同签名、同文件名），用来验 `dedupeResultRefs` 的音频分支。
@@ -488,6 +495,49 @@ const upstream = createServer((req, res) => {
           progress: '100%',
           usage: { amount: 0.08, currency: '¥' },
           result_url: `${base}/result-${taskId}.png`,
+        },
+      });
+    }
+    // ---- v1.156 ZZAI VOSR2 4K 图片超分：上游 ComfyUI_Seedance 的 VOSR2ImageUpscale 节点契约 ----
+    //   POST /v1/image/generations { model:'vosr2-image-upscale', images:[恰好 1 张] }
+    //     → 顶层 TaskDto（id + task_id）→ GET /v1/image/generations/{id}
+    //     → data.status='SUCCESS'、data.result_url = 4K 图片
+    if (
+      req.method === 'POST' &&
+      req.url === '/v1/image/generations' &&
+      body?.model === VOSR2_MODEL_ID
+    ) {
+      const taskId = `vu-${++vosr2Seq}`;
+      return json(200, {
+        created_at: Math.floor(Date.now() / 1000),
+        id: taskId,
+        task_id: taskId,
+        model: VOSR2_MODEL_ID,
+        status: 'queued',
+      });
+    }
+    if (req.method === 'GET' && /^\/v1\/image\/generations\/vu-\d+$/.test(req.url)) {
+      const taskId = req.url.split('/').pop();
+      const polls = (vosr2Polls.get(taskId) ?? 0) + 1;
+      vosr2Polls.set(taskId, polls);
+      // 第一次故意 IN_PROGRESS：证明等到了终态，不是把提交回执当结果
+      if (polls === 1) {
+        return json(200, {
+          code: 'success',
+          message: '',
+          data: { task_id: taskId, status: 'IN_PROGRESS', progress: '40%' },
+        });
+      }
+      return json(200, {
+        code: 'success',
+        message: '',
+        data: {
+          task_id: taskId,
+          status: 'SUCCESS',
+          progress: '100%',
+          usage: { amount: 0.1, currency: '¥' },
+          result_url: `${base}/result-${taskId}.png`,
+          data: { content: { image_url: `${base}/result-${taskId}.png` } },
         },
       });
     }
@@ -1606,9 +1656,12 @@ console.log('\n=== 通道表：读取 / 探测 / 保存 ===');
     const zzMax = (zzChannel.models ?? []).find((model) => model.id === 'minimax-h3-comfyui-max') ?? {};
     const zzWuxi = (zzChannel.models ?? []).find((model) => model.id === 'minimax-h3-comfyui-wuxi') ?? {};
     check(
-      'ZZAI：视频模型带参数表（-max 到 1440p / 只有 16:9、9:16 / 3 秒起）',
+      'ZZAI：视频模型带参数表（-max 到 2k，含 1440p/1536p / 只有 16:9、9:16 / 3 秒起）',
       Array.isArray(zzMax.videoProfile?.resolutions) &&
         zzMax.videoProfile.resolutions.includes('1440p') &&
+        zzMax.videoProfile.resolutions.includes('1536p') &&
+        zzMax.videoProfile.resolutions.includes('2k') &&
+        zzMax.videoProfile.resolutions.length === 9 &&
         !zzMax.videoProfile.resolutions.includes('720p') &&
         zzMax.videoProfile.aspectRatios.join(',') === '16:9,9:16' &&
         zzMax.videoProfile.minSeconds === 3 &&
@@ -1621,6 +1674,23 @@ console.log('\n=== 通道表：读取 / 探测 / 保存 ===');
         zzWuxi.videoProfile.resolutions.includes('2160p') &&
         zzWuxi.videoProfile.aspectRatios.includes('21:9'),
       JSON.stringify(zzWuxi.videoProfile ?? null).slice(0, 200),
+    );
+    // v1.158.0（2026-12-19 午后）：用户告知「好几个 h3 模型都加上了更高的分辨率」。
+    // 按真真 /api/pricing 的 price_table 实际档位补齐：WF漫剧 1080p、JY特调 1080p/1088p/1440p/2k、
+    // 数字人 768p/1088p/1536p（+480p）、通用档补 1536p；武戏/文戏/角色替换没出现更高档。
+    const readVideoProfile = (await import(pathToFileURL(join(process.cwd(), 'lib/index.js')).href))
+      .zzaiVideoProfile;
+    const h3More = {
+      wf: readVideoProfile('minimax-h3-comfyui-max-10020')?.resolutions ?? [],
+      jy: readVideoProfile('minimax-h3-comfyui-max-10021')?.resolutions ?? [],
+      human: readVideoProfile('minimax-h3-comfyui-digital-human')?.resolutions ?? [],
+    };
+    check(
+      'ZZAI：多个 H3 模型新增的更高档位都进了参数表（WF漫剧到 1080p / JY特调到 2k / 数字人到 1536p）',
+      h3More.wf.join(',') === '480p,608p,672p,768p,1080p' &&
+        h3More.jy.join(',') === '480p,608p,672p,768p,1080p,1088p,1440p,2k' &&
+        h3More.human.join(',') === '480p,608p,672p,768p,1088p,1536p',
+      JSON.stringify(h3More),
     );
 
     const zzRefImage = seedLibraryImage('zz-ref.png');
@@ -1712,6 +1782,30 @@ console.log('\n=== 通道表：读取 / 探测 / 保存 ===');
       'ZZAI：回执带 channelDialect=zhenzhen',
       zzBody.channelDialect === 'zhenzhen' && zzBody.channelLabel === 'ZZAI 真真AI',
       JSON.stringify({ dialect: zzBody.channelDialect, label: zzBody.channelLabel }),
+    );
+
+    // v1.157.0（2026-12-19）：用户告知 minimax-h3-comfyui-max 支持新档位 2k。
+    // 端点探针确认 2k 被接受（非法值才回 invalid_parameter）；这一档要能选、且原样发进
+    // metadata.resolution —— closestVideoResolution 按小写词表比对，写错大小写会被折回 480p。
+    const beforeZz2k = received.length;
+    const zz2kGen = await host.dispatch('POST', '/api/aifisher/canvas/generate-video', {
+      projectId: PROJECT_ID,
+      nodeId: 'node-zz-2k',
+      prompt: '山谷晨雾，镜头缓慢推进',
+      videoModel: 'ZZAI 真真AI · minimax-h3-comfyui-max',
+      videoMode: 'text-to-video',
+      resolution: '2k',
+      aspectRatio: '16:9',
+      duration: 5,
+      generateCount: 1,
+    });
+    const zz2kPost = received
+      .slice(beforeZz2k)
+      .find((item) => item.method === 'POST' && item.url === '/v1/video/generations');
+    check(
+      'ZZAI：H3 通用档新 2k 档原样发进 metadata.resolution（不折回 480p / 1440p）',
+      zz2kPost?.body?.metadata?.resolution === '2k' && zz2kGen.status === 200,
+      `${zz2kGen.status} ${JSON.stringify(zz2kPost?.body?.metadata ?? null)}`,
     );
 
     // 换一条工作流：武戏 5 秒起、收 21:9、参考视频能带
@@ -2612,6 +2706,171 @@ console.log('\n=== 通道表：读取 / 探测 / 保存 ===');
     await channelsApi('POST', '', { action: 'delete', id: ch3.id });
   }
 
+  // ---- 3d-septies-ter. 图像通道：ZZAI VOSR2 4K 图片超分（v1.156）------------------
+  //
+  // 2026-12-19 用户原话「帮我接一下真真网站的vosr2-image-upscale这个模型」。
+  // 模型页 https://www.zzai.app/en/models/vosr2-image-upscale ：¥0.10/次。
+  // 上游 ComfyUI_Seedance 的 VOSR2ImageUpscale 节点契约：
+  //   POST /v1/image/generations { model, images:[恰好 1 张] } → 顶层 TaskDto
+  //   → GET /v1/image/generations/{id} → 固定 4K 一张。
+  // 它与同通道其它图像模型的请求体完全不同：不收 prompt（写了也不看）、
+  // 没有 resolution / size / aspectRatio / n / quality / metadata，images 只能有一张。
+  console.log('\n=== 图像通道：ZZAI VOSR2 4K 图片超分（vosr2-image-upscale） ===');
+  {
+    const savedVosr2 = await channelsApi('POST', '', {
+      action: 'save',
+      channel: {
+        label: 'ZZAI 图片超分',
+        baseUrl: CHANNEL_BASE_URL,
+        apiKey: 'sk-vosr2',
+        dialect: 'zhenzhen',
+        models: [{ id: VOSR2_MODEL_ID, kind: 'image', label: 'VOSR2 4K 图片超分' }],
+      },
+    });
+    const chVosr2 =
+      (savedVosr2.json().channels ?? []).find((item) => item.label === 'ZZAI 图片超分') ?? {};
+    const pVosr2 = (chVosr2.models ?? []).find((model) => model.id === VOSR2_MODEL_ID)?.imageProfile;
+    check(
+      'VOSR2 4K 图片超分：imageProfile 标 upscaler + 固定 4K / 只收 1 张 / ¥0.10 / 不给画质或张数',
+      pVosr2?.upscaler === true &&
+        JSON.stringify(pVosr2?.resolutions) === '["4K"]' &&
+        pVosr2?.fixedCount === true &&
+        pVosr2?.maxImages === 1 &&
+        pVosr2?.cost?.['4K'] === 0.1 &&
+        !pVosr2?.qualities &&
+        !pVosr2?.outputFormats,
+      JSON.stringify(pVosr2 ?? null).slice(0, 320),
+    );
+
+    const refImage = seedLibraryImage('vosr2-src.png');
+    const beforeVosr2 = received.length;
+    const vosr2Gen = await host.dispatch('POST', '/api/aifisher/canvas/generate-image', {
+      projectId: PROJECT_ID,
+      nodeId: 'node-vosr2',
+      prompt: '这段提示词不该发给超分模型',
+      imageModel: 'VOSR2 4K 图片超分',
+      imageMode: 'image-upscale',
+      resolution: '4K',
+      aspectRatio: 'auto',
+      generateCount: 3,
+      imageBase64: [refImage],
+    });
+    const vosr2Calls = received.slice(beforeVosr2);
+    const vosr2Posts = vosr2Calls.filter(
+      (item) => item.method === 'POST' && item.url === '/v1/image/generations',
+    );
+    const vosr2Post = vosr2Posts[0];
+    check(
+      'VOSR2 4K 图片超分：请求体只有 model + 上传后的 images[1]（不发 prompt / 档位 / 画幅 / n / metadata）',
+      vosr2Post?.body &&
+        Object.keys(vosr2Post.body).sort().join(',') === 'images,model' &&
+        vosr2Post.body.model === VOSR2_MODEL_ID &&
+        vosr2Post.body.images?.length === 1 &&
+        /^https?:\/\/.+uploaded-\d+/.test(String(vosr2Post.body.images?.[0] ?? '')),
+      JSON.stringify(vosr2Post?.body ?? null).slice(0, 240),
+    );
+    check(
+      'VOSR2 4K 图片超分：生成数量 3 仍只提交一次（按次 ¥0.10，重复提交就是重复扣费）',
+      vosr2Posts.length === 1,
+      `POST 次数=${vosr2Posts.length}`,
+    );
+    check(
+      'VOSR2 4K 图片超分：提交后轮询 /v1/image/generations/{id} 到终态并落 1 张图',
+      vosr2Calls.filter(
+        (item) => item.method === 'GET' && /^\/v1\/image\/generations\/vu-\d+$/.test(item.url),
+      ).length >= 2 &&
+        vosr2Gen.status === 200 &&
+        JSON.parse(vosr2Gen.body).resultUrls?.length === 1 &&
+        /\.png$/.test(String(JSON.parse(vosr2Gen.body).resultUrl ?? '')),
+      `${vosr2Gen.status} ${String(vosr2Gen.body).slice(0, 180)}`,
+    );
+
+    // 没连源图：提交前就 422，不能把空 images 发上去白等一次。
+    const beforeVosr2Missing = received.length;
+    const vosr2Missing = await host.dispatch('POST', '/api/aifisher/canvas/generate-image', {
+      projectId: PROJECT_ID,
+      nodeId: 'node-vosr2-missing',
+      prompt: '',
+      imageModel: 'VOSR2 4K 图片超分',
+      imageMode: 'image-upscale',
+      resolution: '4K',
+      aspectRatio: 'auto',
+      imageBase64: [],
+    });
+    const vosr2MissingBody = JSON.parse(vosr2Missing.body);
+    check(
+      'VOSR2 4K 图片超分：没连源图时提交前 422 CHANNEL_SOURCE_IMAGE_REQUIRED，不发 POST',
+      vosr2Missing.status === 422 &&
+        vosr2MissingBody.code === 'CHANNEL_SOURCE_IMAGE_REQUIRED' &&
+        !received
+          .slice(beforeVosr2Missing)
+          .some((item) => item.method === 'POST' && item.url === '/v1/image/generations'),
+      `${vosr2Missing.status} ${ vosr2MissingBody.code ?? '' }`,
+    );
+
+    // 连两张：上游写明 images 只能有一张，先在画布这边说清楚。
+    const refImageB = seedLibraryImage('vosr2-src-b.png');
+    const beforeVosr2Multi = received.length;
+    const vosr2Multi = await host.dispatch('POST', '/api/aifisher/canvas/generate-image', {
+      projectId: PROJECT_ID,
+      nodeId: 'node-vosr2-multi',
+      prompt: '',
+      imageModel: 'VOSR2 4K 图片超分',
+      imageMode: 'image-upscale',
+      resolution: '4K',
+      aspectRatio: 'auto',
+      imageBase64: [refImage, refImageB],
+    });
+    const vosr2MultiBody = JSON.parse(vosr2Multi.body);
+    check(
+      'VOSR2 4K 图片超分：连两张时提交前 422 CHANNEL_SINGLE_IMAGE_ONLY，不发 POST',
+      vosr2Multi.status === 422 &&
+        vosr2MultiBody.code === 'CHANNEL_SINGLE_IMAGE_ONLY' &&
+        !received
+          .slice(beforeVosr2Multi)
+          .some((item) => item.method === 'POST' && item.url === '/v1/image/generations'),
+      `${vosr2Multi.status} ${vosr2MultiBody.code ?? ''}`,
+    );
+
+    // 纯函数：请求路径 / 请求体 / 参数表 / 模型识别
+    const hostMod = await import(pathToFileURL(join(process.cwd(), 'lib/index.js')).href);
+    const vosr2Plan = hostMod.buildChannelRequest({
+      channel: {
+        id: 'zzai-vosr2-fn',
+        label: 'ZZAI 图片超分',
+        baseUrl: 'https://api.seedance.nz/v1',
+        apiKey: 'sk-vosr2-fn',
+        paths: {},
+        dialect: 'zhenzhen',
+        timeoutMs: 900000,
+        models: [],
+      },
+      model: { id: VOSR2_MODEL_ID, kind: 'image' },
+      kind: 'image',
+      body: { prompt: '不该发出去', resolution: '4K', aspectRatio: 'auto', generateCount: 3 },
+      images: ['https://cdn.example.com/vosr2-src.png'],
+    });
+    check(
+      'VOSR2 4K 图片超分：路径是 /v1/image/generations（不叠 v1），payload 只发 model + images',
+      vosr2Plan.url === 'https://api.seedance.nz/v1/image/generations' &&
+        JSON.stringify(vosr2Plan.payload) ===
+          JSON.stringify({ model: VOSR2_MODEL_ID, images: ['https://cdn.example.com/vosr2-src.png'] }),
+      JSON.stringify(vosr2Plan.payload).slice(0, 220),
+    );
+    check(
+      'VOSR2 4K 图片超分：参数表只认 4K + auto + upscaler，固定 1 张；不误伤别的模型',
+      hostMod.isZzaiImageUpscaler(VOSR2_MODEL_ID) &&
+        hostMod.zzaiImageProfile(VOSR2_MODEL_ID)?.upscaler === true &&
+        hostMod.zzaiImageProfile(VOSR2_MODEL_ID)?.fixedCount === true &&
+        hostMod.ZZAI_VOSR2_IMAGE_UPSCALE_PROFILE?.resolutions?.join(',') === '4K' &&
+        hostMod.ZZAI_VOSR2_IMAGE_UPSCALE_PROFILE?.aspectRatios?.join(',') === 'auto' &&
+        !hostMod.isZzaiImageUpscaler('zhenzhen-image-g-v2.6-lowprice'),
+      JSON.stringify(hostMod.ZZAI_VOSR2_IMAGE_UPSCALE_PROFILE ?? null).slice(0, 220),
+    );
+
+    await channelsApi('POST', '', { action: 'delete', id: chVosr2.id });
+  }
+
   // ---- 3f. 音频通道：ZZAI MiniMax Speech 2.8 语音合成（v1.109）----------------
   //
   // 用户原话（2026-11-24）：「帮我接这个模型 minimax-speech-2.8-turbo」，
@@ -3504,6 +3763,8 @@ console.log('\n=== 通道表：读取 / 探测 / 保存 ===');
         { id: NB_TWO_MODEL_ID, kind: 'image', label: 'Nano Banana 2' },
         // v1.109：同通道再挂一条音频模型 —— 画布那一段验「音频条目带音色下拉」
         { id: SPEECH_MODEL_ID, kind: 'audio', label: SPEECH_MODEL_NAME },
+        // v1.156：VOSR2 4K 图片超分 —— 画布那一段验「只吃 1 张图 / 只给 4K / 无生成数量」。
+        { id: VOSR2_MODEL_ID, kind: 'image', label: 'VOSR2 4K 图片超分' },
       ],
     },
   });
@@ -3786,6 +4047,37 @@ console.log('\n=== 画布：模型目录 + 真发一次生成 ===');
     'Nano Banana 2：画布条目多一档 0.5K（0.5K/1K/2K/4K）',
     JSON.stringify(nbTwoEntry?.resolutions ?? null) === '["0.5K","1K","2K","4K"]',
     JSON.stringify(nbTwoEntry?.resolutions ?? null),
+  );
+  const vosr2Entry = registry?.image?.find((entry) => entry?.name === 'VOSR2 4K 图片超分');
+  const vosr2Modes = vosr2Entry?.imageModes ?? [];
+  check(
+    'VOSR2 4K 图片超分：画布条目只给 4K / 1 张源图 / 无生成数量 / 空提示词可生成',
+    Boolean(vosr2Entry) &&
+      JSON.stringify(vosr2Entry.resolutions) === '["4K"]' &&
+      vosr2Entry.aspectRatios?.join(',') === 'auto' &&
+      vosr2Entry.maxInputs === 1 &&
+      (vosr2Entry.advancedParams ?? []).length === 0 &&
+      vosr2Entry.promptOptional === true &&
+      vosr2Entry.cost?.['4K'] === 0.1 &&
+      vosr2Modes.some(
+        (mode) => mode?.value === 'image-upscale' && mode?.allowedInputs?.image === 1,
+      ) &&
+      !String(vosr2Entry.supportedReferenceTypes ?? '').includes('text') &&
+      /VOSR2|超分/.test(String(vosr2Entry.description ?? '')),
+    JSON.stringify({
+      resolutions: vosr2Entry?.resolutions ?? null,
+      maxInputs: vosr2Entry?.maxInputs,
+      params: (vosr2Entry?.advancedParams ?? []).map((item) => item?.key),
+      modes: vosr2Modes.map((mode) => [mode?.value, mode?.allowedInputs]),
+      description: vosr2Entry?.description ?? '',
+    }).slice(0, 360),
+  );
+  check(
+    'VOSR2 4K 图片超分：自动模式两档也在（vendor 只把 text/image-to-image 当自动，别一选就变不支持）',
+    vosr2Modes.some(
+      (mode) => mode?.value === 'image-to-image' && mode?.allowedInputs?.image === 1,
+    ) && vosr2Modes.some((mode) => mode?.value === 'text-to-image'),
+    JSON.stringify(vosr2Modes.map((mode) => [mode?.value, mode?.allowedInputs])),
   );
   const lowEntry = registry?.image?.find((entry) => entry?.name === 'GPT Image 2.5 低价版');  const lowParams = (lowEntry?.advancedParams ?? []).map((item) => item?.key);
   check(
@@ -4211,6 +4503,36 @@ console.log('\n=== 视频超分（Topaz-Upscale-LowPirce） ===');
       h3Plan.payload.seconds === '5' &&
       h3Plan.payload.metadata?.resolution === '480p',
     JSON.stringify(h3Plan.payload),
+  );
+  const h3TwoKPlan = hostMod.buildChannelRequest({
+    channel: upscaleChannel,
+    model: { id: 'minimax-h3-comfyui-max', kind: 'video' },
+    kind: 'video',
+    body: { prompt: '一只猫', duration: 5, resolution: '2k' },
+  });
+  check(
+    '普通 H3 通用档 2k：closestVideoResolution 原样命中（小写词表），不折回 480p',
+    h3TwoKPlan.payload.metadata?.resolution === '2k',
+    JSON.stringify(h3TwoKPlan.payload.metadata ?? null),
+  );
+  const h3RaisedPlans = [
+    ['minimax-h3-comfyui-max-10020', '1080p'],
+    ['minimax-h3-comfyui-max-10021', '2k'],
+    ['minimax-h3-comfyui-digital-human', '1536p'],
+  ].map(([id, resolution]) => ({
+    id,
+    resolution,
+    plan: hostMod.buildChannelRequest({
+      channel: upscaleChannel,
+      model: { id, kind: 'video' },
+      kind: 'video',
+      body: { prompt: '一只猫', duration: 5, resolution },
+    }),
+  }));
+  check(
+    'H3 多个模型新增的更高档位都原样发：WF漫剧 1080p / JY特调 2k / 数字人 1536p',
+    h3RaisedPlans.every((item) => item.plan.payload.metadata?.resolution === item.resolution),
+    JSON.stringify(h3RaisedPlans.map((item) => [item.id, item.plan.payload.metadata?.resolution])),
   );
 
   // ---- H3 提示词规整（v1.113，2026-12-01）------------------------------------

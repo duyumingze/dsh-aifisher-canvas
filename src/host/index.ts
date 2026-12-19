@@ -3282,6 +3282,12 @@ export {
   isZzaiNanoBananaModel,
   zzaiNanoBananaResolution,
 } from './generation/cloudChannels';
+// v1.156：VOSR2 4K 图片超分（ZZAI 的 vosr2-image-upscale）纯函数出口 ——
+// 回归直接 import 产物验「只发 model + images[1]」的请求体与参数表。
+export {
+  isZzaiImageUpscaler,
+  ZZAI_VOSR2_IMAGE_UPSCALE_PROFILE,
+} from './generation/cloudChannels';
 // v1.113：H3 系（ZZAI 的 ComfyUI 工作流）提示词规整纯函数出口 ——
 // 画布的 `@图1` 落到 node.prompt 是 `{image1}`，上游只承诺 `<Picture n>`；
 // 而且这套工作流没有「首帧」参数，选首帧只能在提示词里点名。回归直接 import 验这两件事。
@@ -3293,6 +3299,26 @@ export {
   qwenImageCount,
   qwenImageSize,
   dashscopeImageProfile,
+} from './generation/cloudChannels';
+// v1.159：百炼可灵 v4 图像 + Vidu i2.5 FOS 纯函数出口 ——
+// 回归直接 import 产物验「v4 的 result_type/series_amount 与 2k–8k 词表」和
+// 「Vidu 的 size 折像素（16 倍数 / 最长边 / 像素区间）、n≤10、画质与背景词表」。
+export {
+  isKlingV4ImageModel,
+  klingV4ImageResolution,
+  klingV4ImageAspectRatio,
+  klingV4SeriesAmount,
+  KLING_V4_IMAGE_PROFILE,
+  isViduI25FosImageModel,
+  viduI25ImageSize,
+  viduI25ImageCount,
+  viduI25ImageQuality,
+  viduI25OutputFormat,
+  viduI25Background,
+  VIDU_I25_FOS_IMAGE_PROFILE,
+  dashscopeUploadPolicyUrl,
+  uploadDashscopeFile,
+  uploadDashscopeReferences,
 } from './generation/cloudChannels';
 // v1.147：百炼万相3.0 视频（wan3.0-video / -prime）纯函数出口 ——
 // 回归直接 import 产物验「media[].type 首帧/尾帧/参考图、resolution 大写 P、audio 开关」。

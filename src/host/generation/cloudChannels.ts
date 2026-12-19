@@ -413,7 +413,7 @@ const DASHSCOPE_HOST_PATTERN =
  * 三处与 FisherAI 不同、照抄 FisherAI 会静默出错的地方：
  *   ① `seconds` 的合法区间按模型不同（通用 3–15、武戏/文戏 5–15），超区间是**提交即拒**；
  *   ② `metadata.resolution` 只收 480p/608p/768p/896p/1088p/1280p/1440p 这类**按短边**的档位，
- *      画布上的 `720p`/`1080p` 不在表里，原样发上去就是 400；
+ *      2026-12-19 起通用档（-max）还多一档 `2k`；画布上的 `720p`/`1080p` 不在表里，原样发上去就是 400；
  *   ③ ComfyUI 通用档（`-max`）的 `metadata.ratio` 只有 16:9 / 9:16，画布给的 1:1、4:3 一律要被夹。
  */
 const ZHENZHEN_HOST_PATTERN = /(?:^|\.)(?:seedance\.nz|zzai\.app|openzhenzhen\.com)$/;
@@ -577,13 +577,18 @@ export interface ChannelVideoProfile {
  * 逐个模型抄的，价格页 `/pricing?tag=comfyui` 上那一排就是它们）。
  *
  * 为什么必须逐条写而不是给一个通用区间：这一家**不同工作流的分辨率词表不一样**
- * （通用档到 1440p、漫剧/JY 只到 768p、武戏/文戏到 2160p 且多出 704p/928p），
+ * （通用档到 2k、漫剧到 1080p、JY特调到 2k、武戏/文戏到 2160p 且多出 704p/928p），
+ * 2026-12-19 用户告知「好几个 h3 模型都加上了更高的分辨率」，按价格接口的
+ * price_table 实际档位把各模型的更高档位补齐（max 多 1536p；WF漫剧多 1080p；
+ * JY特调多 1080p/1088p/1440p/2k；数字人多 768p/1088p/1536p 与 480p）。
  * 时长下限也不一样（武戏/文戏 5 秒起，其余 3 秒起）。少写一条，用户就会撞上
  * 「这个档这个模型不支持」的 400，而面板上看不出是哪一层的问题。
  */
 const ZZAI_H3_PROFILES: Readonly<Record<string, ChannelVideoProfile>> = Object.freeze({
   'minimax-h3-comfyui-max': Object.freeze({
-    resolutions: ['480p', '608p', '768p', '896p', '1088p', '1280p', '1440p'],
+    // 2026-12-19 用户告知又开了一档 2K（端点校验也认 2k；本族一直用小写档位词，转档逻辑按小写比对）。
+    // 同日午后按价格接口 price_table 补 1536p（与 1440p/2k 同价）。
+    resolutions: ['480p', '608p', '768p', '896p', '1088p', '1280p', '1440p', '1536p', '2k'],
     aspectRatios: ['16:9', '9:16'],
     minSeconds: 3,
     maxSeconds: 15,
@@ -593,7 +598,8 @@ const ZZAI_H3_PROFILES: Readonly<Record<string, ChannelVideoProfile>> = Object.f
     seed: false,
   }),
   'minimax-h3-comfyui-max-10020': Object.freeze({
-    resolutions: ['480p', '608p', '672p', '768p'],
+    // 2026-12-19：price_table 新出现 1080p（与此前 768p 同价）。
+    resolutions: ['480p', '608p', '672p', '768p', '1080p'],
     aspectRatios: ['16:9', '9:16'],
     minSeconds: 3,
     maxSeconds: 15,
@@ -603,7 +609,8 @@ const ZZAI_H3_PROFILES: Readonly<Record<string, ChannelVideoProfile>> = Object.f
     seed: false,
   }),
   'minimax-h3-comfyui-max-10021': Object.freeze({
-    resolutions: ['480p', '608p', '672p', '768p'],
+    // 2026-12-19：price_table 新出现 1080p/1088p/1440p/2k（与 768p 同价）。
+    resolutions: ['480p', '608p', '672p', '768p', '1080p', '1088p', '1440p', '2k'],
     aspectRatios: ['16:9', '9:16'],
     minSeconds: 3,
     maxSeconds: 15,
@@ -643,7 +650,8 @@ const ZZAI_H3_PROFILES: Readonly<Record<string, ChannelVideoProfile>> = Object.f
     seed: true,
   }),
   'minimax-h3-comfyui-digital-human': Object.freeze({
-    resolutions: ['608p', '672p'],
+    // 2026-12-19：price_table 补齐 480p/768p/1088p/1536p（1536p 为文档里的 2 倍成片档）。
+    resolutions: ['480p', '608p', '672p', '768p', '1088p', '1536p'],
     aspectRatios: ['9:16', '16:9'],
     minSeconds: 3,
     maxSeconds: 15,
@@ -870,9 +878,27 @@ export function isZzaiNb3LayerDecompositionModel(modelId: unknown): boolean {
  * 图像模型随 `/cloud-channels` 下发给界面的参数表（与视频的 `videoProfile` 同思路）：
  * 档位词按**模型真收的**出下拉，别让人选到必然 400 的组合。
  */
+export interface ChannelImageAdvancedParam {
+  key: string;
+  label: string;
+  type: 'select' | 'number' | 'slider' | 'toggle' | 'text';
+  default?: unknown;
+  min?: number;
+  max?: number;
+  step?: number;
+  unit?: string;
+  placeholder?: string;
+  options?: Array<{ value: string | number | boolean; label: string }>;
+}
+
 export interface ChannelImageProfile {
   /** true = 这个模型只做图层拆分（画布上带「图层拆分」特殊功能 + 只吃 1 张输入图）。 */
   layerDecomposition?: boolean;
+  /**
+   * true = 这个模型只做图片超分（画布上带「图片超分」特殊功能 + 只吃 1 张输入图、
+   * 固定 1 张、不读提示词/档位/宽高比）。VOSR2 4K 图片超分走这一档。
+   */
+  upscaler?: boolean;
   /** 该模型真收的档位词（图层拆分是 `auto`/`1k`/`1.5k`/`2k`）。 */
   resolutions?: string[];
   /** 一次生成的固定产出说明（界面提示用）。 */
@@ -891,6 +917,9 @@ export interface ChannelImageProfile {
   defaultComplexity?: string;
   /** 输出格式词表（`png`/`jpeg`/`webp`；SVG/GIF 只给文生图，画布不收）。 */
   outputFormats?: string[];
+  /** 背景透明性词表（Vidu i2.5：`auto` / `opaque` / `transparent`）→「背景」下拉。 */
+  backgrounds?: string[];
+  defaultBackground?: string;
   /**
    * 一次请求固定出 1 张（端点 `n` 只收 1，传 2 是 400）：
    * 界面上就别给「生成数量」—— 那个控件在这条路上只会让人以为能一次出多张。
@@ -925,6 +954,11 @@ export interface ChannelImageProfile {
    * GPT Image 2.5 的 sunburst / flare 三档就是这种，给一个固定数会误导。
    */
   priceNote?: string;
+  /**
+   * 界面高级设置里额外下发的字段（可灵 v4 的 result_type / series_amount、Vidu 的背景…）。
+   * 形状与 vendor 的 advancedParams 一致；值原样回到 `/generate-image` 的 body 顶层。
+   */
+  advancedParams?: ChannelImageAdvancedParam[];
 }
 
 export const ZZAI_LAYER_DECOMPOSITION_PROFILE: ChannelImageProfile = Object.freeze({
@@ -1282,9 +1316,45 @@ const ZZAI_NANO_BANANA_3_PROFILES: Readonly<Record<string, ChannelImageProfile>>
     ZZAI_NANO_BANANA_3_LAYER_LOWPRICE_PROFILE,
 });
 
+/**
+ * ZZAI 的 VOSR2 4K 图片超分（2026-12-19 用户原话「帮我接一下真真网站的vosr2-image-upscale这个模型」）。
+ * 模型页 https://www.zzai.app/en/models/vosr2-image-upscale ：¥0.10/次。
+ *
+ * 契约（上游 ComfyUI_Seedance 的 VOSR2ImageUpscale 节点 + 模型页）：
+ *   POST {base}/v1/image/generations { model:'vosr2-image-upscale', images:[恰好 1 张公网直链] }
+ *   → 顶层 TaskDto → GET /v1/image/generations/{id} → 固定 4K 图片（实测样例 4096×2304 PNG）。
+ *
+ * 与同通道其它图像模型**只有路径/轮询相同**，请求体一个字段都不能照抄：
+ *   ① 不收 prompt —— 它不是生成模型，只对一张源图做超分；
+ *   ② images 必填且恰好一张（0 张 / 2 张上游都拒）；
+ *   ③ 没有 resolution / size / aspectRatio / n / quality：输出固定 4K、画幅跟随输入；
+ *   ④ 一个任务固定 1 张、按次计费 ¥0.10 —— 生成数量 > 1 也只提交一次。
+ */
+export const ZZAI_VOSR2_IMAGE_UPSCALE_ID = 'vosr2-image-upscale';
+
+/** 是不是 ZZAI 的 VOSR2 4K 图片超分（只有 zhenzhen 方言走这套请求体）。 */
+export function isZzaiImageUpscaler(modelId: unknown): boolean {
+  return typeof modelId === 'string' && modelId.trim().toLowerCase() === ZZAI_VOSR2_IMAGE_UPSCALE_ID;
+}
+
+export const ZZAI_VOSR2_IMAGE_UPSCALE_PROFILE: ChannelImageProfile = Object.freeze({
+  upscaler: true,
+  label: 'VOSR2 4K 图片超分',
+  resolutions: ['4K'],
+  aspectRatios: ['auto'],
+  fixedCount: true,
+  maxImages: 1,
+  cost: { '4K': 0.1 },
+  outputNote: '只收 1 张源图，固定输出 4K；不读提示词 / 档位 / 画幅',
+  description:
+    'VOSR2 4K 图片超分：连 1 张源图就能把细节还原并放大到 4K，画幅跟随原图；' +
+    '不吃提示词 / 档位 / 宽高比，每次固定出 1 张，约 ¥0.10。',
+});
+
 /** 该图像模型在这家端点上的参数表；认不出来回 null = 走普通图像分支。 */
 export function zzaiImageProfile(modelId: string): ChannelImageProfile | null {
   const id = modelId.trim().toLowerCase();
+  if (isZzaiImageUpscaler(modelId)) return ZZAI_VOSR2_IMAGE_UPSCALE_PROFILE;
   const nb3 = ZZAI_NANO_BANANA_3_PROFILES[id];
   if (nb3) return nb3;
   const nb = ZZAI_NANO_BANANA_PROFILES[id];
@@ -2713,6 +2783,233 @@ export async function publicChannelReferences(
   return urls;
 }
 
+// ------------------------------------------------------------------ 百炼临时文件上传（oss:// 临时 URL）
+
+/**
+ * 百炼「上传本地文件获取临时 URL」的凭证接口：
+ *   GET {base}/api/v1/uploads?action=getPolicy&model={模型 ID}
+ *
+ * 参考图只收 HTTP(S) 的模型（可灵 v4 / Vidu i2.5 等）也能用本地素材了 ——
+ * 官方免费临时存储会把文件放到 `oss://…`（48 小时有效），随后在**模型调用**的请求头里
+ * 带 `X-DashScope-OssResourceResolve: enable` 就能用。
+ * 文件与模型绑定：上传时指定的 model 必须与后面生成请求的 model 逐字一致。
+ * 文档：https://help.aliyun.com/zh/model-studio/get-temporary-file-url
+ */
+export function dashscopeUploadPolicyUrl(baseUrl: string, modelId: string): string {
+  const query = new URLSearchParams({ action: 'getPolicy', model: modelId });
+  return `${dashscopeApiRoot(baseUrl)}/uploads?${query.toString()}`;
+}
+
+/**
+ * 把一份素材字节传进百炼免费临时存储，拿到 `oss://…` 临时 URL（48 小时有效）。
+ *
+ * 三步（少一步就会被 endpoint 当无效 URL / 鉴权失败）：
+ *   ① GET  /api/v1/uploads?action=getPolicy&model=…
+ *      → data: { policy, signature, upload_dir, upload_host, oss_access_key_id,
+ *                x_oss_object_acl, x_oss_forbid_overwrite, … }
+ *   ② POST {data.upload_host}（multipart/form-data：OSS 的签名字段 + 最后一项 `file`）
+ *      → 200；不返回 URL，要自己拼 `oss://{upload_dir}/{filename}`
+ *   ③ 之后调用生成接口时带 `X-DashScope-OssResourceResolve: enable`（见 buildChannelRequest）
+ *
+ * 临时存储「上传免费、不做查询/修改」，所以按「通道 + 模型 + API Key + 字节」缓存 12 小时
+ * （与 FisherAI / ZZAI 的参考图直链缓存共用一张表；不同模型的 oss URL 不能互用，key 必须带模型）。
+ */
+export async function uploadDashscopeFile(input: {
+  channel: CloudChannel;
+  modelId: string;
+  bytes: Uint8Array;
+  filename: string;
+  fetcher?: typeof fetch;
+  timeoutMs?: number;
+}): Promise<string> {
+  const fetcher = input.fetcher ?? globalThis.fetch;
+  const timeoutMs = input.timeoutMs ?? 120_000;
+  const baseUrl = input.channel.baseUrl.replace(/\/+$/u, '');
+  const apiKey = input.channel.apiKey ?? '';
+  const cacheKey = `dashscope|${baseUrl}|${input.modelId}|${createHash('sha1')
+    .update(apiKey)
+    .update('|')
+    .update(input.bytes)
+    .digest('hex')}`;
+  const cached = uploadUrlCache.get(cacheKey);
+  if (cached && Date.now() - cached.at < UPLOAD_URL_TTL_MS) return cached.url;
+
+  let policyResponse: Response;
+  try {
+    policyResponse = await fetcher(dashscopeUploadPolicyUrl(baseUrl, input.modelId), {
+      method: 'GET',
+      headers: {
+        accept: 'application/json',
+        'content-type': 'application/json',
+        ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}),
+      },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (error) {
+    throw new ChannelRequestError(
+      `获取百炼参考图上传凭证时连接失败：${describeFetchFailure(error)}`,
+      502,
+      'CHANNEL_UPLOAD_UNREACHABLE',
+      '这一步只是给画布里的参考图换一张百炼临时 URL（免费）；确认这台机器能访问百炼接入地址后再点一次生成。',
+    );
+  }
+  const policyRaw = await policyResponse.text().catch(() => '');
+  let policyParsed: unknown = null;
+  try {
+    policyParsed = policyRaw ? JSON.parse(policyRaw) : null;
+  } catch {
+    policyParsed = null;
+  }
+  const policyBody = (policyParsed ?? {}) as Record<string, unknown>;
+  const policyData =
+    policyBody.data && typeof policyBody.data === 'object' && !Array.isArray(policyBody.data)
+      ? (policyBody.data as Record<string, unknown>)
+      : null;
+  if (!policyResponse.ok || !policyData) {
+    const message =
+      (typeof policyBody.message === 'string' && policyBody.message) ||
+      (typeof policyBody.code === 'string' && policyBody.code) ||
+      policyRaw.slice(0, 200) ||
+      `HTTP ${policyResponse.status}`;
+    throw new ChannelRequestError(
+      `百炼参考图上传凭证获取失败（HTTP ${policyResponse.status}）：${message}`,
+      502,
+      'CHANNEL_UPLOAD_REJECTED',
+      '确认 API Key 属于北京地域、该模型已开通，并且通道 Base URL 是百炼的北京接入地址。',
+    );
+  }
+  const field = (key: string): string =>
+    typeof policyData[key] === 'string' ? String(policyData[key]).trim() : '';
+  const uploadHost = field('upload_host');
+  const uploadDir = field('upload_dir');
+  const policy = field('policy');
+  const signature = field('signature');
+  const accessKeyId = field('oss_access_key_id');
+  const objectAcl = field('x_oss_object_acl') || 'private';
+  const forbidOverwrite = field('x_oss_forbid_overwrite') || 'true';
+  if (!uploadHost || !uploadDir || !policy || !signature || !accessKeyId) {
+    const missing = [
+      !uploadHost && 'upload_host',
+      !uploadDir && 'upload_dir',
+      !policy && 'policy',
+      !signature && 'signature',
+      !accessKeyId && 'oss_access_key_id',
+    ].filter(Boolean);
+    throw new ChannelRequestError(
+      `百炼返回的上传凭证不完整（缺少 ${missing.join(' / ')}），没法上传参考图。`,
+      502,
+      'CHANNEL_UPLOAD_REJECTED',
+    );
+  }
+  const maxMb = Number(policyData.max_file_size_mb);
+  if (Number.isFinite(maxMb) && maxMb > 0 && input.bytes.byteLength > maxMb * 1024 * 1024) {
+    throw new ChannelRequestError(
+      `参考素材「${input.filename}」超过百炼上传凭证允许的 ${maxMb}MB。`,
+      413,
+      'CHANNEL_REFERENCE_TOO_LARGE',
+    );
+  }
+
+  const key = `${uploadDir.replace(/\/+$/u, '')}/${input.filename}`;
+  const form = new FormData();
+  // 字段名按官方 OSS 表单：file 必须放最后一项（其余顺序无关）。
+  form.append('OSSAccessKeyId', accessKeyId);
+  form.append('Signature', signature);
+  form.append('policy', policy);
+  form.append('x-oss-object-acl', objectAcl);
+  form.append('x-oss-forbid-overwrite', forbidOverwrite);
+  form.append('key', key);
+  form.append('success_action_status', '200');
+  const mime = EXTENSION_MIME[extname(input.filename).toLowerCase()] ?? 'image/png';
+  form.append(
+    'file',
+    new Blob([input.bytes as unknown as BlobPart], { type: mime }),
+    input.filename,
+  );
+
+  let uploadResponse: Response;
+  try {
+    uploadResponse = await fetcher(uploadHost, {
+      method: 'POST',
+      body: form,
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (error) {
+    throw new ChannelRequestError(
+      `上传参考素材到百炼临时存储失败：${describeFetchFailure(error)}`,
+      502,
+      'CHANNEL_UPLOAD_UNREACHABLE',
+      '这一步只是上传参考图（免费、可安全重试）：确认这台机器能访问百炼返回的 OSS 上传地址后再点一次生成。',
+    );
+  }
+  const uploadRaw = await uploadResponse.text().catch(() => '');
+  if (!uploadResponse.ok) {
+    throw new ChannelRequestError(
+      `百炼临时存储拒收参考素材（HTTP ${uploadResponse.status}）：${uploadRaw.slice(0, 200) || '无响应正文'}`,
+      502,
+      'CHANNEL_UPLOAD_REJECTED',
+      '上传凭证 300 秒内有效；重新点一次生成会重新申请凭证。',
+    );
+  }
+  const url = `oss://${key}`;
+  rememberUploadUrl(cacheKey, url);
+  return url;
+}
+
+/**
+ * 百炼模型的参考素材 → `oss://` 临时 URL（公网 http(s) 原样通过，不重复上传）。
+ *
+ * 只给「文档只收 URL、不支持内联 base64」的百炼图像模型用（可灵 v4 / Vidu i2.5）。
+ * Qwen-Image 的同步编辑口走自己的 base64 内联（`inlineChannelReferences`）；
+ * 可灵 v3-omni 暂时保持原样（文档只收 http(s)，本机素材仍给可操作 422）。
+ */
+export async function uploadDashscopeReferences(input: {
+  channel: CloudChannel;
+  modelId: string;
+  references: readonly string[];
+  mediaStore?: MediaStore;
+  fetcher?: typeof fetch;
+  maxBytes?: number;
+}): Promise<string[]> {
+  const assets = await resolveReferenceAssets(input.references, {
+    ...(input.mediaStore ? { mediaStore: input.mediaStore } : {}),
+    ...(input.maxBytes !== undefined ? { maxBytes: input.maxBytes } : {}),
+  });
+  const urls: string[] = [];
+  for (let index = 0; index < assets.length; index += 1) {
+    const asset = assets[index]!;
+    if (asset.kind === 'url') {
+      urls.push(asset.url);
+      continue;
+    }
+    let bytes: Uint8Array;
+    let mime: string;
+    let extension: string;
+    if (asset.kind === 'inline') {
+      const comma = asset.dataUrl.indexOf(',');
+      bytes = Buffer.from(comma >= 0 ? asset.dataUrl.slice(comma + 1) : '', 'base64');
+      mime = /^data:([^;,]+)/.exec(asset.dataUrl)?.[1] ?? 'image/png';
+      extension =
+        Object.entries(EXTENSION_MIME).find(([, value]) => value === mime)?.[0] ?? '.png';
+    } else {
+      bytes = asset.bytes;
+      mime = asset.mime;
+      extension = extname(asset.filename).toLowerCase() || '.png';
+    }
+    // 文件名只用来 URLs 路径，不含用户数据；用序号避免多张同名图互相覆盖（凭证是 forbid-overwrite）。
+    urls.push(
+      await uploadDashscopeFile({
+        channel: input.channel,
+        modelId: input.modelId,
+        bytes,
+        filename: `reference-${index + 1}${extension}`,
+        ...(input.fetcher ? { fetcher: input.fetcher } : {}),
+      }),
+    );
+  }
+  return urls;
+}
+
 /**
  * 参考素材 → FisherAI 的 `images[]`（**只收公网直链**）。
  *
@@ -2943,9 +3240,271 @@ const QWEN_IMAGE_PROFILES: Readonly<Record<string, ChannelImageProfile>> = Objec
   }),
 });
 
-/** 该百炼图像模型的参数表；认不出来回 null = 走可灵那套普通分支。 */
+// ------------------------------------------------------------------ 百炼 可灵 v4 图像（kling/kling-v4-image-generation）
+
+/**
+ * 百炼「可灵 v4 图像」（2026-12-19 接；官方文档：
+ * https://help.aliyun.com/zh/model-studio/kling-image-generation-api-reference ）。
+ *
+ * 提交形状与可灵 v3-omni 同一条路径（`/api/v1/services/aigc/image-generation/generation`
+ * + `X-DashScope-Async: enable`，结果同样在 `output.choices[0].message.content[].image`），
+ * 但参数表**五处不同**，照抄 v3 的 1k / 三档比例 / 不问就发会 400：
+ *   - `resolution` 只有 `2k` / `4k` / `8k`（默认 2k，**没有 1k**）；
+ *   - `aspect_ratio` 多 `auto`（默认）与 2:3 / 3:2 / 3:4 / 4:3 / 21:9 共九档；
+ *   - 单图 `result_type:'single'` 时 `n` 收 1–9；
+ *   - 组图 `result_type:'series'` 时用 `series_amount`（2–10 或 `'auto'`，默认 4），`n` 被忽略；
+ *   - 参考图 + 官方多图主体合计 ≤10 张（这里只开参考图；`element_list` 画布没有入口，不发）。
+ *
+ * `text` 必须且只能一份（v4：英文字符 ≤50000 / 非英文字符 ≤21000，混合按比例）；
+ * 参考图字段只收 URL：公网 http(s) 原样通过，画布本机素材由 router 先走百炼免费临时文件上传
+ * （`uploadDashscopeReferences` → `oss://` 临时 URL，提交时带 X-DashScope-OssResourceResolve），
+ * 不是发 data URL（文档没有承诺 base64）。文档还要求 `content[].image_type` 不能出现 —— 我们不传。
+ * 结果链接 30 天有效，host 照旧拿到就下载转存素材库。
+ */
+export const KLING_V4_IMAGE_MODEL_ID = 'kling/kling-v4-image-generation';
+
+/** 是不是百炼的可灵 v4 图像模型（只有这个 ID 走 v4 的 result_type / 2k–8k 分支）。 */
+export function isKlingV4ImageModel(modelId: unknown): boolean {
+  return typeof modelId === 'string' && modelId.trim().toLowerCase() === KLING_V4_IMAGE_MODEL_ID;
+}
+
+const KLING_V4_IMAGE_RESOLUTIONS: readonly string[] = Object.freeze(['2K', '4K', '8K']);
+
+/** 可灵 v4 的画幅：默认 auto + 官方另外八档（与画布常规八档同形，只是多了 auto）。 */
+const KLING_V4_IMAGE_ASPECT_RATIOS: readonly string[] = Object.freeze([
+  'auto', '1:1', '4:3', '3:4', '3:2', '2:3', '16:9', '9:16', '21:9',
+]);
+
+const KLING_V4_SERIES_OPTIONS = Object.freeze([
+  { label: '自动（2–9 张）', value: 'auto' },
+  ...Array.from({ length: 9 }, (_, index) => ({
+    label: `${index + 2} 张`,
+    value: String(index + 2),
+  })),
+]);
+
+const KLING_V4_IMAGE_ADVANCED_PARAMS: ChannelImageAdvancedParam[] = [
+  {
+    key: 'result_type',
+    label: '生成类型',
+    type: 'select',
+    default: 'single',
+    options: [
+      { label: '单图（独立）', value: 'single' },
+      { label: '关联组图', value: 'series' },
+    ],
+  },
+  {
+    key: 'series_amount',
+    label: '组图张数（仅组图模式）',
+    type: 'select',
+    default: '4',
+    options: [...KLING_V4_SERIES_OPTIONS],
+  },
+];
+
+export const KLING_V4_IMAGE_PROFILE: ChannelImageProfile = Object.freeze({
+  label: '可灵 v4 图像',
+  resolutions: [...KLING_V4_IMAGE_RESOLUTIONS],
+  aspectRatios: [...KLING_V4_IMAGE_ASPECT_RATIOS],
+  maxCount: 9,
+  maxImages: 10,
+  priceNote: '按积分计费（¥0.025/积分，实际费用以百炼账单为准）。',
+  description:
+    '百炼通道 · 可灵 v4 图像：2K/4K/8K 三档、九档画幅含 auto；'
+    + '单图一次 1–9 张，支持关联组图（2–10 张或 auto）；参考图最多 10 张'
+    + '（画布本机图自动上传百炼临时存储换 oss:// 临时 URL）。',
+  advancedParams: KLING_V4_IMAGE_ADVANCED_PARAMS,
+});
+
+/**
+ * 可灵 v4 的分辨率档：只有 `2k` / `4k` / `8k`，**认不出来按 2k**（不落到 1k —— v4 不收 1k）。
+ * 画布视频档（720p/1080p/1440p）也按最近档折：1440p/2160p/4320p 分别对应 2k/4k/8k。
+ */
+export function klingV4ImageResolution(body: Record<string, unknown> | null): string {
+  const raw = typeof body?.resolution === 'string' ? body.resolution.trim().toLowerCase() : '';
+  if (raw === '8k' || raw === '4320p') return '8k';
+  if (raw === '4k' || raw === '2160p') return '4k';
+  return '2k';
+}
+
+/**
+ * 可灵 v4 的宽高比：`auto`（端点的默认值）与数值比例分开放。
+ * 画布的 `Auto` / 空值 → `auto`；不认识的数值比例按对数距离折到最近的一档（端点对不认的值直接 400）。
+ */
+export function klingV4ImageAspectRatio(body: Record<string, unknown> | null): string {
+  const raw = typeof body?.aspectRatio === 'string' ? body.aspectRatio.trim().toLowerCase() : '';
+  if (!raw || raw === 'auto') return 'auto';
+  const ratio = channelAspectRatio(body);
+  if (!ratio) return 'auto';
+  const numeric = KLING_V4_IMAGE_ASPECT_RATIOS.filter((value) => value !== 'auto');
+  return closestAspectRatio(ratio, numeric) ?? 'auto';
+}
+
+/**
+ * 组图张数（`result_type=series` 才用）：2–10 的整数或 `auto`，文档默认 4。
+ * 画布下拉给的是字符串（`select` 的 value），端点两种类型都收；这里把数字统一回 number。
+ */
+export function klingV4SeriesAmount(value: unknown): number | 'auto' {
+  if (typeof value === 'string' && value.trim().toLowerCase() === 'auto') return 'auto';
+  const amount = Number(value);
+  if (!Number.isFinite(amount)) return 4;
+  return Math.min(10, Math.max(2, Math.round(amount)));
+}
+
+// ------------------------------------------------------------------ 百炼 Vidu i2.5 FOS 图像
+
+/**
+ * 百炼「Vidu i2.5 FOS 参考生图」（2026-12-19 接；官方文档：
+ * https://help.aliyun.com/zh/model-studio/vidu-image-generation-api-reference ）。
+ *
+ * 与可灵同一条异步提交 / 轮询路径，但 `parameters` 是另一套：
+ *   - 尺寸走 `size:'宽*高'`（不是 `resolution` / `aspect_ratio`），不传或传 `auto` 时由模型决定；
+ *     显式尺寸必须：宽高都是 16 的倍数、最长边 ≤3840、宽高比在 1:3–3:1、
+ *     总像素在 655360–8294400 之间。画布上的「档位 + 比例」在 host 折成合法 size（见 viduI25ImageSize）。
+ *   - `n` 收 1–10（比可灵/通用 8 档都多）；
+ *   - `quality`（auto / Lite / Std / Pro / Prime / Ultra，默认 auto）、
+ *     `output_format`（png/jpeg/webp，默认 png）、`background`（auto/opaque/transparent，默认 auto）；
+ *   - 参考图最多 16 张（全部图片合计 ≤50MB），内容与文生图同形 `input.messages[].content[]`；
+ *     `image` 字段只收 URL：公网 http(s) 原样通过，画布本机素材由 router 先走百炼免费临时文件上传
+ *     （`uploadDashscopeReferences` → `oss://` 临时 URL，提交时带 X-DashScope-OssResourceResolve）。
+ *
+ * 不支持 `resolution` / `aspect_ratio` 参数（这两个是 `vidu/viduq3.1-fast_reference2image` 的，
+ * 把 i2.5 的 size 那套照抄到那边 / 反过来都会 400）。
+ */
+export const VIDU_I25_FOS_IMAGE_MODEL_ID = 'vidu/vidu-i2.5-fos_reference2image';
+
+/** 是不是百炼的 Vidu i2.5 FOS 参考生图（只有这个 ID 走 size / quality / background 这套）。 */
+export function isViduI25FosImageModel(modelId: unknown): boolean {
+  return typeof modelId === 'string' && modelId.trim().toLowerCase() === VIDU_I25_FOS_IMAGE_MODEL_ID;
+}
+
+/** Vidu i2.5 的画幅：auto + 画布常用八档（都落在接口 1:3–3:1 的范围内）。 */
+const VIDU_I25_ASPECT_RATIOS: readonly string[] = Object.freeze([
+  'auto', '1:1', '4:3', '3:4', '3:2', '2:3', '16:9', '9:16', '21:9',
+]);
+const VIDU_I25_RESOLUTIONS: readonly string[] = Object.freeze(['1K', '2K', '4K']);
+const VIDU_I25_QUALITIES: readonly string[] = Object.freeze([
+  'auto', 'Lite', 'Std', 'Pro', 'Prime', 'Ultra',
+]);
+const VIDU_I25_OUTPUT_FORMATS: readonly string[] = Object.freeze(['png', 'jpeg', 'webp']);
+const VIDU_I25_BACKGROUNDS: readonly string[] = Object.freeze(['auto', 'opaque', 'transparent']);
+
+export const VIDU_I25_FOS_IMAGE_PROFILE: ChannelImageProfile = Object.freeze({
+  label: 'Vidu i2.5 FOS',
+  resolutions: [...VIDU_I25_RESOLUTIONS],
+  aspectRatios: [...VIDU_I25_ASPECT_RATIOS],
+  qualities: [...VIDU_I25_QUALITIES],
+  defaultQuality: 'auto',
+  outputFormats: [...VIDU_I25_OUTPUT_FORMATS],
+  backgrounds: [...VIDU_I25_BACKGROUNDS],
+  defaultBackground: 'auto',
+  maxCount: 10,
+  maxImages: 16,
+  priceNote: '按 Token 折算积分计费（¥0.03125/积分，实际费用以百炼账单为准）。',
+  description:
+    '百炼通道 · Vidu i2.5 FOS：文生图 / 参考生图 / 图片编辑，最多 16 张参考图'
+    + '（画布本机图自动上传百炼临时存储换 oss:// 临时 URL），一次 1–10 张，1K/2K/4K 随比例折成自定义尺寸；'
+    + '可选画质、输出格式与透明背景。',
+});
+
+/** Vidu i2.5 的生成张数：端点收 1–10（默认 1）。 */
+export function viduI25ImageCount(body: Record<string, unknown> | null): number {
+  const raw = Number(body?.generateCount);
+  return Number.isFinite(raw) && raw > 1 ? Math.min(Math.trunc(raw), 10) : 1;
+}
+
+const VIDU_I25_MIN_PIXELS = 655360;
+const VIDU_I25_MAX_PIXELS = 8294400;
+const VIDU_I25_MAX_SIDE = 3840;
+
+/**
+ * 画布「档位 + 画幅」→ Vidu i2.5 的 `size:'宽*高'`（或 `'auto'`）。
+ *
+ * 端点对 i2.5 没有固定尺寸表，但显式 size 有硬约束：两边都是 16 的倍数、最长边 ≤3840、
+ * 比例 1:3–3:1、总像素 655360–8294400。做法与 qwenImageSize 同思路：
+ * 长边按 1K=1024 / 2K=2048 / 4K=3840，短边按比例取 16 的倍数；面积越界时按平方根缩放并重新
+ * 对齐到 16 的倍数（1K 的 16:9 太小 → 放大到 1088*608；4K 的 1:1 太大 → 收到 2880*2880）。
+ * 画幅为 auto（或给不出比例）时**不发 size** 的另一种写法 —— 这里直接返回 `'auto'` 让模型自己定；
+ * 档位为 auto 时同理。
+ */
+export function viduI25ImageSize(body: Record<string, unknown> | null): string {
+  const rawRatio = typeof body?.aspectRatio === 'string' ? body.aspectRatio.trim().toLowerCase() : '';
+  if (!rawRatio || rawRatio === 'auto') return 'auto';
+  const wanted = channelAspectRatio(body);
+  if (!wanted) return 'auto';
+  const numeric = VIDU_I25_ASPECT_RATIOS.filter((value) => value !== 'auto');
+  const ratio = closestAspectRatio(wanted, numeric);
+  if (!ratio) return 'auto';
+  const [a, b] = ratio.split(':').map(Number);
+  const rawResolution =
+    typeof body?.resolution === 'string' ? body.resolution.trim().toLowerCase() : '';
+  if (rawResolution === 'auto') return 'auto';
+  // 1K → 1024、2K → 2048、4K → 3840（最长边上限）；视频档也按最近的那层折。
+  const longSide =
+    rawResolution === '4k' ||
+    rawResolution === '8k' ||
+    rawResolution === '2160p' ||
+    rawResolution === '4320p'
+      ? 3840
+      : rawResolution === '2k' || rawResolution === '1440p' || rawResolution === '1080p'
+        ? 2048
+        : 1024;
+  const round16 = (value: number) => Math.max(16, Math.round(value / 16) * 16);
+  let width = a >= b ? longSide : round16((longSide * a) / b);
+  let height = a >= b ? round16((longSide * b) / a) : longSide;
+  for (let i = 0; i < 8; i += 1) {
+    const area = width * height;
+    if (area > VIDU_I25_MAX_PIXELS) {
+      const scale = Math.sqrt(VIDU_I25_MAX_PIXELS / area);
+      width = Math.max(16, Math.floor((width * scale) / 16) * 16);
+      height = Math.max(16, Math.floor((height * scale) / 16) * 16);
+    } else if (area < VIDU_I25_MIN_PIXELS) {
+      const scale = Math.sqrt(VIDU_I25_MIN_PIXELS / area);
+      width = Math.max(16, Math.ceil((width * scale) / 16) * 16);
+      height = Math.max(16, Math.ceil((height * scale) / 16) * 16);
+    } else {
+      break;
+    }
+  }
+  // 最后一道保险：最长边不越界（正常比例走不到这里，防旧节点 / 直连请求的极端比例）。
+  if (Math.max(width, height) > VIDU_I25_MAX_SIDE) {
+    const scale = VIDU_I25_MAX_SIDE / Math.max(width, height);
+    width = Math.max(16, Math.floor((width * scale) / 16) * 16);
+    height = Math.max(16, Math.floor((height * scale) / 16) * 16);
+  }
+  return `${width}*${height}`;
+}
+
+/** Vidu i2.5 的画质：大小写不敏感，认不出回 `auto`（文档默认）。 */
+export function viduI25ImageQuality(body: Record<string, unknown> | null): string {
+  const raw = typeof body?.quality === 'string' ? body.quality.trim().toLowerCase() : '';
+  return (
+    VIDU_I25_QUALITIES.find((value) => value.toLowerCase() === raw) ?? 'auto'
+  );
+}
+
+/** Vidu i2.5 的输出格式：png / jpeg / webp（jpg 归一成 jpeg），默认 png。 */
+export function viduI25OutputFormat(body: Record<string, unknown> | null): string {
+  const raw = typeof body?.output_format === 'string' ? body.output_format.trim().toLowerCase() : '';
+  if (raw === 'jpg' || raw === 'jpeg') return 'jpeg';
+  if (raw === 'webp') return 'webp';
+  return 'png';
+}
+
+/** Vidu i2.5 的背景：auto / opaque / transparent，认不出回 auto。 */
+export function viduI25Background(body: Record<string, unknown> | null): string {
+  const raw = typeof body?.background === 'string' ? body.background.trim().toLowerCase() : '';
+  return VIDU_I25_BACKGROUNDS.find((value) => value === raw) ?? 'auto';
+}
+
+/** 该百炼图像模型的参数表；认不出来回 null = 走可灵 v3 那套普通分支。 */
 export function dashscopeImageProfile(modelId: string): ChannelImageProfile | null {
-  return QWEN_IMAGE_PROFILES[String(modelId ?? '').trim().toLowerCase()] ?? null;
+  const id = String(modelId ?? '').trim().toLowerCase();
+  if (QWEN_IMAGE_PROFILES[id]) return QWEN_IMAGE_PROFILES[id];
+  if (id === KLING_V4_IMAGE_MODEL_ID) return KLING_V4_IMAGE_PROFILE;
+  if (id === VIDU_I25_FOS_IMAGE_MODEL_ID) return VIDU_I25_FOS_IMAGE_PROFILE;
+  return null;
 }
 
 /**
@@ -3271,6 +3830,27 @@ export function buildChannelPayload(input: {
      * 分辨率词是 400，所以这里只发它列过的 `1k` / `2k` / `4k`）。
      * 参考图同样只收公网直链，调用方已经过 `/files/upload` 换好链接。
      */
+    if (isZzaiImageUpscaler(model.id)) {
+      /**
+       * VOSR2 4K 图片超分（v1.156，2026-12-19 接；契约照上游 ComfyUI_Seedance 的
+       * VOSR2ImageUpscale 节点）：POST /v1/image/generations
+       * { model:'vosr2-image-upscale', images:[恰好 1 张公网直链] }。
+       *
+       * 只发 model 与 images 两个字段：上游不收 prompt，也没有档位 / 画幅 / 张数
+       * （固定 4K、画幅跟随源图）。多带字段只会让它误以为这是文生图/图生图。
+       */
+      if (images.length !== 1) {
+        throw new ChannelRequestError(
+          images.length === 0
+            ? 'VOSR2 4K 图片超分需要先连接一张源图片（它不会凭空画图）。'
+            : `VOSR2 4K 图片超分一次只能超分一张源图（现在有 ${images.length} 张），请只留一张。`,
+          422,
+          images.length === 0 ? 'CHANNEL_SOURCE_IMAGE_REQUIRED' : 'CHANNEL_SINGLE_IMAGE_ONLY',
+          '把任意图片节点（或上传图片）连到超分节点的输入端，断开多余的图片后再点生成。',
+        );
+      }
+      return { model: model.id, images: [images[0]] };
+    }
     if (isZzaiNb3LayerDecompositionModel(model.id)) {
       /**
        * Nano Banana 3 图层拆分（2026-12-16 接；契约照上游 ComfyUI_Seedance 的 dec09 节点）：
@@ -3444,6 +4024,81 @@ export function buildChannelPayload(input: {
         model: model.id,
         input: { messages: [{ role: 'user', content: [{ text: prompt }] }] },
         parameters: qwenParameters,
+      };
+    }
+    /**
+     * 可灵 v4 图像（kling/kling-v4-image-generation）：与 v3 同一条异步路径 / 结果形状，
+     * 但分辨率和画幅词表、张数参数都不一样 —— 见 KLING_V4_IMAGE_PROFILE 上方那段契约。
+     *
+     *   { model, input:{messages:[{role:'user', content:[{text}, {image}…]}]},
+     *     parameters:{ result_type:'single'|'series',
+     *                  n:1–9（single 才发） / series_amount:2–10|'auto'（series 才发）,
+     *                  aspect_ratio:'auto'|'1:1'|…|'21:9', resolution:'2k'|'4k'|'8k' } }
+     *
+     * 这里把画布传来的值都归一成端点词表：旧节点上的 1K / 16:9 三档不会原样把 400 发出去；
+     * `result_type` 只认 series，其余按 single；组图模式**不发 n**（端点会忽略它）。
+     */
+    if (isKlingV4ImageModel(model.id)) {
+      if (images.length > 10) {
+        throw new ChannelRequestError(
+          `可灵 v4 图像最多接受 10 张参考图，现在连了 ${images.length} 张。`,
+          422,
+          'CHANNEL_REFERENCE_LIMIT',
+          '断开多余的参考图，只保留 10 张以内再点生成。',
+        );
+      }
+      const content: Array<Record<string, unknown>> = [{ text: prompt }];
+      for (const image of images) content.push({ image });
+      const resultType =
+        typeof body?.result_type === 'string' && body.result_type.trim().toLowerCase() === 'series'
+          ? 'series'
+          : 'single';
+      const parameters: Record<string, unknown> = {
+        result_type: resultType,
+        aspect_ratio: klingV4ImageAspectRatio(body),
+        resolution: klingV4ImageResolution(body),
+      };
+      if (resultType === 'series') {
+        parameters.series_amount = klingV4SeriesAmount(body?.series_amount);
+      } else {
+        parameters.n = dashscopeCount(body);
+      }
+      return {
+        model: model.id,
+        input: { messages: [{ role: 'user', content }] },
+        parameters,
+      };
+    }
+    /**
+     * Vidu i2.5 FOS（vidu/vidu-i2.5-fos_reference2image）：同一条异步路径，但 parameters
+     * 换成 size / n / quality / output_format / background —— 详见 VIDU_I25_FOS_IMAGE_PROFILE。
+     *
+     *   size = '宽*高'（或 'auto'），宽高是 16 的倍数、最长边 ≤3840、比例 1:3–3:1、
+     *   总像素 655360–8294400；画布档位+比例由 viduI25ImageSize 折成合法像素。
+     *   n 收 1–10；quality / output_format / background 取端点词表（认不出回端点默认）。
+     * 特别不能发 `resolution` / `aspect_ratio`：那是同通道 viduq3.1-fast 的字段，i2.5 不收。
+     */
+    if (isViduI25FosImageModel(model.id)) {
+      if (images.length > 16) {
+        throw new ChannelRequestError(
+          `Vidu i2.5 FOS 最多接受 16 张参考图，现在连了 ${images.length} 张。`,
+          422,
+          'CHANNEL_REFERENCE_LIMIT',
+          '断开多余的参考图，只保留 16 张以内再点生成。',
+        );
+      }
+      const content: Array<Record<string, unknown>> = [{ text: prompt }];
+      for (const image of images) content.push({ image });
+      return {
+        model: model.id,
+        input: { messages: [{ role: 'user', content }] },
+        parameters: {
+          size: viduI25ImageSize(body),
+          n: viduI25ImageCount(body),
+          quality: viduI25ImageQuality(body),
+          output_format: viduI25OutputFormat(body),
+          background: viduI25Background(body),
+        },
       };
     }
     /**
@@ -3912,6 +4567,11 @@ export interface ChannelRequestPlan {
    * 「生成数量」由 router 按次提交合并。缺省 = 异步任务（提交拿号 → 轮询）。
    */
   sync?: boolean;
+  /**
+   * 百炼 oss:// 临时文件（`uploadDashscopeFile` 上传的参考图）：提交请求必须带
+   * `X-DashScope-OssResourceResolve: enable`，否则服务端解析不了 oss:// URL。
+   */
+  ossResolve?: boolean;
 }
 
 /**
@@ -4244,6 +4904,9 @@ export function buildChannelRequest(input: {
     input.kind === 'image' &&
     isQwenImageAsyncModel(input.model.id) &&
     (input.images?.length ?? 0) > 0;
+  const ossResolve =
+    dialect === 'dashscope' &&
+    (input.images ?? []).some((image) => /^oss:\/\//i.test(image.trim()));
   const url = `${input.channel.baseUrl.replace(/\/+$/u, '')}${channelPath(input.channel, input.kind, input.model.id, { syncEdit })}`;
   return {
     url,
@@ -4252,6 +4915,7 @@ export function buildChannelRequest(input: {
     dialect,
     endpoint: url,
     ...(syncEdit ? { sync: true } : {}),
+    ...(ossResolve ? { ossResolve: true } : {}),
   };
 }
 

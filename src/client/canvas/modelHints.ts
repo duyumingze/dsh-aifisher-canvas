@@ -199,6 +199,16 @@ export const MODEL_HINT_RULES: readonly ModelHintRule[] = Object.freeze([
     hint: '开源文生图：改图、局部编辑听话且便宜；大场景弱一点',
   },
   {
+    // 百炼 v1.159 新接：可灵 v4 必须先于下面那条笼统的「kling.*image」。
+    match: /kling[-_/ ]?v4.*image|可灵\s*v4.*图/i,
+    hint: '可灵 v4 图像：2K/4K/8K，多图参考≤10 张，支持关联组图；写实质感好',
+  },
+  {
+    // 百炼 v1.159 新接：Vidu i2.5 FOS（参考生图 / 编辑，可透明背景）。
+    match: /vidu[-_/ ]?i2\.5.*(?:fos|solis)|vidu\s*i2\.5\s*fos/i,
+    hint: 'Vidu i2.5：参考生图/编辑，最多 16 张参考图、一次 1–10 张，可透明背景',
+  },
+  {
     match: /可灵.*omni.*图|kling.*image/i,
     hint: '可灵图像：人体与写实质感好，适合人物海报',
   },
@@ -281,6 +291,14 @@ export const MODEL_HINT_RULES: readonly ModelHintRule[] = Object.freeze([
   },
   { match: /^Veo\b/i, hint: '写实与光影最强、带音效；贵且慢' },
   { match: /^Grok$/i, hint: '一句话出短片段，脑洞大；跨镜一致性弱' },
+
+  // ---------------------------------------------------------------- 图片：超分（后处理）
+  {
+    // v1.156：真真 VOSR2 图片超分。必须排在下面通用的「超分」视频规则之前，
+    // 否则「VOSR2 4K 图片超分」会被吃成「把已有成片放大到 2K/4K」那句（成片是视频的说法）。
+    match: /vosr2[-_\s]*image|VOSR2\s*4K\s*图片超分/i,
+    hint: '4K 图片超分：1 张源图还原细节、固定出 4K，不吃提示词',
+  },
 
   // ---------------------------------------------------------------- 视频：后处理
   {

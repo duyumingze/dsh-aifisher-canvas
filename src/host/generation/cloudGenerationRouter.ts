@@ -64,12 +64,15 @@ import {
   describeFetchFailure,
   inlineChannelReferences,
   isConnectLevelFetchFailure,
+  isKlingV4ImageModel,
   isLayerDecompositionModel,
   isQwenImageAsyncModel,
+  isViduI25FosImageModel,
   isVideoUpscaler,
   isWan3VideoModel,
   isWorkfisherVoiceCloneModel,
   isZzaiGptImageModel,
+  isZzaiImageUpscaler,
   isZzaiNanoBananaModel,
   isZzaiNanoBanana3Model,
   isZzaiSpeechModel,
@@ -82,6 +85,7 @@ import {
   readCloudChannels,
   resolveChannelModel,
   sunoMusicTracks,
+  uploadDashscopeReferences,
   uploadChannelReferences,
   zzaiAudioProfile,
   type ChannelDialect,
@@ -361,6 +365,8 @@ async function postChannelRequest(input: {
             : plan.sync
               ? {}
               : channelAsyncHeaders(plan.dialect)),
+          // 百炼临时文件（oss://）：必须带这句，服务端才会解析 oss:// 临时 URL。
+          ...(plan.ossResolve ? { 'x-dashscope-ossresourceresolve': 'enable' } : {}),
           ...authHeader,
         },
         body: JSON.stringify(plan.payload),
@@ -569,7 +575,7 @@ async function handleChannelGeneration(
   // 端点在 2026-11-24 直接回 400 `minimax voice clone requires exactly one audio_url`。
   const audioReferences = kind === 'video' || kind === 'audio' ? urlList(body?.audios) : [];
   const dialect = channelDialect(channel);
-  // 百炼方言翻了图像（可灵 v3 系 + Qwen-Image）、视频（万相3.0）与文本（兼容模式）三条路；
+  // 百炼方言翻了图像（可灵 v3-omni / v4 + Vidu i2.5 FOS + Qwen-Image）、视频（万相3.0）与文本（兼容模式）；
   // 音频的提交形状不同，与其打到不存在的路径拿一个 404，不如在这里说清楚。
   if (dialect === 'dashscope' && kind !== 'image' && kind !== 'text' && kind !== 'video') {
     sendJson(res, 422, {
@@ -578,7 +584,7 @@ async function handleChannelGeneration(
       channel: channel.id,
       channelLabel: channel.label,
       model: model.id,
-      hint: '百炼已翻：可灵 v3 系图像、Qwen-Image 3.0/2.1 文生图（异步）与图生图（同步编辑）、万相3.0 视频；音频任务还没翻。',
+      hint: '百炼已翻：可灵 v3-omni / v4 图像、Vidu i2.5 FOS、Qwen-Image 3.0/2.1 文生图（异步）与图生图（同步编辑）、万相3.0 视频；音频任务还没翻。',
     });
     return true;
   }
@@ -642,12 +648,24 @@ async function handleChannelGeneration(
   const uploadReferences =
     (dialect === 'workfisher' || dialect === 'midjourney' || dialect === 'zhenzhen') &&
     !mjActionNeedsNoImages;
+  /**
+   * 百炼只收 URL 的新图像模型（可灵 v4 / Vidu i2.5 FOS）：本机参考图先传百炼免费临时存储，
+   * 换成 `oss://` 临时 URL（48 小时）再提交 —— 这条路只改这两条新模型，不碰：
+   *   - Qwen-Image 的同步编辑口（仍走 inlineChannelReferences 的 base64）；
+   *   - ZZAI / FisherAI / Midjourney 的 `/files/upload`（uploadReferences，GPT 的参考图靠它）；
+   *   - 可灵 v3-omni 原来的「只收公网直链 → 本机 422」行为。
+   * 之前若把上传条件放宽到别的方言，GPT 的参考图会从 /files/upload 掉到别处而失效。
+   */
+  const dashscopeTempUpload =
+    dialect === 'dashscope' &&
+    kind === 'image' &&
+    (isKlingV4ImageModel(model.id) || isViduI25FosImageModel(model.id));
   try {
     if (references.length && (kind === 'image' || kind === 'video')) {
       // FisherAI 只收公网直链：data URL / 本站素材要先 /files/upload 换链接；
       // 魔搭/OpenAI 兼容要的是内联（或原样带公网链接）；
-      // 百炼**可灵**图像只收公网直链，且它没有自己的上传口 —— 本机素材直接给可操作的 422，
-      // 不把 data URL 发过去被当成「没传参考图」。
+      // 百炼**可灵 v3-omni** 图像只收公网直链 → 本机素材直接给可操作的 422（不把 data URL
+      // 发过去被当成「没传参考图」）。**可灵 v4 / Vidu i2.5** 先走上面那条临时上传换 oss://。
       // 百炼 **Qwen-Image** 图生图走同步编辑口：文档明确收 base64 data URL，本机素材内联直喂。
       // 百炼**视频**（万相3.0）不一样：文档明确 media[].url 收 base64（data:{MIME};base64,…），
       // 本机素材走内联，不需要图床。
@@ -658,13 +676,21 @@ async function handleChannelGeneration(
             ...(deps.mediaStore ? { mediaStore: deps.mediaStore } : {}),
             fetcher,
           })
-        : dialect === 'dashscope' && kind === 'image' && !isQwenImageAsyncModel(model.id)
-          ? await publicChannelReferences(references, {
+        : dashscopeTempUpload
+          ? await uploadDashscopeReferences({
+              channel,
+              modelId: model.id,
+              references,
               ...(deps.mediaStore ? { mediaStore: deps.mediaStore } : {}),
+              fetcher,
             })
-          : await inlineChannelReferences(references, {
-              ...(deps.mediaStore ? { mediaStore: deps.mediaStore } : {}),
-            });
+          : dialect === 'dashscope' && kind === 'image' && !isQwenImageAsyncModel(model.id)
+            ? await publicChannelReferences(references, {
+                ...(deps.mediaStore ? { mediaStore: deps.mediaStore } : {}),
+              })
+            : await inlineChannelReferences(references, {
+                ...(deps.mediaStore ? { mediaStore: deps.mediaStore } : {}),
+              });
     }
     // 待编辑视频 / 参考音频同样只在 FisherAI / ZZAI 那两套请求体里出现，也只收公网直链。
     // 声音克隆（audio + minimax-voice-clone）的参考音频走同一条上传口，见 buildChannelPayload。
@@ -764,6 +790,33 @@ async function handleChannelGeneration(
       hint: '把任意图片节点（或上传图片）连到图层拆分节点的输入端，再点生成。',
     });
     return true;
+  }
+
+  // 图片超分（ZZAI 的 vosr2-image-upscale，v1.156）：只收恰好一张源图，不读提示词。
+  // 没连图时在提交前挡住，别发一个空 images 上去等一次白跑；连多了也说清只收一张。
+  if (kind === 'image' && isZzaiImageUpscaler(model.id)) {
+    if (!images.length) {
+      sendJson(res, 422, {
+        error: `模型「${model.id}」是 VOSR2 4K 图片超分：需要先连接一张源图片（它不会凭空画图）。`,
+        code: 'CHANNEL_SOURCE_IMAGE_REQUIRED',
+        channel: channel.id,
+        channelLabel: channel.label,
+        model: model.id,
+        hint: '把任意图片节点（或上传图片）连到超分节点的输入端，再点生成。',
+      });
+      return true;
+    }
+    if (images.length > 1) {
+      sendJson(res, 422, {
+        error: `模型「${model.id}」是 VOSR2 4K 图片超分：一次只超分一张图（现在连了 ${images.length} 张）。`,
+        code: 'CHANNEL_SINGLE_IMAGE_ONLY',
+        channel: channel.id,
+        channelLabel: channel.label,
+        model: model.id,
+        hint: '断开多余的图片，只保留一张源图再点生成。',
+      });
+      return true;
+    }
   }
 
   // 声音克隆（FisherAI 的 `minimax-voice-clone`）：端点要求「恰好一条」参考音频。
@@ -933,7 +986,9 @@ async function handleChannelGeneration(
     // Nano Banana 同理（n 只收 1，按张计费）：旧节点上残留的 generateCount>1 也只提交一次
     (kind === 'image' && isZzaiNanoBananaModel(model.id)) ||
     // Nano Banana 3：每次固定 1 张（旧 NB 与它同属按张计费），同样不能按生成数量重复提交
-    (kind === 'image' && isZzaiNanoBanana3Model(model.id));
+    (kind === 'image' && isZzaiNanoBanana3Model(model.id)) ||
+    // VOSR2 4K 图片超分同理：一个任务固定 1 张，按次 ¥0.10，repeat 提交就是重复扣费
+    (kind === 'image' && isZzaiImageUpscaler(model.id));
   const wanted = singleShot ? 1 : channelRequestCount(body);
   // 魔搭与 FisherAI 都不认「一次多张」：魔搭忽略 n，FisherAI 的低价扩展版一个任务只回一张；
   // ZZAI 的这批工作流同样是一任务一结果（n 不参与），所以叫了几张就真的提交几次，再合并 ——

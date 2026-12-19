@@ -6,6 +6,129 @@
 > 对不上的（v1.70–v1.76 调色面板迭代、v1.82–v1.83 整页扩图）按批次合并并保留日期，
 > 不再写「未发布」这种既不是版本也不是日期的标题。
 
+## v1.159.1 — 2026-12-19
+
+### 修：百炼可灵 v4 / Vidu i2.5 的本机参考图 422 —— 改走百炼免费临时上传（oss://）
+
+用户原话：「图像参考报错了，之前修过类似的，但会把gpt的参考失效。注意一下。」
+现场：可灵 V4 图连一张画布本机图，节点报 `CHANNEL_REFERENCE_NOT_PUBLIC`
+「这条通道只收公网 http(s) 参考图」。v1.159.0 把这两条新模型交给了
+`publicChannelReferences`，但可灵 v4 / Vidu 的 `image` 字段文档只收 URL（不收 base64）。
+
+按官方「上传本地文件获取临时 URL」补一条链路（只给这两条新模型）：
+
+  1. `GET {百炼根}/api/v1/uploads?action=getPolicy&model={模型 ID}`（Bearer；文件与模型绑定，
+     上传用的 model 必须与生成请求的 model 一致）；
+  2. `POST {data.upload_host}` multipart（OSSAccessKeyId / Signature / policy / x-oss-object-acl /
+     x-oss-forbid-overwrite / key / success_action_status → **file 最后**）；
+  3. 拼 `oss://{upload_dir}/{filename}`，生成提交请求带
+     `X-DashScope-OssResourceResolve: enable`（`ChannelRequestPlan.ossResolve`，只在有 oss:// 引用时加）。
+
+- 缓存 key = 通道 + 模型 + API Key + 素材字节 sha1（12 小时）——**必须带模型**，可灵与 Vidu 的
+  oss URL 不能互用；同模型同一张图第二次不重复申请凭证/上传。公网 http(s) 直链原样通过、不触发上传。
+- **只改这两条新模型**（`isKlingV4ImageModel || isViduI25FosImageModel` 才走
+  `uploadDashscopeReferences`）。没碰：ZZAI / FisherAI / Midjourney 的 `/files/upload`
+  （GPT 的参考图靠它）、Qwen-Image 同步编辑口的 base64 内联、可灵 v3-omni 原来的本机素材 422。
+- 回归：typecheck 0 错；`test-cloud-channels-dashscope` 94 → 105（+11：本机参考图 200 / 凭证按模型 /
+  multipart 字段与 file 最后 / OSS 上传不带 API Key / oss:// 进 content / 解析头 / 结果落盘 /
+  同模型同图不重传 / Vidu 用 vidu ID 申请凭证 / 公网直链不触发上传）；`test-cloud-channels` 339
+  重跑全绿（含 GPT Image 2.6 参考图仍走 `/files/upload` 拿到 uploaded 直链）。
+  另用现有百炼 Key 实测 getPolicy 200、临时上传成功拿到 `oss://…`（没有发起计费生成）。
+
+## v1.159.0 — 2026-12-19
+
+### 新：百炼再补两个图像模型 —— 可灵 v4 图像 + Vidu i2.5 FOS
+
+用户原话：「帮我接一下这个模型 kling/kling-v4-image-generation 百炼通道的」
+「还有这个 vidu/vidu-i2.5-fos_reference2image」。
+
+两条都走与百炼可灵 v3 同一条异步路径（`/api/v1/services/aigc/image-generation/generation`
++ `X-DashScope-Async: enable` → `/api/v1/tasks/{id}` → `output.choices[].message.content[].image`），
+在 `dashscopeImageProfile` 按模型 ID 分流，**不照抄 v3 的 parameters**：
+
+- **可灵 v4**：`resolution` 只有 `2k` / `4k` / `8k`（v4 不收 1k，旧节点/视频档会折到 2k 起）；
+  `aspect_ratio` 是 `auto` + 2:3 / 3:2 / 3:4 / 4:3 / 1:1 / 9:16 / 16:9 / 21:9 九档（默认 auto）；
+  单图 `result_type:'single'` 走 `n` 1–9，**关联组图**走 `result_type:'series'` +
+  `series_amount`（2–10 或 `auto`，此时不发 n）。参考图与官方主体合计 ≤10、只收公网直链；
+  画布只开参考图，不开 `element_list`。`imageProfile` 下发高级设置：
+  「生成类型」（单图/关联组图）与「组图张数」（auto / 2–10，默认 4）。
+- **Vidu i2.5 FOS**：`size:'宽*高'`（或 `auto`）替代 resolution / aspect_ratio；
+  画布「1K/2K/4K × 比例」由 `viduI25ImageSize` 折成合法像素（宽高都是 16 的倍数、最长边 ≤3840、
+  比例 1:3–3:1、总像素 655360–8294400；越界按平方根缩放）。`n` 1–10；
+  `quality`（auto/Lite/Std/Pro/Prime/Ultra）、`output_format`（png/jpeg/webp）、
+  `background`（auto/opaque/transparent）进高级设置；参考图最多 16 张（只收公网直链）。
+
+界面：`ChannelImageProfile` 新增 `backgrounds` / `defaultBackground` / `advancedParams`
+（后者与 vendor 的 advancedParams 同形，值回到 `/generate-image` body 顶层）；`imageEntry`
+从此只要 profile 给了 quality / complexity / background / outputFormats 词表就都出下拉
+（以前只在 fixedCount 模型上出，Vidu 不是固定单张）。两条都在
+「+ 阿里云百炼（DashScope）」预设里预置，模型提示补上两条（`test-canvas-model-hints` 可查）。
+
+价格只写 `priceNote`（可灵 v4 ¥0.025/积分、Vidu ¥0.03125/积分，按实际积分以账单为准）——
+不知道每张消耗多少积分，不给 `cost`，spend 账本照旧记 `estimatedCny:null`。
+
+回归：typecheck 0 错；`test-cloud-channels-dashscope` 67 → 94 项全绿
+（新增 imageProfile / 请求体 / 组图与夹取 / 自动画幅 / Vidu 尺寸约束矩阵 / 本机参考图 422 /
+公网参考图进 content / 画布条目与模型提示）；`test-cloud-channels` 339、`test-cloud-generation` 41、
+`test-canvas-cloud-generation` 26、`test-canvas-model-hints` 41、`test-canvas-pages` 113 全绿。
+
+## v1.158.0 — 2026-12-19
+
+### 新：多个 MiniMax H3 ComfyUI 模型补上更高分辨率档位
+
+用户原话：「真真这个网站好几个h3模型都加上了更高的分辨率」。
+按真真价格接口 `/api/pricing` 的 `price_table` 实际档位（2026-12-19 查）补齐：
+
+- `minimax-h3-comfyui-max`：多 `1536p`（`2k` 上一版已加）→ 9 档；
+- `minimax-h3-comfyui-max-10020`（WF漫剧）：多 `1080p` → 5 档；
+- `minimax-h3-comfyui-max-10021`（JY特调）：多 `1080p` / `1088p` / `1440p` / `2k` → 8 档；
+- `minimax-h3-comfyui-digital-human`：补 `480p` / `768p` / `1088p` / `1536p`
+  （原只有 608p/672p）→ 6 档；
+- 武戏 / 文戏 / 角色替换的价格表没有更高档位，未动。
+- 设置页「+ ZZAI 真真AI」预设备注与 `使用说明.md` 档位表同步。
+- 回归：typecheck 0 错；`test-cloud-channels` 339 全绿（新增 H3 更高档位断言 +
+  WF漫剧 1080p / JY特调 2k / 数字人 1536p 的原样发送断言）。
+
+## v1.157.0 — 2026-12-19
+
+### 新：MiniMax H3 通用档（`minimax-h3-comfyui-max`）支持 2k 分辨率
+
+用户原话：「minimax-h3-comfyui-max这个模型支持新的分辨率了，2k的」。
+
+- `ZZAI_H3_PROFILES['minimax-h3-comfyui-max'].resolutions` 追加 `2k`（原有 7 档保留）：
+  画布视频节点的档位下拉多出「2k」；提交时 `closestVideoResolution` 原样写进
+  `metadata.resolution: "2k"`（小写词表，不会被折回 480p 或 1440p）。
+  免费探针确认 2k 被端点接受（非法值才回 `invalid_parameter`）。
+- 同步设置页「+ ZZAI 真真AI」预设提示（通用档最高 2k）与 `使用说明.md` 的档位表。
+- 回归：typecheck 0 错；`test-cloud-channels` 337 全绿（新增「-max 参数表含 2k 共 8 档」、
+  真 dispatch `resolution:2k → metadata.resolution:2k`、纯函数请求体 3 条断言）。
+
+## v1.156.0 — 2026-12-19
+
+### 新：ZZAI 真真 VOSR2 4K 图片超分（`vosr2-image-upscale`）
+
+用户原话：**「帮我接一下真真网站的vosr2-image-upscale这个模型」**；模型页
+https://www.zzai.app/en/models/vosr2-image-upscale （¥0.10/次）。
+
+- 契约照上游 ComfyUI_Seedance 的 VOSR2ImageUpscale 节点：只收**恰好 1 张**源图，
+  `POST /v1/image/generations { model, images:[公网直链] }` → 顶层 TaskDto →
+  `GET /v1/image/generations/{id}` 轮询到终态，输出固定 4K（实测样例 4096×2304 PNG）。
+  **不收提示词**，也没有档位 / 宽高比 / n / quality / metadata —— 请求体只发 model + images；
+  「生成数量」> 1 也只提交一次（一个任务固定 1 张，按次计费）。
+- 画布侧：`ChannelImageProfile` 新增 `upscaler` 语义（固定 4K / auto 画幅 / maxImages 1 /
+  fixedCount / 参考价 ¥0.10）；模型条目默认落在「4K 图片超分（1 张源图）」特殊功能，
+  text-to-image / image-to-image 两档保留给「普通生成（自动）」（vendor 只把这两档当自动），
+  空提示词可生成；`supportedReferenceTypes` 只留 image。host 没连图 422
+  `CHANNEL_SOURCE_IMAGE_REQUIRED`，连多张 422 `CHANNEL_SINGLE_IMAGE_ONLY`，都不发 POST。
+- 预设与说明同步：设置页「+ ZZAI 真真AI」预设加上该模型（显示名「VOSR2 4K 图片超分」）；
+  模型选择器加一句说明，并排在通用「超分」视频规则之前；`canvas_control models` 里该模型来自
+  「ZZAI 真真AI（自配通道）」。
+- 验证：typecheck 0 错；test-cloud-channels 335、test-canvas-model-hints 41、
+  test-cloud-generation 41、test-cloud-channels-dashscope 67、test-cloud-channels-midjourney 62、
+  test-cloud-channels-ecloud 55、test-cloud-channels-wan3 51、test-canvas-cloud-generation 26、
+  test-canvas-generation-refetch 24、test-canvas-generation 65、test-canvas-video-references 38、
+  test-canvas-task-queue 109、smoke-contract 60、test-canvas-pages 113、test-canvas-ui-services 75 全绿。
+
 ## v1.155.0 — 2026-12-18
 
 ### 修：「进入全景」球面预览恢复可用（three.js 不再替身）
