@@ -6,6 +6,36 @@
 > 对不上的（v1.70–v1.76 调色面板迭代、v1.82–v1.83 整页扩图）按批次合并并保留日期，
 > 不再写「未发布」这种既不是版本也不是日期的标题。
 
+## v1.159.2 — 2026-12-19
+
+### 修：下载设置里的路径改不了 —— DSH 版直接把绝对路径做成可编辑输入框
+
+用户原话：「下载设置内的路径修改不了」「是画布插件的哈」。
+现场：设置 → 项目与数据 → 下载设置只有 vendor 的「选择文件夹」，点了永远显示「已取消选择。」。
+根因：vendor 调 `POST /media-download/settings/directory`，DSH 版没有原生文件夹选择器，host 一直回
+`{status:'cancelled'}`；而 host 其实早就有 `PATCH /media-download/settings {directory}`，此前只在接口 / 命令行可用。
+
+- **新的原生 DOM 面板** `src/canvas-ui/canvas/CanvasDownloadSettingsPanel.ts`（`bootstrap.ts` 的
+  `__FISHERAI_MOUNT_DOWNLOAD_SETTINGS__` 改挂它，不再挂 vendor 那个只会取消的 mount）：
+  - 「当前下载目录」只读展示（保留 `data-fisherai-download-directory` 取证钩子）；下面「修改下载目录」
+    换成**可编辑输入框 + 「保存路径」**，回车同效；
+  - 保存走 `PATCH /media-download/settings {directory}`，**立即生效**（下一次下载就写新目录）；
+    保留「打开目录」「恢复默认目录」与「每次询问」开关；
+  - 支持 `D:\Downloads`、UNC、Windows 资源管理器「复制文件地址」带出来的成对引号；空 / 相对路径
+    前端直接提示「请填写完整绝对路径」，不假装成功，也不把草稿吞掉；
+  - 文案照实：DSH 版没有系统保存对话框，「每次询问」开启后点下载会失败并提示关闭这个开关
+    （开关原有的拦截语义没变，只是从假提示改成真话）；
+  - 保存 / 恢复默认成功后派发 `fisherai:download-settings-changed`，设置页上方「导出目录」
+    摘要立即换成新路径（以前要关掉设置页重开才更新）。
+- **host 校验补齐**（`mediaDownloadRouter.ts`）：先 trim / 去成对引号，再在**原始输入**上判绝对路径
+  （空 / 相对 → 422 `DOWNLOAD_DIRECTORY_INVALID`；以前先 `resolve` 再判 `isAbsolute` 恒为真，
+  相对路径会被悄悄拼到 host 的 cwd）；已存在但不是目录 → 422 `DOWNLOAD_DIRECTORY_NOT_DIRECTORY`。
+  不存在的绝对目录仍可保存、首次下载时 `mkdir`；旧 `POST settings/directory → {status:'cancelled'}` 保留。
+- 回归：新增 `test:download-settings`（57 项：host 校验 + 真下载落到新目录 + jsdom 设置页
+  「输入 → 保存 → 面板 / 摘要 / host 一致 → 下次下载落新目录 → 恢复默认」）。typecheck src 0 错；
+  `smoke-contract` 60、`test-canvas-ui-services` 75、`test-canvas-data-dir` 66、`test-canvas-pages` 113、
+  `test-project-archive` 103 全绿。文档同步 `docs/canvas-ui-shadcn.md` 与 `使用说明.md`。
+
 ## v1.159.1 — 2026-12-19
 
 ### 修：百炼可灵 v4 / Vidu i2.5 的本机参考图 422 —— 改走百炼免费临时上传（oss://）

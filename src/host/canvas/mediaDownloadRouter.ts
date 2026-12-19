@@ -16,8 +16,9 @@
  *
  * 本插件的语义（与上游的差异，都是刻意的）：
  *   1. 默认下载目录 = <画布数据目录>/downloads（可用 PATCH {directory} 改；见 README）。
- *   2. 没有原生「选择文件夹」对话框：POST /settings/directory 一律回 {status:'cancelled'}，
- *      设置页会显示「已取消」，不会假装成功。想换目录就走 PATCH directory（agent/命令行可用）。
+ *   2. 没有原生「选择文件夹」对话框：POST /settings/directory 一律回 {status:'cancelled'}。
+ *      v1.159.2 起设置页换成插件自己的「下载设置」面板，直接编辑绝对路径并走 PATCH directory
+ *      （立即生效）；POST 的旧语义保留给上游 vendor 客户端，不假装选择成功。
  *   3. askEachTime（每次询问保存位置）= 系统保存框，DSH 版没有。开启时 save 会明确回
  *      DOWNLOAD_DIALOG_UNSUPPORTED，让用户看到「关掉这个开关」而不是静默变行为。
  *   4. 素材来源只接受：本插件媒体 URL（读盘）/ http(s) / data:。任意本机路径一律 422 ——
@@ -58,6 +59,22 @@ const DEFAULT_SETTINGS: DownloadSettings = { directory: null, askEachTime: false
 
 function settingsPath(dataDir: string): string {
   return join(dataDir, 'downloads.json');
+}
+
+/**
+ * v1.159.2：用户在下载设置里直接编辑路径（不再只有 DSH 里恒取消的「选择文件夹」）。
+ * 先去掉首尾空白与成对引号（Windows 资源管理器「复制文件地址」会带引号），再交给 isAbsolute 裁决。
+ */
+function cleanDownloadDirectoryInput(value: string): string {
+  let raw = value.trim();
+  if (raw.length >= 2) {
+    const first = raw[0];
+    const last = raw[raw.length - 1];
+    if ((first === '"' && last === '"') || (first === "'" && last === "'")) {
+      raw = raw.slice(1, -1).trim();
+    }
+  }
+  return raw;
 }
 
 export function defaultDownloadDirectory(dataDir: string): string {
@@ -408,9 +425,27 @@ export async function handleMediaDownloadApi(input: {
       if (typeof body.askEachTime === 'boolean') next.askEachTime = body.askEachTime;
       if (body.directory === null) next.directory = null;
       else if (typeof body.directory === 'string') {
-        const candidate = resolve(body.directory);
-        if (!isAbsolute(candidate)) {
+        // 必须先在原始输入上判绝对路径：resolve('相对目录') 会悄悄拼到 host 的 cwd 下面，
+        // 以前那句 `!isAbsolute(resolve(...))` 永远为假，等于什么路径都收。
+        const raw = cleanDownloadDirectoryInput(body.directory);
+        if (!raw || !isAbsolute(raw)) {
           sendJson(res, 422, { error: '下载目录必须是绝对路径。', code: 'DOWNLOAD_DIRECTORY_INVALID' });
+          return true;
+        }
+        const candidate = resolve(raw);
+        try {
+          if (existsSync(candidate) && !statSync(candidate).isDirectory()) {
+            sendJson(res, 422, {
+              error: '下载目录指向的是一个文件，请填写文件夹路径。',
+              code: 'DOWNLOAD_DIRECTORY_NOT_DIRECTORY',
+            });
+            return true;
+          }
+        } catch {
+          sendJson(res, 422, {
+            error: '无法读取下载目录，请检查路径与访问权限。',
+            code: 'DOWNLOAD_DIRECTORY_INVALID',
+          });
           return true;
         }
         next.directory = candidate;

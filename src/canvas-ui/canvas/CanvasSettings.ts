@@ -119,21 +119,105 @@ export async function fetchDataDir(): Promise<DataDirInfo | null> {
   }
 }
 
+function toDownloadSettings(data: Record<string, unknown>): DownloadSettings {
+  return {
+    directory: String(data.directory ?? ''),
+    defaultDirectory: String(data.defaultDirectory ?? ''),
+    customDirectory: data.customDirectory === true,
+    askEachTime: data.askEachTime === true,
+    directoryAvailable: data.directoryAvailable !== false,
+  };
+}
+
 export async function fetchDownloadSettings(): Promise<DownloadSettings | null> {
   try {
     const response = await fetch(`${SETTINGS_API}/media-download/settings`);
     const data = await readJson(response);
     if (!response.ok) return null;
-    return {
-      directory: String(data.directory ?? ''),
-      defaultDirectory: String(data.defaultDirectory ?? ''),
-      customDirectory: data.customDirectory === true,
-      askEachTime: data.askEachTime === true,
-      directoryAvailable: data.directoryAvailable !== false,
-    };
+    return toDownloadSettings(data);
   } catch {
     return null;
   }
+}
+
+/** 去掉首尾空白，以及 Windows「复制文件地址」带出来的成对引号。 */
+export function cleanDownloadDirectoryInput(directory: string): string {
+  let value = String(directory ?? '').trim();
+  if (value.length >= 2) {
+    const first = value[0];
+    const last = value[value.length - 1];
+    if ((first === '"' && last === '"') || (first === "'" && last === "'")) {
+      value = value.slice(1, -1).trim();
+    }
+  }
+  return value;
+}
+
+/** 前端预检：只接受完整绝对路径（盘符 / UNC / 以斜杠开头）。真正的裁决仍在 host。 */
+export function isAbsoluteDownloadPath(directory: string): boolean {
+  const value = cleanDownloadDirectoryInput(directory);
+  return /^[a-zA-Z]:[\\/]/.test(value) || /^\\\\[^\\/]+[\\/][^\\/]+/.test(value) || value.startsWith('/');
+}
+
+async function mutateDownloadSettings(
+  path: string,
+  init: RequestInit,
+  fallbackError: string,
+): Promise<DownloadSettings> {
+  let response: Response;
+  try {
+    response = await fetch(`${SETTINGS_API}${path}`, init);
+  } catch {
+    throw new Error(`${fallbackError}：请求没发出去，请确认 DSH 仍在运行。`);
+  }
+  const data = await readJson(response);
+  if (!response.ok) {
+    throw new Error(
+      typeof data.error === 'string' && data.error ? data.error : `${fallbackError}（HTTP ${response.status}）`,
+    );
+  }
+  return toDownloadSettings(data);
+}
+
+/**
+ * 修改下载目录（v1.159.2）。
+ *
+ * DSH 版没有原生文件夹选择器，vendor 设置卡的「选择文件夹」在这里永远只会返回
+ * cancelled。下载设置面板改为直接编辑路径，保存走 host 已有的
+ * PATCH /media-download/settings {directory}（立即生效，写盘与校验都在 host）。
+ */
+export async function saveDownloadDirectory(directory: string): Promise<DownloadSettings> {
+  const value = cleanDownloadDirectoryInput(directory);
+  if (!value) throw new Error('请填写下载目录的完整绝对路径。');
+  return mutateDownloadSettings(
+    '/media-download/settings',
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ directory: value }),
+    },
+    '保存下载目录失败',
+  );
+}
+
+export async function resetDownloadDirectory(): Promise<DownloadSettings> {
+  return mutateDownloadSettings(
+    '/media-download/settings/directory',
+    { method: 'DELETE' },
+    '恢复默认下载目录失败',
+  );
+}
+
+export async function setDownloadAskEachTime(enabled: boolean): Promise<DownloadSettings> {
+  return mutateDownloadSettings(
+    '/media-download/settings',
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ askEachTime: enabled }),
+    },
+    '保存下载设置失败',
+  );
 }
 
 /** 让 host 在资源管理器里打开导出目录（与素材「下载」共用一条设置）。 */

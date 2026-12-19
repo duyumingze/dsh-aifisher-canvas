@@ -327,6 +327,27 @@ file input —— 导完有没有成功、素材带没带过来、文件存到�
 不为项目导出另开一份设置：用户只需要理解「下载/导出的东西都落到这一个目录」。
 边界：只收绝对路径；不许指进 `<画布数据目录>/media/**`（会和素材混在一起）；同名不覆盖（`名字 (2).fisherai`）。
 
+**下载设置面板（v1.159.2）**：DSH 版没有原生文件夹选择器，vendor 的「选择文件夹」走
+`POST /media-download/settings/directory` 在这里恒回 `cancelled`，所以这条路径以前在设置页里改不了。
+现在 `bootstrap.ts` 的 `__FISHERAI_MOUNT_DOWNLOAD_SETTINGS__` 改挂插件自己的原生 DOM 面板
+（`src/canvas-ui/canvas/CanvasDownloadSettingsPanel.ts`），数据面在 `CanvasSettings.ts`：
+
+| 项 | 契约 |
+|---|---|
+| 面板根 | `[data-fisherai-download-settings="panel"]`，带 `data-fisherai-download-custom="true\|false"` / `data-fisherai-download-available`；`aria-busy` |
+| 当前目录（只读读数） | `[data-fisherai-download-directory]`；默认目录 `[data-fisherai-download-default]`；状态 `[data-fisherai-download-status]` |
+| 编辑路径 | 输入框 `aria-label="下载目录路径"` + `[data-fisherai-download-directory-input]`；保存按钮 `aria-label="保存下载目录"` + `[data-fisherai-download-directory-save]`（回车同效）→ `PATCH /media-download/settings {directory}`（立即生效） |
+| 打开 / 恢复默认 | `aria-label="打开下载目录"` + `[data-fisherai-download-directory-open]`；`aria-label="恢复默认下载目录"` + `[data-fisherai-download-directory-reset]` → `DELETE /media-download/settings/directory` |
+| 每次询问 | `[data-fisherai-download-ask-each-time]`（文案照实：DSH 没有系统保存框，开启后下载会要求关闭） |
+| 提示 | `[data-fisherai-download-notice="ok\|error\|info\|none"]`，错误时 `role="alert"` |
+| 保存后联动 | 成功保存 / 恢复默认派发 `fisherai:download-settings-changed`，设置页摘要行「导出目录」重新 `GET` 并立即更新 |
+
+host 的 `PATCH directory` 会先 trim 并去掉成对引号（Windows「复制文件地址」带引号也能直接粘贴），
+**在原始输入上**判绝对路径（空 / 相对 → 422 `DOWNLOAD_DIRECTORY_INVALID`），已存在但不是目录 →
+422 `DOWNLOAD_DIRECTORY_NOT_DIRECTORY`。不存在的绝对目录仍先保存，首次下载时 `mkdir`。
+旧接口 `POST settings/directory → {status:'cancelled'}` 原样保留（不给上游 vendor 客户端假装成功）。
+回归：`test:download-settings`（host 校验 + 下载真落到新目录 + jsdom 面板全流程）。
+
 **已知取舍**：导入 = **新建一个项目**（永不覆盖现有项目），所以不会误伤；代价是同一个备份导两次会有
 两个副本。切到新项目前不强制保存当前项目（vendor 自己的「退出项目」也不保存，只有 5s 自动保存兜底）——
 想稳妥就先 Ctrl+S。

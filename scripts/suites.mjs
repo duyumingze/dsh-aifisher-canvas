@@ -84,6 +84,7 @@ export const SUITES = [
   { file: 'scripts/test-canvas-last-model.mjs' },
   { file: 'scripts/test-project-archive.mjs' },
   { file: 'scripts/test-canvas-data-dir.mjs' },
+  { file: 'scripts/test-canvas-download-settings.mjs', note: 'v1.159.2 下载设置：路径可编辑、校验、保存即时生效（画布内 + host）' },
   { file: 'scripts/test-canvas-task-queue.mjs' },
   { file: 'scripts/test-canvas-pages.mjs', note: 'v1.84 页面层（项目库 / 设置）' },
   { file: 'scripts/test-canvas-skin.mjs', note: 'v1.81 皮肤 + v1.88 生成中噪波点阵（此前没进清单）' },

@@ -285,6 +285,20 @@ export function CanvasSettingsPage(react: Runtime, props: CanvasSettingsPageProp
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, pageKey]);
 
+  /**
+   * v1.159.2：页内「下载设置」面板保存或恢复目录后派发事件，上方「导出目录」那一行
+   * 立刻换成新路径（以前 vendor 面板改完，摘要要关掉设置页重开才会更新）。
+   */
+  react.useEffect(() => {
+    if (!open) return;
+    const onDownloadSettingsChanged = () => {
+      void reload();
+    };
+    window.addEventListener('fisherai:download-settings-changed', onDownloadSettingsChanged);
+    return () =>
+      window.removeEventListener('fisherai:download-settings-changed', onDownloadSettingsChanged);
+  }, [open, reload]);
+
   /** 并发生成数（v1.90）：设置页与画布应用共用 localStorage 里的同一个键。 */
   react.useEffect(() => subscribeGenerationConcurrency(() => setConcurrency(readGenerationConcurrency())), []);
   react.useEffect(() => {
@@ -1403,7 +1417,7 @@ export function CanvasSettingsPage(react: Runtime, props: CanvasSettingsPageProp
     visible(title, hint) &&
     h(
       'div',
-      { className: 'afs-row', key },
+      { className: 'afs-row', key, 'data-fisherai-settings-row': key },
       h(
         'div',
         { className: 'afs-row-main' },

@@ -117,7 +117,9 @@ import { installPromptExpand } from '../../../vendor/aifisher/src/stable/prompt/
 import { installPromptAssistant } from '../../../vendor/aifisher/src/stable/prompt/promptAssistant';
 import { installProjectDashboardChrome } from '../../../vendor/aifisher/src/stable/navigation/projectDashboardChrome';
 import { installMediaDownloadFileName } from '../../../vendor/aifisher/src/stable/media/mediaDownloadFileName';
-import { mountMediaDownloadSettings } from '../../../vendor/aifisher/src/stable/media/mediaDownloadSettings';
+// v1.159.2：下载设置改成插件自己的面板（可编辑绝对路径）。vendor 的 mount 只有「选择文件夹」，
+// 它调用的 POST /settings/directory 在 DSH 里恒回 cancelled —— 见 CanvasDownloadSettingsPanel.ts。
+import { mountCanvasDownloadSettingsPanel } from '../../canvas-ui/canvas/CanvasDownloadSettingsPanel';
 import { mountLocalRuntimeSettings } from '../../../vendor/aifisher/src/stable/local/localRuntimeSettings';
 import { mountSourceSettings } from '../../../vendor/aifisher/src/stable/generation/sourceSettings';
 import { createSourceSettingsClient } from '../../../vendor/aifisher/src/stable/generation/sourceSettingsClient';
@@ -399,7 +401,7 @@ function installCanvasSettingsHosts(): { dispose: () => void } {
     ),
   );
   holder.__FISHERAI_MOUNT_DOWNLOAD_SETTINGS__ = guardedMount('下载目录', (host) =>
-    mountMediaDownloadSettings(host, installMediaDownloadFileName()),
+    mountCanvasDownloadSettingsPanel(host),
   );
   /**
    * 检查更新（v1.98）：**不再**挂 vendor 的 `mountLocalUpdateSettings` ——
