@@ -6,6 +6,36 @@
 > 对不上的（v1.70–v1.76 调色面板迭代、v1.82–v1.83 整页扩图）按批次合并并保留日期，
 > 不再写「未发布」这种既不是版本也不是日期的标题。
 
+## v1.160.0 — 2026-12-20
+
+### 改：节点组连线不再过滤上游；单节点也能打组
+
+用户原话：「当图像节点之间有连线的时候会自动把前面连线的节点过滤，只保留尾端的图。
+这要改一下，改成节点组全部的图。还有设置一个单节点也能打组的功能。」
+「还有节点组选中后拉出输出端接入的时候也会过滤」。
+
+- **整组连线**（`src/client/canvas/groupLink.ts`）：`groupLinkParents()` 直接返回
+  `new Set(group.nodeIds)`，不再看 `parentIds`、不再判断组内有没有下游。组框右侧端口拖线、
+  选中节点按 `#` 搜组名、提示词里打 `#组名`、拖到空白画布再选「新建节点」这四条路共用同一份
+  父节点列表，所以它们都会带上整组。`connectMany` 仍按目标模型做兼容性 / 输入数校验（不支持或
+  已接满的节点会跳过），但不会再因为是上游节点而被过滤。不再需要按 Shift，浮层计数由
+  「N 末端」改成「N 个节点」，提示语 / tooltip 同步改掉。
+- **单节点打组**：`canvasGroups.ts` 的三处下限（`groupCanvasNodes`、从旧组拆出剩余成员、
+  `cleanupCanvasGroups`）与 `canvasSceneData.ts` 的分组框投影下限从 2 → 1；`canvasCommands.ts`
+  的 Ctrl+G 与 `canvasApplication.tsx` 的 `groupSelectedNodes` 也放行 1 个节点。
+  `canvasScene.tsx` 为未打组的单选节点渲染选择层，`canvasSelectionBounds.tsx` 的「打组」按钮
+  对单节点开放；单选时只露「打组」按钮，不显示拼图 / 排列 / 折叠和批量缩放手柄，也不画虚线框、
+  不拦截节点原有拖拽。建好的单节点组可以改名、解组、当节点组连线，保存 / 刷新不会被 cleanup
+  自动清掉。
+- 同步 `scripts/vendor-aifisher.mjs` 的 vendor 补丁（下次重新 vendor 不会丢），版本 v1.160.0，
+  lib 离线重建；`test-canvas-group-link` 49 项全绿（整组 a→b→c+leaf 四条线 / `#` / openAddNext，
+  以及单选工具条、打组、cleanup 保留、Ctrl+G）。文档同步 `README.md` / `使用说明.md`。
+- 回归：typecheck 0 错；`test-canvas-group-link` 49、`test-canvas-blender-keys` 35、
+  `test-canvas-stack` 43、`test-canvas-pages` 113 全绿；全量 76 套 4263 项通过，另 3 套是既有环境 /
+  测试自身问题（backend 写死旧 chunk hash、media-editing 本机没 ffmpeg、markdown 的 jsdom
+  没有 getClientRects / alert），与本次改动无关。`verify-live-canvas-bundle` PASS（服务的字节与磁盘一致）；
+  Chrome 真机 `verify-live-group-link` 47 项全绿（整组连线 + 单节点组）。
+
 ## v1.159.2 — 2026-12-19
 
 ### 修：下载设置里的路径改不了 —— DSH 版直接把绝对路径做成可编辑输入框

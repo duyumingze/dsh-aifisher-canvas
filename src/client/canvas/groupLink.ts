@@ -8,8 +8,7 @@
  * ## 两条入口，一套落线
  *
  *   1. **组框右侧的端口**：从组框右边那枚蓝色小圆点拖出一根虚线，松手落在某个节点上 →
- *      把该组里**没有下游的末端节点**接到这个节点（按住 Shift 拖 = 整组都接）。
- *      大组里末端节点就是「这条流水线最后出来的那几张」；全是叶子的锚图组就等于整组接上。
+ *      把该组里**全部节点**都接到这个节点（兼容的接上，不兼容的由 connectMany 跳过）。
  *   2. **`#` 快速链接**：画布上只选中一个节点时按 `#`，弹出组名搜索，输入组名回车 →
  *      同一个落点规则，不用拖。
  *
@@ -28,11 +27,11 @@
  *     （组 / 节点 / 选中结构）与 `.link(targetNodeId, parentIds)`（见 vendor 补丁 3.8ab）。
  *     这与切刀（knife.ts → `__FISHERAI_CANVAS_KNIFE__.cut`）、叠图是同一条分工线。
  *
- * ## 为什么「只接末端节点」
+ * ## 为什么「整组都接」
  *
- *   用户 2026-12-11 在「末端 / 全部 / 最后选中」三选里选了**末端**：一个节点组通常是一条流水线
- *   （例如「裁切 → 扩图」），整组接过去会把中间态也当成参考图；只接没有下游的那些，
- *   等于接「这条流水线最后出来的东西」。锚图组（每张图都是叶子）行为与「全部」完全一样。
+ *   v1.124 最初采用「只接末端节点」。用户 2026-12-20 明确要求改成「节点组全部的图」：
+ *   只要节点在组里，就都交给 `connectMany`（它仍会按目标节点的模型能力判断能不能接）。
+ *   所以这里不再看 `parentIds`、不再过滤上游节点，也不再需要按 Shift 切换「全部」。
  *
  * ## 已知边界
  *
@@ -110,7 +109,7 @@ export interface GroupLinkOutcome {
   connected: number;
   refused: number;
   groupLabel: string;
-  /** 这次打算接过去的父节点数（末端节点数；Shift 拖 = 组内全部）。 */
+  /** 这次打算接过去的父节点数（组内全部节点）。 */
   parentCount: number;
   targetTitle: string;
 }
@@ -166,8 +165,8 @@ export function readGroupLinkSnapshot(): GroupLinkSnapshot | null {
 /**
  * 组里的「末端节点」= 没有下游的成员。
  *
- * 判据只看**组内**的连线：`parentIds` 里出现过的成员就有下游。组外的下游不算 ——
- * 一个组接给外部节点之后，它依然应该能当输出口继续用。
+ * 旧版 v1.124–v1.159 的连线过滤用它；v1.160 起连线路径已改成整组都接，
+ * 这里只保留给回归 / 排查用，不要再从这里取节点组连线的父节点。
  */
 export function groupTerminalIds(
   memberIds: readonly string[],
@@ -185,14 +184,9 @@ export function groupTerminalIds(
   return [...members].filter((id) => !withChild.has(id));
 }
 
-/** 这次要接过去的父节点：默认末端；`all` = 组内全部成员。 */
-export function groupLinkParents(
-  group: GroupLinkGroup,
-  nodes: readonly GroupLinkNode[],
-  all = false,
-): string[] {
-  if (all) return [...new Set(group.nodeIds)];
-  return groupTerminalIds(group.nodeIds, nodes);
+/** 这次要接过去的父节点：节点组全部成员，不再按有没有下游做过滤。 */
+export function groupLinkParents(group: GroupLinkGroup): string[] {
+  return [...new Set(group.nodeIds)];
 }
 
 /**
@@ -231,7 +225,7 @@ function groupLabelOf(snapshot: GroupLinkSnapshot, groupId: string): string {
 }
 
 /**
- * 真正落线：把「组里末端节点」接到 `targetNodeId`。
+ * 真正落线：把「组里全部节点」接到 `targetNodeId`。
  *
  * 只调桥，不自己改数据 —— 连接模式（image-to-image / 首帧 / ComfyUI 槽位）由 vendor 的
  * `connectMany` 判定，与拖线完全同一条路径。
@@ -239,8 +233,6 @@ function groupLabelOf(snapshot: GroupLinkSnapshot, groupId: string): string {
 export function applyGroupLink(options: {
   groupId: string;
   targetNodeId: string;
-  /** true = 整组都接（Shift 拖）；默认只接末端。 */
-  all?: boolean;
 }): GroupLinkOutcome {
   const empty: GroupLinkOutcome = {
     ok: false,
@@ -269,7 +261,7 @@ export function applyGroupLink(options: {
       reason: 'same-group',
     };
   }
-  const parents = groupLinkParents({ ...group, nodeIds: members }, snapshot.nodes, Boolean(options.all));
+  const parents = groupLinkParents({ ...group, nodeIds: members });
   if (parents.length === 0) return { ...empty, groupLabel: label, targetTitle, reason: 'no-members' };
   // 已经接上了：再按一次 # 不该报「类型不兼容」。
   if (parents.every((parentId) => target.parentIds.includes(parentId))) {
@@ -477,7 +469,6 @@ let picker: PickerState | null = null;
 let dragging: {
   groupId: string;
   label: string;
-  all: boolean;
   startX: number;
   startY: number;
   overlay: HTMLDivElement | null;
@@ -539,7 +530,7 @@ function renderPickerList(): void {
     empty.className = 'af-gl-empty';
     empty.textContent = picker.snapshot.groups.length
       ? '没有匹配的节点组。'
-      : '这个项目还没有打过组：选中两个以上节点 → 「打组」，再回来按 # 。';
+      : '这个项目还没有打过组：选中节点 → 「打组」，再回来按 # 。';
     picker.list.appendChild(empty);
     return;
   }
@@ -554,8 +545,7 @@ function renderPickerList(): void {
     name.textContent = group.label || '(未命名组)';
     const count = document.createElement('span');
     count.className = 'af-gl-count';
-    const terminals = groupTerminalIds(group.nodeIds, picker?.snapshot.nodes ?? []);
-    count.textContent = `${terminals.length} 末端`;
+    count.textContent = `${new Set(group.nodeIds).size} 个节点`;
     item.append(name, count);
     item.addEventListener('pointerdown', (event) => event.preventDefault());
     item.addEventListener('click', () => {
@@ -717,7 +707,7 @@ function createPicker(
   hint.className = 'af-gl-hint';
   hint.textContent = options.inline
     ? '在提示词里接着打组名 · ↑↓ 选择 · Enter 接上并清掉 # · Esc 取消'
-    : '↑↓ 选择 · Enter 接上末端节点 · Esc 取消';
+    : '↑↓ 选择 · Enter 接上整组 · Esc 取消';
 
   if (options.inline) {
     // 行内模式：输入焦点留在提示词编辑器里，这里不再抢焦点。
@@ -795,7 +785,7 @@ function openPicker(): void {
     return;
   }
   if (snapshot.groups.length === 0) {
-    groupLinkToast('这个项目还没有打过组：选中两个以上节点 → 「打组」', 'error');
+    groupLinkToast('这个项目还没有打过组：选中节点 → 「打组」', 'error');
     return;
   }
   const targetNodeId = selected[0];
@@ -818,7 +808,7 @@ function openInlinePicker(editor: HTMLElement): void {
     return;
   }
   if (snapshot.groups.length === 0) {
-    groupLinkToast('这个项目还没有打过组：选中两个以上节点 → 「打组」', 'error');
+    groupLinkToast('这个项目还没有打过组：选中节点 → 「打组」', 'error');
     return;
   }
   const targetNodeId = targetNodeForEditor(editor);
@@ -960,7 +950,7 @@ function createPortButton(groupId: string, label: string): HTMLButtonElement {
   button.setAttribute(GROUP_OUTPUT_ATTRIBUTE, groupId);
   button.setAttribute('data-fisherai-group-output-label', label);
   button.setAttribute('aria-label', '从节点组连线');
-  button.title = '拖到节点上：把组里没有下游的末端节点接过去（按住 Shift 拖 = 整个组都接）';
+  button.title = '拖到节点上：把组里的全部节点接过去';
   // 观感直接对齐节点自带的输出端口（skin.ts 里 `[data-fisherai-connector-side]` 那一套）：
   // 20px 命中外圈、4px 内边距把颜色裁成 12px 圆点、深色 2px 描边 + 青色柔光。
   Object.assign(button.style, {
@@ -1287,7 +1277,6 @@ function onPointerDown(event: PointerEvent): void {
   dragging = {
     groupId,
     label,
-    all: event.shiftKey,
     startX: event.clientX,
     startY: event.clientY,
     overlay: null,
@@ -1313,7 +1302,7 @@ function onPointerMove(event: PointerEvent): void {
  * 松手在空画布上：弹 vendor 自己的「新建节点」菜单（与从节点端口拖出去一模一样），
  * 选完类型后 vendor 会把组里这批父节点批量连到新节点上。
  */
-function openAddNextMenu(groupId: string, clientX: number, clientY: number, all: boolean): boolean {
+function openAddNextMenu(groupId: string, clientX: number, clientY: number): boolean {
   const bridge = asBridge();
   if (!bridge?.openAddNext) return false;
   const snapshot = readGroupLinkSnapshot();
@@ -1321,7 +1310,7 @@ function openAddNextMenu(groupId: string, clientX: number, clientY: number, all:
   const group = snapshot.groups.find((candidate) => candidate.id === groupId);
   if (!group) return false;
   const members = group.nodeIds.filter((id) => snapshot.nodes.some((node) => node.id === id));
-  const parents = groupLinkParents({ ...group, nodeIds: members }, snapshot.nodes, all);
+  const parents = groupLinkParents({ ...group, nodeIds: members });
   if (parents.length === 0) return false;
   try {
     return bridge.openAddNext(parents, clientX, clientY) !== false;
@@ -1335,17 +1324,16 @@ function onPointerUp(event: PointerEvent): void {
   if (!current) return;
   const targetNodeId = current.targetNodeId ?? targetUnderPointer(event.clientX, event.clientY);
   const groupId = current.groupId;
-  const all = current.all;
   detachDragListeners();
   endDrag();
   updatePortProximity(event.clientX, event.clientY);
   if (!targetNodeId) {
     // 和节点端口一样：落在空白处就弹「新建节点」菜单，而不是干站着一句提示。
-    if (openAddNextMenu(groupId, event.clientX, event.clientY, all)) return;
+    if (openAddNextMenu(groupId, event.clientX, event.clientY)) return;
     groupLinkToast('没有落在节点上：拖到要接的节点卡片上再松手');
     return;
   }
-  const outcome = applyGroupLink({ groupId, targetNodeId, all });
+  const outcome = applyGroupLink({ groupId, targetNodeId });
   groupLinkToast(outcomeMessage(outcome), outcome.ok ? 'ok' : 'error');
 }
 

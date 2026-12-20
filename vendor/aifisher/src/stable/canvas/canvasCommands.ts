@@ -387,7 +387,7 @@ export function useCanvasCommands(
       }
       if (event.ctrlKey && key === 'g' && !event.shiftKey) {
         event.preventDefault();
-        if (selectedNodeIds.length > 1) groupSelectedNodes(selectedNodeIds);
+        if (selectedNodeIds.length > 0) groupSelectedNodes(selectedNodeIds);
         return;
       }
       if (key === 'l' && !event.ctrlKey && !event.metaKey && !event.altKey) {

@@ -4,14 +4,15 @@
  * 用户原话（2026-12-11）：「打完组后的节点组可以在右侧有一个端口可以拉出接到节点上。
  * 还可以通过特定的符号+组名字快速链接节点组」。
  *
- * jsdom 守得住「桥 / 末端节点 / 落线」，守不住**真实布局下端口点不点得到、拖出来的线跟不跟手、
+ * jsdom 守得住「桥 / 整组节点 / 落线」，守不住**真实布局下端口点不点得到、拖出来的线跟不跟手、
  * `#` 浮层会不会被指针事件挡住**。所以这里用 headless Chrome + CDP 打开正在跑的 DSH：
  *
  *   先建一个**临时项目**（两条组内链 + 组外目标，用完 DELETE 删掉，不碰用户的项目）
  *   → 项目库「打开画布」→ 跳过启动动画 → 显示所有节点
  *   → 组框右侧真的有端口
- *   → 选中一个组外节点 → 按 # → 输入组名 → 回车：目标节点多出「末端节点」那几条线
+ *   → 选中一个组外节点 → 按 # → 输入组名 → 回车：目标节点多出整组节点那四条线
  *   → 再从端口上**真鼠标拖**到另一个节点松手：又多了那几条线
+ *   → 只选中一个未打组节点：出现「打组」按钮，点一下真的生成单节点组
  *   → 截图 `group-link.png`，删掉临时项目，还原现场（模式回全部显示、清 localStorage 键）。
  *
  * 用法：node scripts/verify-live-group-link.mjs [baseUrl]
@@ -361,6 +362,18 @@ try {
   })()`);
   await sleep(1200);
 
+  // 新开的匿名浏览器里，任务队列和右侧会话栏都按默认展开，会盖住画布右半边的目标节点。
+  // 验收前先用它们自己的收起按钮让出画布（不改用户正在用的窗口，这是独立 profile）。
+  for (const label of ['收起任务队列', '收起会话栏']) {
+    await evaluate(`(() => {
+      const button = document.querySelector('[aria-label=${JSON.stringify(label)}]');
+      button?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+      return Boolean(button);
+    })()`);
+    await sleep(250);
+  }
+  await sleep(400);
+
   // ---------------------------------------------------------------- 1) 组框端口
   const port = await centerOf('[data-fisherai-group-output]');
   check('组框右侧渲染出端口（真布局里点得到）', Boolean(port), JSON.stringify(port));
@@ -398,7 +411,7 @@ try {
     const itemText = await evaluate(
       `document.querySelector('[data-fisherai-group-link-item]')?.textContent || ''`,
     );
-    check('列表里是那个组，并标出 2 个末端', /流水线组/.test(itemText) && /2 末端/.test(itemText), String(itemText));
+    check('列表里是那个组，并标出 4 个节点', /流水线组/.test(itemText) && /4 个节点/.test(itemText), String(itemText));
 
     await evaluate(`(() => {
       const input = document.querySelector('[data-fisherai-group-link-input]');
@@ -409,13 +422,11 @@ try {
     check('回车后浮层关掉', Boolean(closed));
 
     const linked = await waitFor(
-      `Boolean(
-        document.querySelector('.fisherai-canvas-edge[data-fisherai-edge-parent-id="gv-c"][data-fisherai-edge-child-id="gv-target"]') &&
-        document.querySelector('.fisherai-canvas-edge[data-fisherai-edge-parent-id="gv-leaf"][data-fisherai-edge-child-id="gv-target"]')
-      )`,
+      `['gv-a','gv-b','gv-c','gv-leaf'].every((id) =>
+        document.querySelector('.fisherai-canvas-edge[data-fisherai-edge-parent-id="' + id + '"][data-fisherai-edge-child-id="gv-target"]'))`,
       6000,
     );
-    check('# 链接后目标节点多出「末端节点」那两条线', Boolean(linked));
+    check('# 链接后目标节点多出整组 4 个节点的线', Boolean(linked));
     await shot('group-link-focus');
   }
 
@@ -459,13 +470,11 @@ try {
     check('拖线过程中画布上有预览线（跟手）', line === true);
     await page.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: target2.x, y: target2.y, button: 'left', buttons: 0, clickCount: 1 });
     const dragged = await waitFor(
-      `Boolean(
-        document.querySelector('.fisherai-canvas-edge[data-fisherai-edge-parent-id="gv-c"][data-fisherai-edge-child-id="gv-target2"]') &&
-        document.querySelector('.fisherai-canvas-edge[data-fisherai-edge-parent-id="gv-leaf"][data-fisherai-edge-child-id="gv-target2"]')
-      )`,
+      `['gv-a','gv-b','gv-c','gv-leaf'].every((id) =>
+        document.querySelector('.fisherai-canvas-edge[data-fisherai-edge-parent-id="' + id + '"][data-fisherai-edge-child-id="gv-target2"]'))`,
       6000,
     );
-    check('从端口真鼠标拖到节点上：末端节点接过去了', Boolean(dragged));
+    check('从端口真鼠标拖到节点上：整组 4 个节点接过去了', Boolean(dragged));
   }
 
   // ---------------------------------------------------------------- 4) 空画布松手 → 弹「新建节点」菜单
@@ -513,14 +522,12 @@ try {
     check('真的新建了一个节点并选中', Boolean(createdId), String(createdId));
     const wired = createdId
       ? await waitFor(
-          `Boolean(
-            document.querySelector('.fisherai-canvas-edge[data-fisherai-edge-parent-id="gv-c"][data-fisherai-edge-child-id=${JSON.stringify(createdId)}]') &&
-            document.querySelector('.fisherai-canvas-edge[data-fisherai-edge-parent-id="gv-leaf"][data-fisherai-edge-child-id=${JSON.stringify(createdId)}]')
-          )`,
+          `['gv-a','gv-b','gv-c','gv-leaf'].every((id) =>
+            document.querySelector('.fisherai-canvas-edge[data-fisherai-edge-parent-id="' + id + '"][data-fisherai-edge-child-id=${JSON.stringify(createdId)}]'))`,
           6000,
         )
       : false;
-    check('新节点被组里的末端节点连上了（c + leaf 两条线）', Boolean(wired));
+    check('新节点被组里整组 4 个节点连上了', Boolean(wired));
     await shot('group-link-new-node');
     // 点空白处把新建节点的选中态收掉（菜单已经关掉）。
     await evaluate(`(() => {
@@ -617,13 +624,11 @@ try {
         const gone = await waitFor(`!document.querySelector('[data-fisherai-group-link-popover]')`, 3000);
         check('回车后下拉收起', Boolean(gone));
         const wired = await waitFor(
-          `Boolean(
-            document.querySelector('.fisherai-canvas-edge[data-fisherai-edge-parent-id="gv-c"][data-fisherai-edge-child-id="gv-target4"]') &&
-            document.querySelector('.fisherai-canvas-edge[data-fisherai-edge-parent-id="gv-leaf"][data-fisherai-edge-child-id="gv-target4"]')
-          )`,
+          `['gv-a','gv-b','gv-c','gv-leaf'].every((id) =>
+            document.querySelector('.fisherai-canvas-edge[data-fisherai-edge-parent-id="' + id + '"][data-fisherai-edge-child-id="gv-target4"]'))`,
           6000,
         );
-        check('回车后末端节点接到这个节点（c + leaf）', Boolean(wired));
+        check('回车后整组 4 个节点接到这个节点', Boolean(wired));
         const textAfterPick = await evaluate(
           `document.querySelector('#canvas-viewport-content [data-node-id="gv-target4"] [contenteditable="true"]')?.innerText ?? ''`,
         );
@@ -637,7 +642,48 @@ try {
     }
   }
 
-  // ---------------------------------------------------------------- 6) 还原
+  // ---------------------------------------------------------------- 6) 单节点打组
+  const singleUi = await evaluate(`(() => {
+    const box = document.querySelector('[data-selection-bounding-box="true"]:not([data-fisherai-group-id])');
+    if (!box) return null;
+    return {
+      buttons: [...box.querySelectorAll('button')].map((button) => String(button.textContent || '').trim()),
+      handles: box.querySelectorAll('[data-fisherai-selection-resize-handle]').length,
+    };
+  })()`);
+  check(
+    '只选一个未打组节点：工具条只露出「打组」',
+    Array.isArray(singleUi?.buttons) &&
+      singleUi.buttons.length === 1 &&
+      singleUi.buttons[0] === '打组' &&
+      singleUi.handles === 0,
+    JSON.stringify(singleUi),
+  );
+  const singleClick = await evaluate(`(() => {
+    const box = document.querySelector('[data-selection-bounding-box="true"]:not([data-fisherai-group-id])');
+    const button = [...(box?.querySelectorAll('button') ?? [])]
+      .find((item) => String(item.textContent || '').trim() === '打组');
+    if (!button) return false;
+    button.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    return true;
+  })()`);
+  check('点一下单选的「打组」', singleClick === true);
+  const singleGrouped = await waitFor(
+    `Boolean(window.__FISHERAI_CANVAS_GROUP_LINK__?.snapshot().groups.some((group) =>
+      group.nodeIds.length === 1 && group.nodeIds[0] === 'gv-target4'))`,
+    4000,
+  );
+  check('单节点组真的建出来了', Boolean(singleGrouped));
+  await sleep(500);
+  check(
+    '单节点组框 / 解组入口出现',
+    await evaluate(`(() => {
+      const box = document.querySelector('[data-selection-bounding-box="true"] [data-fisherai-group-title]');
+      return Boolean(box && /解组/.test(box.parentElement?.textContent || ''));
+    })()`),
+  );
+
+  // ---------------------------------------------------------------- 7) 还原
   const report = await evaluate(`(() => {
     const mode = document.querySelector('[data-fisherai-edges-toggle]')?.getAttribute('data-fisherai-edges-toggle');
     return { mode: mode ?? null, toast: document.querySelector('[data-fisherai-group-link-toast]')?.textContent ?? '' };

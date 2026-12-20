@@ -3,17 +3,20 @@
  *
  * 用户 2026-12-11 原话：「打完组后的节点组可以在右侧有一个端口可以拉出接到节点上。
  * 还可以通过特定的符号+组名字快速链接节点组」。
- * 三选一里用户选了「只接末端节点」与「选中节点后按 # 弹组名搜索」，所以这里逐条验：
+ * 2026-12-20 用户又改了口径：「改成节点组全部的图」「单节点也能打组」，
+ * 所以这里逐条验：
  *
  *   A. **组框端口**：vendor 补丁 3.8ab 之后，组框右侧真的有 `[data-fisherai-group-output]`，
  *      而且带着组 id / 组名。
- *   B. **末端节点**：组里 a→b→c 加一张叶子 d，末端只能是 c 与 d（b 有下游、a 有下游）。
+ *   B. **整组节点**：组里 a→b→c 加一张叶子 d，四个都要接（不再只留 c 和 d）。
  *   C. **落线**：`applyGroupLink` 走 vendor 的 `__FISHERAI_CANVAS_GROUP_LINK__.link`，
- *      目标节点的 parentIds 真的多了那两条、`imageMode` 从 text-to-image 切成 image-to-image
+ *      目标节点的 parentIds 真的多了那四条、`imageMode` 从 text-to-image 切成 image-to-image
  *      （少这一步就是「线画上了但生成不用图」）；再点一次报「已经接上了」而不是「类型不兼容」。
  *   D. **# 快速链接**：选中一个节点 → 按 # → 浮层出现 → 输入组名回车 → 浮层关掉、
  *      目标节点的 parentIds 真的变了、底部有一条提示条。
- *   E. **边界**：把组接到自己的成员上报 same-group；Shift（all）＝整组都接。
+ *   E. **边界**：把组接到自己的成员上报 same-group；不按 Shift 也是整组都接。
+ *   F. **单节点打组**：只选一个节点时也露出「打组」按钮（不夹带拼图/排列/批量缩放），
+ *      点了能成组、不会被 cleanup 清掉；Ctrl+G 同样可用。
  *
  * 为什么要在**构建产物 + 真挂载**上验：端口是 vendor 渲染的、落线要经过 React 的 setNodes，
  * 纯逻辑单测会把「补丁没打上 / 桥没挂 / mode 没切」全漏掉。
@@ -44,7 +47,7 @@ async function waitFor(probe, timeoutMs = 8000) {
 const PROJECT_ID = 'proj-canvas-group-link';
 const GROUP_ID = 'group-pipeline';
 
-/** 组员：a → b → c（c 是末端）＋叶子 leaf（也是末端）；target 在组外。 */
+/** 组员：a → b → c（曾经只接末端 c）＋叶子 leaf；target 在组外。 */
 const node = (id, x, y, parentIds, extra = {}) => ({
   id,
   type: 'Image',
@@ -82,6 +85,8 @@ const host = await startHost();
       node('gl-target', 0, 600, []),
       node('gl-target2', 300, 600, []),
       node('gl-target3', 300, 900, []),
+      node('gl-single', 0, 1200, []),
+      node('gl-single2', 300, 1200, []),
     ],
     groups: [{ id: GROUP_ID, label: '流水线', nodeIds: members }],
     viewport: { x: 0, y: 0, zoom: 1 },
@@ -109,7 +114,9 @@ const pointer = (type, target, options) =>
 const selectNode = async (id) => {
   const frame = doc.querySelector(`#canvas-viewport-content [data-node-id="${id}"]`);
   pointer('pointerdown', frame, { button: 0, buttons: 1, clientX: 200, clientY: 200 });
-  pointer('pointerup', window, { button: 0, buttons: 0, clientX: 200, clientY: 200 });
+  // 落在节点上松手（冒泡到画布底盘）才会 endNodeDrag；旧写法丢在 window 上，
+  // jsdom 里 isDragging 会一直为 true，选择框上的工具条就被 `!isDragging` 藏掉。
+  pointer('pointerup', frame ?? window, { button: 0, buttons: 0, clientX: 200, clientY: 200 });
   await settle(220);
   return doc
     .querySelector(`#canvas-viewport-content [data-node-id="${id}"]`)
@@ -143,21 +150,19 @@ const selectNode = async (id) => {
   );
 }
 
-// ---------------------------------------------------------------- 2) 末端节点：只认组内没有下游的
+// ---------------------------------------------------------------- 2) 整组节点：不再过滤上游
 {
   const snapshot = canvasApp.readGroupLinkSnapshot();
-  const terminals = canvasApp.groupTerminalIds(members, snapshot.nodes);
+  const parents = canvasApp.groupLinkParents({
+    id: GROUP_ID,
+    label: '流水线',
+    nodeIds: members,
+  });
   check(
-    '末端节点 = c 与 leaf（a / b 在组内有下游）',
-    terminals.length === 2 && terminals.includes('gl-c') && terminals.includes('gl-leaf'),
-    JSON.stringify(terminals),
+    'groupLinkParents 返回整组 4 个（a / b 不再被过滤）',
+    parents.length === 4 && members.every((id) => parents.includes(id)),
+    JSON.stringify(parents),
   );
-  const all = canvasApp.groupLinkParents(
-    { id: GROUP_ID, label: '流水线', nodeIds: members },
-    snapshot.nodes,
-    true,
-  );
-  check('all=true（Shift 拖）时是整组 4 个', all.length === 4, JSON.stringify(all));
 }
 
 // ---------------------------------------------------------------- 3) 组名匹配
@@ -169,18 +174,18 @@ const selectNode = async (id) => {
   check('不匹配的查询回空', canvasApp.matchGroups(groups, '不存在').length === 0);
 }
 
-// ---------------------------------------------------------------- 4) 落线：末端 → 目标
+// ---------------------------------------------------------------- 4) 落线：整组 → 目标
 {
   const outcome = canvasApp.applyGroupLink({ groupId: GROUP_ID, targetNodeId: 'gl-target' });
   check(
-    'applyGroupLink 接上 2 个末端节点',
-    outcome.ok === true && outcome.connected === 2 && outcome.groupLabel === '流水线',
+    'applyGroupLink 接上整组 4 个节点',
+    outcome.ok === true && outcome.connected === 4 && outcome.groupLabel === '流水线',
     JSON.stringify(outcome),
   );
   const target = nodeById('gl-target');
   check(
-    '目标节点的 parentIds 真的多了 c 与 leaf',
-    target.parentIds.includes('gl-c') && target.parentIds.includes('gl-leaf'),
+    '目标节点的 parentIds 真的多了 a / b / c / leaf',
+    members.every((id) => target.parentIds.includes(id)),
     JSON.stringify(target.parentIds),
   );
   check(
@@ -189,10 +194,10 @@ const selectNode = async (id) => {
     String(target.imageMode),
   );
   const painted = await waitFor(
-    () => edgeOf('gl-c', 'gl-target') && edgeOf('gl-leaf', 'gl-target'),
+    () => members.every((id) => edgeOf(id, 'gl-target')),
     4000,
   );
-  check('画布上真的多出两条连线', Boolean(painted), String(Boolean(edgeOf('gl-c', 'gl-target'))));
+  check('画布上真的多出四条连线', Boolean(painted), JSON.stringify(members.map((id) => Boolean(edgeOf(id, 'gl-target')))));
 
   const again = canvasApp.applyGroupLink({ groupId: GROUP_ID, targetNodeId: 'gl-target' });
   check('再接一次报「已经接上了」（不是类型不兼容）', again.reason === 'already', JSON.stringify(again));
@@ -203,8 +208,8 @@ const selectNode = async (id) => {
   const sameGroup = canvasApp.applyGroupLink({ groupId: GROUP_ID, targetNodeId: 'gl-a' });
   check('把组接到自己的成员上会被拦住', sameGroup.reason === 'same-group', JSON.stringify(sameGroup));
 
-  const all = canvasApp.applyGroupLink({ groupId: GROUP_ID, targetNodeId: 'gl-target2', all: true });
-  check('all（Shift 拖）把整组 4 个都接上', all.ok === true && all.connected === 4, JSON.stringify(all));
+  const all = canvasApp.applyGroupLink({ groupId: GROUP_ID, targetNodeId: 'gl-target2' });
+  check('不按 Shift 也默认把整组 4 个都接上', all.ok === true && all.connected === 4, JSON.stringify(all));
   const target = nodeById('gl-target2');
   check(
     '整组接上后 parentIds 是 a/b/c/leaf',
@@ -230,7 +235,7 @@ const selectNode = async (id) => {
   await settle(120);
   const item = doc.querySelector(`[data-fisherai-group-link-item="${GROUP_ID}"]`);
   check('输入「流水」后列表里有那个组', Boolean(item), String(item?.textContent));
-  check('列表项写着末端节点数', /2 末端/.test(item?.textContent || ''), String(item?.textContent));
+  check('列表项写着整组节点数', /4 个节点/.test(item?.textContent || ''), String(item?.textContent));
 
   input.dispatchEvent(
     new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
@@ -241,14 +246,14 @@ const selectNode = async (id) => {
   await settle(300);
   const target = nodeById('gl-target3');
   check(
-    '# 链接把末端节点接到了目标节点',
-    target.parentIds.includes('gl-c') && target.parentIds.includes('gl-leaf'),
+    '# 链接把整组 4 个节点都接到了目标节点',
+    members.every((id) => target.parentIds.includes(id)),
     JSON.stringify(target.parentIds),
   );
   const toast = doc.querySelector('[data-fisherai-group-link-toast]');
   check(
     '底部提示条报告接了几个',
-    Boolean(toast) && /流水线/.test(toast.textContent || ''),
+    Boolean(toast) && /流水线/.test(toast.textContent || '') && /4 个节点/.test(toast.textContent || ''),
     String(toast?.textContent),
   );
 
@@ -262,7 +267,7 @@ const selectNode = async (id) => {
   check('桥上带 openAddNext（空画布松手弹菜单）', typeof bridge?.openAddNext === 'function');
 
   const before = canvasApp.readGroupLinkSnapshot().nodes.map((node) => node.id);
-  const opened = bridge.openAddNext(['gl-c', 'gl-leaf'], 600, 420);
+  const opened = bridge.openAddNext(members, 600, 420);
   check('openAddNext 打开分组菜单', opened === true, String(opened));
 
   const menu = await waitFor(() => doc.querySelector('[role="menu"]'), 3000);
@@ -279,13 +284,76 @@ const selectNode = async (id) => {
   const created = after.nodes.find((node) => !before.includes(node.id));
   check('选类型后真的新建了一个节点', Boolean(created), JSON.stringify(after.nodes.length));
   check(
-    '新节点被组里的末端节点连上了（父链 = c + leaf）',
-    Boolean(created) &&
-      created.parentIds.includes('gl-c') &&
-      created.parentIds.includes('gl-leaf'),
+    '新节点被整组 4 个节点连上了（父链 = a + b + c + leaf）',
+    Boolean(created) && members.every((id) => created.parentIds.includes(id)),
     JSON.stringify(created?.parentIds),
   );
   check('选完菜单关掉', !doc.querySelector('[role="menu"]'));
+}
+
+// ---------------------------------------------------------------- 7.5) 单节点也能打组
+{
+  const selected = await selectNode('gl-single');
+  check('只选中一个未打组节点', selected === 'true', String(selected));
+
+  const box = doc.querySelector(
+    '[data-selection-bounding-box="true"]:not([data-fisherai-group-id])',
+  );
+  check('单选未打组节点也出现选择框（用来挂打组按钮）', Boolean(box));
+  const buttons = [...(box?.querySelectorAll('button') ?? [])];
+  const groupButton = buttons.find((button) => String(button.textContent || '').trim() === '打组');
+  check(
+    '单选工具条只露出「打组」一个按钮（不夹带拼图 / 排列 / 折叠）',
+    buttons.length === 1 && Boolean(groupButton),
+    `${buttons.length} 个：[${buttons.map((button) => String(button.textContent || '').trim()).join(' / ')}]`,
+  );
+  check(
+    '单选时不显示批量缩放手柄',
+    !box?.querySelector('[data-fisherai-selection-resize-handle]'),
+  );
+
+  groupButton?.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  await settle(400);
+  const afterClick = canvasApp.readGroupLinkSnapshot();
+  const singleGroup = afterClick.groups.find(
+    (group) => group.nodeIds.length === 1 && group.nodeIds[0] === 'gl-single',
+  );
+  check('点「打组」后单节点组建出来了', Boolean(singleGroup), JSON.stringify(afterClick.groups));
+  await settle(700);
+  check(
+    '单节点组不会被 cleanupInvalidGroups 清掉',
+    canvasApp
+      .readGroupLinkSnapshot()
+      .groups.some((group) => group.nodeIds.length === 1 && group.nodeIds[0] === 'gl-single'),
+  );
+  const groupBox = doc.querySelector(
+    `[data-selection-bounding-box="true"][data-fisherai-group-id="${singleGroup?.id}"]`,
+  );
+  check(
+    '单节点组框 / 解组入口也正常渲染',
+    Boolean(groupBox) && /解组/.test(groupBox?.textContent || ''),
+    groupBox?.textContent || '',
+  );
+
+  await selectNode('gl-single2');
+  doc.dispatchEvent(
+    new window.KeyboardEvent('keydown', {
+      key: 'g',
+      code: 'KeyG',
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    }),
+  );
+  await settle(400);
+  const afterShortcut = canvasApp.readGroupLinkSnapshot();
+  check(
+    'Ctrl+G 也能给第二个单节点打组',
+    afterShortcut.groups.some(
+      (group) => group.nodeIds.length === 1 && group.nodeIds[0] === 'gl-single2',
+    ),
+    JSON.stringify(afterShortcut.groups),
+  );
 }
 
 // ---------------------------------------------------------------- 8) 拆卸

@@ -820,7 +820,7 @@ export function CanvasApplication(React: Runtime, dependencies: Dependencies) {
       handleSaveWorkflow: saveManually,
       focusOnNodes,
       groupSelectedNodes: (ke: string[]) => {
-        if (ke.length > 1) {
+        if (ke.length > 0) {
           groupNodes(ke, nodes, setNodes);
         }
       },

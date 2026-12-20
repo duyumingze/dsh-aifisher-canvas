@@ -133,7 +133,8 @@ export function CanvasSelectionBounds(React: Runtime, props: Props, measure: Nod
   const width = right - left,
     height = bottom - top,
     isGroup = !!group,
-    canGroup = selectedNodes.length > 1 && !isGroup,
+    singleUngrouped = selectedNodes.length === 1 && !isGroup,
+    canGroup = !isGroup,
     controlScale = Math.min(1 / viewport.zoom, 1.5),
     accent = '#3b82f6',
     borderColor = isSelected ? accent : '#444';
@@ -150,7 +151,6 @@ export function CanvasSelectionBounds(React: Runtime, props: Props, measure: Nod
   };
   if (
     !frames.length ||
-    (frames.length === 1 && !group) ||
     ![left, top, width, height, controlScale].every(Number.isFinite)
   )
     return null;
@@ -164,7 +164,12 @@ export function CanvasSelectionBounds(React: Runtime, props: Props, measure: Nod
         top: top,
         width: width,
         height: height,
-        border: isGroup ? `2px solid ${borderColor}` : `2px dashed ${borderColor}`,
+        border: singleUngrouped
+          ? 'none'
+          : isGroup
+            ? `2px solid ${borderColor}`
+            : `2px dashed ${borderColor}`,
+        pointerEvents: singleUngrouped ? 'none' : 'auto',
         borderRadius: '12px',
         backgroundColor: isGroup
           ? isSelected
@@ -179,7 +184,7 @@ export function CanvasSelectionBounds(React: Runtime, props: Props, measure: Nod
         }
       }}
     >
-      {!isGroup &&
+      {!isGroup && selectedNodes.length > 1 &&
         [
           { pos: 'top-left', cursor: 'nw-resize', top: -4, left: -4 },
           {
@@ -414,7 +419,7 @@ export function CanvasSelectionBounds(React: Runtime, props: Props, measure: Nod
               {'折叠'}
             </button>
           )}
-          {onCreateCollage && (
+          {!singleUngrouped && onCreateCollage && (
             <button
               onClick={onCreateCollage}
               className={
@@ -437,6 +442,7 @@ export function CanvasSelectionBounds(React: Runtime, props: Props, measure: Nod
               {'拼图'}
             </button>
           )}
+          {!singleUngrouped && (
           <div className={'relative flex items-center'}>
             <button
               onClick={() => {
@@ -462,6 +468,7 @@ export function CanvasSelectionBounds(React: Runtime, props: Props, measure: Nod
               {showGridSlider ? `列数: ${gridColumns}` : '排列'}
             </button>
           </div>
+          )}
           <button
             onClick={onGroup}
             className={

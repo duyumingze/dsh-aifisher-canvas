@@ -6915,6 +6915,220 @@ const GROUP_LINK_APPLICATION_PATCHES = [
   );
 }
 
+// ---------------------------------------------------------------- 3.19b) 整组连线 + 单节点打组（v1.160）
+
+/**
+ * 用户 2026-12-20：
+ *   - 「当图像节点之间有连线的时候会自动把前面连线的节点过滤，只保留尾端的图。
+ *      这要改一下，改成节点组全部的图。」
+ *   - 「还有设置一个单节点也能打组的功能。」
+ *   - 「还有节点组选中后拉出输出端接入的时候也会过滤。」
+ *
+ * ① 整组连线：`groupLink.ts` 已改成 `groupLinkParents()` 直接返回整组；这里不用动 vendor。
+ * ② 单节点打组：原来上游有四处硬门槛（分组函数 <2、清理 <2、选择框 >1、Ctrl+G >1），
+ *    还有两处投影门槛（分组框只在成员 >=2 时显示、单选不出选择框）。逐处打开到 1 个节点，
+ *    但单选未打组时只显示「打组」按钮：不画虚线框、不显示批量缩放手柄，也不把整块透明区域
+ *    变成可拖拽热区（pointer-events: none），避免影响原来的单选手感。
+ */
+const SINGLE_NODE_GROUP_PATCHES = [
+  {
+    file: 'src/stable/canvas/canvasGroups.ts',
+    from: '  if (nextNodeIds.length < 2) return state;',
+    to: '  if (nextNodeIds.length < 1) return state;',
+    why: 'groupCanvasNodes 拦住了单节点打组',
+  },
+  {
+    file: 'src/stable/canvas/canvasGroups.ts',
+    from: '    if (remainingNodeIds.length >= 2) {',
+    to: '    if (remainingNodeIds.length >= 1) {',
+    why: '从一个组里拉走节点时，剩下的单节点组不应该被顺带拆掉',
+  },
+  {
+    file: 'src/stable/canvas/canvasGroups.ts',
+    from: '        (group) => state.nodes.filter((node) => node.groupId === group.id).length < 2,',
+    to: '        (group) => state.nodes.filter((node) => node.groupId === group.id).length < 1,',
+    why: 'cleanupCanvasGroups 会把单节点组当无效组删掉',
+  },
+  {
+    file: 'src/stable/canvas/canvasSceneData.ts',
+    from: '    return children.length >= 2 && children.some((node) => visibleNodeIds.has(node.id));',
+    to: '    return children.length >= 1 && children.some((node) => visibleNodeIds.has(node.id));',
+    why: '单节点组的分组框被 visibleGroups 过滤掉',
+  },
+  {
+    file: 'src/stable/dialogs/canvasSelectionBounds.tsx',
+    from: `    isGroup = !!group,
+    canGroup = selectedNodes.length > 1 && !isGroup,
+    controlScale = Math.min(1 / viewport.zoom, 1.5),`,
+    to: `    isGroup = !!group,
+    singleUngrouped = selectedNodes.length === 1 && !isGroup,
+    canGroup = !isGroup,
+    controlScale = Math.min(1 / viewport.zoom, 1.5),`,
+    why: '单选节点的选择框不显示「打组」按钮',
+  },
+  {
+    file: 'src/stable/dialogs/canvasSelectionBounds.tsx',
+    from: `  if (
+    !frames.length ||
+    (frames.length === 1 && !group) ||
+    ![left, top, width, height, controlScale].every(Number.isFinite)
+  )
+    return null;`,
+    to: `  if (
+    !frames.length ||
+    ![left, top, width, height, controlScale].every(Number.isFinite)
+  )
+    return null;`,
+    why: '单选节点不渲染选择框（也就没有打组工具条）',
+  },
+  {
+    file: 'src/stable/dialogs/canvasSelectionBounds.tsx',
+    from: `        border: isGroup ? \`2px solid \${borderColor}\` : \`2px dashed \${borderColor}\`,
+        borderRadius: '12px',`,
+    to: `        border: singleUngrouped
+          ? 'none'
+          : isGroup
+            ? \`2px solid \${borderColor}\`
+            : \`2px dashed \${borderColor}\`,
+        pointerEvents: singleUngrouped ? 'none' : 'auto',
+        borderRadius: '12px',`,
+    why: '单选未打组只露出「打组」按钮（不要虚线框，也不要挡住原节点拖拽热区）',
+  },
+  {
+    file: 'src/stable/dialogs/canvasSelectionBounds.tsx',
+    from: `      {!isGroup &&
+        [
+          { pos: 'top-left', cursor: 'nw-resize', top: -4, left: -4 },`,
+    to: `      {!isGroup && selectedNodes.length > 1 &&
+        [
+          { pos: 'top-left', cursor: 'nw-resize', top: -4, left: -4 },`,
+    why: '单选时不该冒出一套批量缩放手柄（节点自己有缩放手柄）',
+  },
+  {
+    file: 'src/stable/dialogs/canvasSelectionBounds.tsx',
+    from: '          {onCreateCollage && (',
+    to: '          {!singleUngrouped && onCreateCollage && (',
+    why: '单选工具条不该出现「拼图」',
+  },
+  {
+    file: 'src/stable/dialogs/canvasSelectionBounds.tsx',
+    from: `          <div className={'relative flex items-center'}>
+            <button
+              onClick={() => {
+                if (onToggleGridSlider) {`,
+    to: `          {!singleUngrouped && (
+          <div className={'relative flex items-center'}>
+            <button
+              onClick={() => {
+                if (onToggleGridSlider) {`,
+    why: '单选工具条不该出现「排列」',
+  },
+  {
+    file: 'src/stable/dialogs/canvasSelectionBounds.tsx',
+    from: `            </button>
+          </div>
+          <button
+            onClick={onGroup}`,
+    to: `            </button>
+          </div>
+          )}
+          <button
+            onClick={onGroup}`,
+    why: '补上「排列」条件渲染的右括号',
+  },
+  {
+    file: 'src/stable/canvas/canvasScene.tsx',
+    from: `  const selectedNodes = React.useMemo(
+    () => nodes.filter((node) => selected.has(node.id)),
+    [nodes, selected],
+  );`,
+    to: `  const selectedNodes = React.useMemo(
+    () => nodes.filter((node) => selected.has(node.id)),
+    [nodes, selected],
+  );
+  // v1.160：单节点也能打组。未打组的单选节点要露出「打组」工具条；
+  // 已在多节点组里的单选节点仍由下方 group 框承接，避免两个框叠在一起。
+  const selectedGroup = selectedNodeIds.length
+    ? props.getCommonGroup(selectedNodeIds)
+    : null;
+  const selectedGroupMemberCount = selectedGroup
+    ? (nodesByGroupId.get(selectedGroup.id)?.length ?? 0)
+    : 0;`,
+    why: '单节点（未打组或独占一个组）也要渲染选择框',
+  },
+  {
+    file: 'src/stable/canvas/canvasScene.tsx',
+    from: `        {selectedNodeIds.length > 1 && (
+          <Selection
+            {...selectionProps}
+            selectedNodes={selectedNodes}
+            group={props.getCommonGroup(selectedNodeIds)}
+            onGroup={() => props.onGroup(selectedNodeIds)}
+            onUngroup={() => {
+              const group = props.getCommonGroup(selectedNodeIds);
+              if (group) props.onUngroup(group.id);
+            }}`,
+    to: `        {(selectedNodeIds.length > 1 ||
+          (selectedNodeIds.length === 1 &&
+            (!selectedGroup || selectedGroupMemberCount === 1))) && (
+          <Selection
+            {...selectionProps}
+            selectedNodes={selectedNodes}
+            group={selectedGroup}
+            onGroup={() => props.onGroup(selectedNodeIds)}
+            onUngroup={() => {
+              if (selectedGroup) props.onUngroup(selectedGroup.id);
+            }}`,
+    why: 'canvasScene 只在多选时渲染选择框，单选节点根本看不到打组按钮',
+  },
+  {
+    file: 'src/stable/canvas/canvasCommands.ts',
+    from: '        if (selectedNodeIds.length > 1) groupSelectedNodes(selectedNodeIds);',
+    to: '        if (selectedNodeIds.length > 0) groupSelectedNodes(selectedNodeIds);',
+    why: 'Ctrl+G 仍然只允许两个以上节点打组',
+  },
+  {
+    file: 'src/stable/canvas/canvasApplication.tsx',
+    from: `      groupSelectedNodes: (ke: string[]) => {
+        if (ke.length > 1) {
+          groupNodes(ke, nodes, setNodes);
+        }
+      },`,
+    to: `      groupSelectedNodes: (ke: string[]) => {
+        if (ke.length > 0) {
+          groupNodes(ke, nodes, setNodes);
+        }
+      },`,
+    why: '画布命令回调又拦了一层 ke.length > 1',
+  },
+];
+
+{
+  const problems = [];
+  for (const patch of SINGLE_NODE_GROUP_PATCHES) {
+    const target = path.join(VENDOR, patch.file);
+    if (!fs.existsSync(target)) {
+      problems.push(`${patch.file}（文件不存在）`);
+      continue;
+    }
+    const original = fs.readFileSync(target, 'utf8');
+    const hits = original.split(patch.from).length - 1;
+    if (hits !== 1) {
+      problems.push(`${patch.file}: ${patch.why} —— 锚点命中 ${hits} 次（预期 1 次）`);
+      continue;
+    }
+    fs.writeFileSync(target, original.split(patch.from).join(patch.to));
+  }
+  if (problems.length > 0) {
+    throw new Error(
+      `[vendor] 整组连线 + 单节点打组补丁没对齐（上游可能改了写法，请核对）：\n  - ${problems.join('\n  - ')}`,
+    );
+  }
+  console.log(
+    `[vendor] 整组连线 + 单节点打组：${SINGLE_NODE_GROUP_PATCHES.length} 处（阈值 2→1 / 单选工具条）`,
+  );
+}
+
 // ---------------------------------------------------------------- 3.20) 滑块进度条 + MJ 默认保留 4 张（v1.128）
 
 /**

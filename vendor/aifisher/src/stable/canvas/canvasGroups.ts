@@ -87,7 +87,7 @@ export function groupCanvasNodes<
   const nextNodeIds = [
     ...new Set(selectedNodeIds.filter((nodeId) => existingNodeIds.has(nodeId))),
   ];
-  if (nextNodeIds.length < 2) return state;
+  if (nextNodeIds.length < 1) return state;
 
   const selectedNodeIdSet = new Set(nextNodeIds);
   const collapsedGroupIds = new Set<string>();
@@ -100,7 +100,7 @@ export function groupCanvasNodes<
     }
 
     const remainingNodeIds = group.nodeIds.filter((nodeId) => !selectedNodeIdSet.has(nodeId));
-    if (remainingNodeIds.length >= 2) {
+    if (remainingNodeIds.length >= 1) {
       nextGroups.push({ ...group, nodeIds: remainingNodeIds });
     } else {
       collapsedGroupIds.add(group.id);
@@ -149,7 +149,7 @@ export function cleanupCanvasGroups<
   const invalidGroupIds = new Set(
     state.groups
       .filter(
-        (group) => state.nodes.filter((node) => node.groupId === group.id).length < 2,
+        (group) => state.nodes.filter((node) => node.groupId === group.id).length < 1,
       )
       .map((group) => group.id),
   );

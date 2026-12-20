@@ -203,6 +203,14 @@ export function CanvasScene(React: Runtime, props: Props, components: Components
     () => nodes.filter((node) => selected.has(node.id)),
     [nodes, selected],
   );
+  // v1.160：单节点也能打组。未打组的单选节点要露出「打组」工具条；
+  // 已在多节点组里的单选节点仍由下方 group 框承接，避免两个框叠在一起。
+  const selectedGroup = selectedNodeIds.length
+    ? props.getCommonGroup(selectedNodeIds)
+    : null;
+  const selectedGroupMemberCount = selectedGroup
+    ? (nodesByGroupId.get(selectedGroup.id)?.length ?? 0)
+    : 0;
   const visible = React.useMemo(
     () => nodes.filter((node) => visibleNodeIds.has(node.id)),
     [nodes, visibleNodeIds],
@@ -293,15 +301,16 @@ export function CanvasScene(React: Runtime, props: Props, components: Components
             onEdgeDoubleClick={props.onEdgeDoubleClick}
           />
         </svg>
-        {selectedNodeIds.length > 1 && (
+        {(selectedNodeIds.length > 1 ||
+          (selectedNodeIds.length === 1 &&
+            (!selectedGroup || selectedGroupMemberCount === 1))) && (
           <Selection
             {...selectionProps}
             selectedNodes={selectedNodes}
-            group={props.getCommonGroup(selectedNodeIds)}
+            group={selectedGroup}
             onGroup={() => props.onGroup(selectedNodeIds)}
             onUngroup={() => {
-              const group = props.getCommonGroup(selectedNodeIds);
-              if (group) props.onUngroup(group.id);
+              if (selectedGroup) props.onUngroup(selectedGroup.id);
             }}
             onBoundingBoxPointerDown={(event: ReactTypes.PointerEvent) => {
               if (event.button !== 1) {

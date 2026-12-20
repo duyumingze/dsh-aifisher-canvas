@@ -292,7 +292,7 @@ export type { EdgeVisibilityMode } from './edgeVisibility';
  * 用户 2026-12-11「打完组后的节点组可以在右侧有一个端口可以拉出接到节点上。
  * 还可以通过特定的符号+组名字快速链接节点组」。
  * 手势/浮层在 groupLink.ts，落线桥在 vendor 补丁 3.8ab（`__FISHERAI_CANVAS_GROUP_LINK__`）；
- * 回归在**构建产物 + 真挂载**上验：组框端口在不在、末端节点算得对不对、`#` 浮层回车后
+ * 回归在**构建产物 + 真挂载**上验：组框端口在不在、整组节点是否都接上、`#` 浮层回车后
  * 目标节点的 parentIds 真的多了那几条。
  */
 export {
@@ -1000,4 +1000,3 @@ export function mountCanvas(container: HTMLElement): CanvasHandle {
     },
   };
 }
-

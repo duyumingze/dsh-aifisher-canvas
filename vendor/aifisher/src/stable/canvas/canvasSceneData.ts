@@ -148,7 +148,7 @@ export function canvasVisibleScene(
   );
   const visibleGroups = groups.filter((group) => {
     const children = nodesByGroupId.get(group.id) || [];
-    return children.length >= 2 && children.some((node) => visibleNodeIds.has(node.id));
+    return children.length >= 1 && children.some((node) => visibleNodeIds.has(node.id));
   });
   return { visibleNodeIds, visibleGroups };
 }
