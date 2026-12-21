@@ -12,6 +12,8 @@
 
 /** 画布后端命名空间（与 restRouter 的 CANVAS_API_PREFIX 一致）。 */
 export const PROJECTS_API = '/api/aifisher/canvas';
+/** 独立窗口 API（与 host/canvas/canvasWindows.ts 的 CANVAS_WINDOW_API_PREFIX 一致）。 */
+export const CANVAS_WINDOW_API = '/api/aifisher/canvas-window';
 
 export interface ProjectCard {
   id: string;
@@ -111,6 +113,47 @@ export async function fetchProjectDetail(id: string): Promise<ProjectDetail> {
     throw new Error(hostErrorText(response, data, '读不到项目详情'));
   }
   return data as unknown as ProjectDetail;
+}
+
+export interface CanvasWindowOpenValue {
+  ok: true;
+  projectId: string;
+  title: string;
+  browser: string;
+}
+
+/**
+ * 把项目拆成一个独立的桌面窗口（v1.161）。
+ *
+ * Host 用 Edge/Chrome 的 `--app` 模式新开一个原生窗口；每次调用都会**新开**一个，
+ * 不复用旧窗口，所以同一个项目也能再点一次多开。窗口可以拖到另一块屏幕。
+ */
+export async function openCanvasWindow(
+  projectId: string,
+  position?: { x: number; y: number },
+): Promise<CanvasWindowOpenValue> {
+  let response: Response;
+  try {
+    response = await fetch(`${CANVAS_WINDOW_API}/open`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        projectId,
+        ...(position && Number.isFinite(position.x) && Number.isFinite(position.y)
+          ? { x: Math.round(position.x), y: Math.round(position.y) }
+          : {}),
+      }),
+    });
+  } catch {
+    throw new Error('连接不到画布本地服务：请确认 DeepSeek Harness 还在运行，然后重试。');
+  }
+  const data = await readJson(response);
+  if (!response.ok) {
+    stats.lastError = String(data.code ?? response.status);
+    throw new Error(hostErrorText(response, data, '打开独立窗口失败'));
+  }
+  stats.lastAction = 'window-open';
+  return data as unknown as CanvasWindowOpenValue;
 }
 
 async function postAction(

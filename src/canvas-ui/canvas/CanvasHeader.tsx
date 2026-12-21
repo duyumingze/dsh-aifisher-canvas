@@ -33,6 +33,7 @@ import {
   CheckIcon,
   EyeIcon,
   EyeOffIcon,
+  ExternalLink as ExternalLinkIcon,
   FocusIcon,
   FolderOpenIcon,
   LogOutIcon,
@@ -54,6 +55,7 @@ import { Spinner } from '@/ui/spinner';
 import { iconNode } from '@/lib/icon';
 import { cn } from '@/lib/utils';
 import { requestCanvasProjectArchive } from './CanvasProjectArchiveStore';
+import { openCanvasWindow } from './CanvasProjects';
 import { openCanvasPage } from './CanvasPagesStore';
 import {
   EDGE_VISIBILITY_LABELS,
@@ -63,6 +65,12 @@ import {
   setEdgesMode,
   subscribeEdges,
 } from '../../client/canvas/edgeVisibility';
+import {
+  dragEndedOutsideViewport,
+  isStandaloneCanvasWindow,
+  notifyCanvasWindowDetached,
+  writeCanvasWindowDrag,
+} from '../../shared/canvasWindowDrag';
 
 /** 注入进来的 React 运行时（vendor 的 bind 会把 React 作为第一个参数传进来）。 */
 type Runtime = Pick<
@@ -137,7 +145,13 @@ export function CanvasHeader(react: Runtime, props: Props, icons: HeaderIcons) {
   } = props;
   const [menuOpen, setMenuOpen] = react.useState(false);
   const [saving, setSaving] = react.useState(false);
+  const [popoutBusy, setPopoutBusy] = react.useState(false);
   const [error, setError] = react.useState('');
+  const popoutDrag = react.useRef<{
+    projectId: string;
+    source: 'main' | 'floating';
+    leftWindow: boolean;
+  } | null>(null);
   /**
    * 连线显示方式（v1.123）的头部入口。
    *
@@ -180,6 +194,104 @@ export function CanvasHeader(react: Runtime, props: Props, icons: HeaderIcons) {
     titleFinished.current = false;
     setEditingTitleValue(canvasTitle);
     setIsEditingTitle(true);
+  };
+  const projectIdNow = () =>
+    (window as unknown as { __FISHERAI_CANVAS_PROJECT_ID__?: string }).__FISHERAI_CANVAS_PROJECT_ID__ ?? '';
+
+  // 拖出窗口边界时，dragleave 的 relatedTarget 是 null；拖回窗口内时 dragover 会把它清掉。
+  // 用这一对信号比只看 dragend 的 clientX/Y 可靠（各浏览器 dragend 坐标约定并不一致）。
+  react.useEffect(() => {
+    const onDragLeave = (event: DragEvent) => {
+      const drag = popoutDrag.current;
+      if (drag && !event.relatedTarget) drag.leftWindow = true;
+    };
+    const onDragOver = () => {
+      if (popoutDrag.current) popoutDrag.current.leftWindow = false;
+    };
+    window.addEventListener('dragleave', onDragLeave, true);
+    window.addEventListener('dragover', onDragOver, true);
+    return () => {
+      window.removeEventListener('dragleave', onDragLeave, true);
+      window.removeEventListener('dragover', onDragOver, true);
+    };
+  }, []);
+
+  /**
+   * 当前画布拆成独立桌面窗口（v1.161）：项目 id 由 vendor 在 workflowId 变更时
+   * 挂到 window.__FISHERAI_CANVAS_PROJECT_ID__（见 canvasApplication 的 effect）。
+   * 每次点击都会再开一个窗口，所以也可以当作「多开」。
+   */
+  const openInWindow = async () => {
+    if (popoutBusy) return;
+    const projectId = projectIdNow();
+    if (!projectId) {
+      setError('还没有打开项目：先打开一个项目，再点「独立窗口」。');
+      return;
+    }
+    setPopoutBusy(true);
+    setError('');
+    try {
+      await openCanvasWindow(projectId);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : '打开独立窗口失败');
+    } finally {
+      setPopoutBusy(false);
+    }
+  };
+  /**
+   * 从顶栏把画布「撕」到窗口外：打开的浮窗落在松开的位置，随后通知 CanvasShell
+   * 退回 DSH 的 Conversation（相当于用户说的「DSH 还原回去正常的状态」）。
+   * 浮窗里再拖回主窗口由 client apply 的 document 级 drop 接收器接住。
+   */
+  const detachByDrag = async (projectId: string, screenX: number, screenY: number) => {
+    if (popoutBusy) return;
+    setPopoutBusy(true);
+    setError('');
+    try {
+      const hasScreen = Number.isFinite(screenX) && Number.isFinite(screenY) && (screenX !== 0 || screenY !== 0);
+      await openCanvasWindow(
+        projectId,
+        hasScreen ? { x: Math.round(screenX - 160), y: Math.round(screenY - 24) } : undefined,
+      );
+      notifyCanvasWindowDetached();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : '打开独立窗口失败');
+    } finally {
+      setPopoutBusy(false);
+    }
+  };
+  const onPopoutDragStart = (event: ReactTypes.DragEvent<HTMLButtonElement>) => {
+    const projectId = projectIdNow();
+    if (!projectId) {
+      event.preventDefault();
+      return;
+    }
+    const source = isStandaloneCanvasWindow() ? 'floating' : 'main';
+    if (!writeCanvasWindowDrag(event.dataTransfer, source, { projectId, title: canvasTitle })) {
+      event.preventDefault();
+      return;
+    }
+    event.dataTransfer.effectAllowed = 'move';
+    popoutDrag.current = { projectId, source, leftWindow: false };
+  };
+  const onPopoutDragEnd = (event: ReactTypes.DragEvent<HTMLButtonElement>) => {
+    const drag = popoutDrag.current;
+    popoutDrag.current = null;
+    if (!drag) return;
+    if (drag.source === 'floating') {
+      // 主窗口接了 drop → 它的 dragover 把 dropEffect 设成 move；此时这个浮窗可以功成身退。
+      const effect = String(event.dataTransfer?.dropEffect ?? 'none');
+      if (effect === 'move' || effect === 'copy') {
+        window.setTimeout(() => {
+          try { window.close(); } catch { /* 浏览器不允许脚本关窗时：主窗口里已嵌回，这个窗口可直接关 */ }
+        }, 100);
+      }
+      return;
+    }
+    const outside =
+      drag.leftWindow ||
+      dragEndedOutsideViewport(event.clientX, event.clientY, window.innerWidth, window.innerHeight);
+    if (outside) void detachByDrag(drag.projectId, event.screenX, event.screenY);
   };
   const save = async (exit = false) => {
     if (savingNow.current) return;
@@ -464,6 +576,30 @@ export function CanvasHeader(react: Runtime, props: Props, icons: HeaderIcons) {
           },
           canvasTitle,
         ),
+    h(
+      Button,
+      {
+        key: 'open-in-window',
+        type: 'button',
+        variant: 'ghost',
+        size: 'xs',
+        'aria-label': '在独立窗口打开当前画布',
+        'data-fisherai-canvas-popout': 'true',
+        title: isStandaloneCanvasWindow()
+          ? '按住拖回 DSH 主窗口可嵌回普通画布模式；点击可再开一个浮窗'
+          : '在新窗口打开；按住拖出主窗口可拆成浮窗，拖回主窗口可嵌回',
+        disabled: popoutBusy,
+        draggable: true,
+        onDragStart: onPopoutDragStart,
+        onDragEnd: onPopoutDragEnd,
+        onClick: () => void openInWindow(),
+        className:
+          'h-8 shrink-0 cursor-grab gap-1 pl-1.5 pr-2 text-xs font-medium text-muted-foreground active:cursor-grabbing ' +
+          'hover:text-foreground',
+      },
+      h(ExternalLinkIcon, { key: 'i', className: 'size-3.5' }),
+      h('span', { key: 'label' }, popoutBusy ? '打开中…' : '独立窗口'),
+    ),
     /**
      * ComfyUI 状态胶囊的**左侧**停靠槽位（v1.36）。
      *

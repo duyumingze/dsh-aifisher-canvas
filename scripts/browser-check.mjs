@@ -1861,6 +1861,30 @@ const HOST_PAGE = `<!doctype html>
     };
 
     /**
+     * 「启动帧驭」胶囊（v1.162）：真机只看三件 jsdom 量不出来的事 ——
+     * 可见尺寸、在「分镜」右侧的底部工具带里、没有被别的层盖住（elementFromPoint 命中它）。
+     * 按钮点击会真去调 mh，这里**不点**，点击链路由 test-canvas-motion-harness 用假 CLI 守。
+     */
+    const motionHarnessProbe = () => {
+      const btn = document.querySelector('[data-fisherai-motion-harness-launch="true"]');
+      if (!btn) return { present: false };
+      const r = btn.getBoundingClientRect();
+      const story = document.querySelector('[data-fisherai-storyboard-toggle="true"]')?.getBoundingClientRect();
+      const cx = Math.round(r.left + r.width / 2);
+      const cy = Math.round(r.top + r.height / 2);
+      const hit = document.elementFromPoint(cx, cy);
+      return {
+        present: true,
+        label: btn.getAttribute('aria-label'),
+        text: String(btn.textContent || '').trim(),
+        rect: { left: Math.round(r.left), top: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) },
+        rightOfStoryboard: story ? r.left >= story.right - 1 : null,
+        bottomBand: cy > Math.round(innerHeight * 0.75),
+        hit: hit ? hit === btn || btn.contains(hit) : false,
+      };
+    };
+
+    /**
      * 画布点阵底纹（十字网格 + 鼠标圆形提亮）。
      *
      * 三件事只有真机能验：
@@ -2218,6 +2242,7 @@ const HOST_PAGE = `<!doctype html>
         comfyChip: comfyChip(),
         accountSlot: accountSlot(),
         header: headerProbe(),
+        motionHarness: motionHarnessProbe(),
         chatPanel: chatPanelProbe(),
         nodeSearch: searchSteps,
         workflowConfig: wfConfigSteps,
@@ -3738,6 +3763,10 @@ const HOST_PAGE = `<!doctype html>
           panelBox.left >= Math.round(mountRect.left) - 2 &&
           panelBox.right <= Math.round(mountRect.right) + 3,
         launcherAboveExit: !overlaps(launcherBox, exitBox),
+        // v1.161.2：旧 Agent 面板已从 React 槽位卸载 —— 真机上应该是浮钮/面板都不存在。
+        // 注意这段在页面模板字面量里，不能用反引号。
+        legacyAgentAbsent: !launcher && !panel,
+        modelBridgePresent: typeof window.__FISHERAI_AGENT_MODEL_AVAILABILITY__ !== 'undefined',
         text: String(panel?.innerText ?? '').replace(/\\s+/g, ' ').slice(0, 300),
       };
     };
@@ -8641,9 +8670,9 @@ const SCENES = [
   // ComfyUI 工作流配置面板（v1.16）：开面板 → 勾参数 → 保存 → 添加到画布 → 再打开（截图停在面板上）
   ['workflow-config', `${ORIGIN}/?resume=${projectId}&wfconf=1`, `?resume=${projectId}&wfconf=1`,
     (probe) => probe.workflowConfig?.done === true, 24000],
-  // 右侧对话面板：等到「发出去的消息真的拿到了回答」才算就绪（探针每 250ms 重发一次）
+  // v1.161.2：旧「渡雨鸣泽 Agent」面板场景改成「已移除」取证 —— 等旧浮钮/面板都不在 DOM。
   ['chat', `${ORIGIN}/?resume=${projectId}&chat=1`, `?resume=${projectId}&chat=1`,
-    (probe) => probe.chatPanel?.replyText?.includes('建好节点了') === true],
+    (probe) => probe.chatPanel?.legacyAgentAbsent === true],
   // 任务队列（v1.24）：面板 + 运行中那行的循环发光边框（真去读 computedStyle 的动画名）
   ['task-queue', `${ORIGIN}/?resume=${projectId}&tasks=1`, `?resume=${projectId}&tasks=1`,
     (probe) => probe.taskQueue?.done === true, 20000],
@@ -9043,7 +9072,8 @@ for (const [label, url, probeKey, probeReady, budgetMs, scale] of onlyScenes.len
   }
 
   /**
-   * 右侧对话面板场景（?chat=1）：聊天框控制画布这条链的真机表现。
+   * 右侧旧对话场景（?chat=1，v1.161.2）：旧的「渡雨鸣泽 Agent」面板已从 React 槽位卸载。
+   * 真机确认：画布加载后旧的启动球 / 对话面板都不在 DOM，旧模型桥也没有装。
    */
   if (label === 'chat') {
     const panel = probe.chatPanel ?? {};
@@ -9051,25 +9081,12 @@ for (const [label, url, probeKey, probeReady, budgetMs, scale] of onlyScenes.len
       if (!good) browserFailures += 1;
       console.log(`[browser] ${good ? 'PASS' : 'FAIL'}  ${label}: ${name}${extra ? `  [${extra}]` : ''}`);
     };
-    report('点画布右下角的启动球能打开右侧对话面板',
-      panel.launcherPresent === true && panel.opened === true,
-      JSON.stringify({ launcher: panel.launcherPresent, opened: panel.opened }));
-    report('面板贴在画布面板右缘（fixed→absolute 补丁，不越过 DSH 侧边栏）',
-      panel.dockedRight === true && panel.panelInsideCanvas === true,
-      JSON.stringify({ dockedRight: panel.dockedRight, panelBox: panel.panelBox, mountRight: panel.mountRight }));
-    report('面板宽度正常（240~640px，没被压成一条）',
-      panel.widthLooksRight === true, `${panel.panelBox?.width}px`);
-    report('助手启动球不与「退出画布」按钮重叠',
-      panel.launcherAboveExit === true, '');
-    report('在面板里发一条消息能拿到回答（面板 → host → DSH 会话 → SSE → 回填）',
-      panel.sent === true && String(panel.replyText ?? '').includes('建好节点了'),
-      String(panel.replyText ?? '').slice(0, 200));
-    report('面板上显示的是 DSH 那边的模型名（模型下拉不为空）',
-      String(panel.text ?? '').includes('假对话模型'),
-      String(panel.text ?? '').slice(0, 160));
-    report('面板里没有「尚未移植 / 读取失败」这类噪声（批次与预算清单回空数组，不挂红字）',
-      !/尚未移植|读取失败|批次记录读取失败/.test(String(panel.text ?? '')),
-      String(panel.text ?? '').slice(0, 200));
+    report('旧 Agent 的启动球与右侧对话面板都不再挂载',
+      panel.legacyAgentAbsent === true,
+      JSON.stringify({ legacyAgentAbsent: panel.legacyAgentAbsent, launcherPresent: panel.launcherPresent, opened: panel.opened }));
+    report('旧 Agent 的 DSH 模型桥不再安装（面板已卸载）',
+      panel.modelBridgePresent === false,
+      String(panel.modelBridgePresent));
   }
 
   /**
@@ -9121,6 +9138,24 @@ for (const [label, url, probeKey, probeReady, budgetMs, scale] of onlyScenes.len
     report('保存状态徽标文案可读（尚未保存 / 未保存 / 保存中 / 已保存）',
       /尚未保存|未保存|保存中|已保存/.test(String(header.badgeText ?? '')),
       header.badgeText ?? '(none)');
+
+    // v1.162：「启动帧驭」胶囊 —— 在底部工具带、分镜右侧、真的看得见点得着（不在这里点）
+    const motionHarness = probe.motionHarness ?? { present: false };
+    report('画布底部有「启动帧驭」胶囊（aria-label + 文案）',
+      motionHarness.present === true &&
+        motionHarness.label === '启动帧驭' &&
+        /启动帧驭/.test(String(motionHarness.text ?? '')),
+      JSON.stringify(motionHarness));
+    report('「启动帧驭」在「分镜」右侧的底部工具带里（不是被顶栏挤掉的位置）',
+      motionHarness.present === true &&
+        motionHarness.rightOfStoryboard === true &&
+        (motionHarness.rect?.width ?? 0) >= 60 &&
+        (motionHarness.rect?.height ?? 0) >= 24 &&
+        motionHarness.bottomBand === true,
+      JSON.stringify(motionHarness.rect ?? null));
+    report('「启动帧驭」没被其他层盖住（中心点命中它自己）',
+      motionHarness.present === true && motionHarness.hit === true,
+      String(motionHarness.hit));
 
     /**
      * v1.36：用户原话「在画布左上角添加返回项目库按钮」。

@@ -38,7 +38,7 @@
  *       —— workflow-runtime 整块未移植；preferenceStore 需要账号级偏好后端，
  *          缺省时 preferenceStorage 会自动降级到 localStorage（够用，且不写坏数据）。
  *     agentModelAvailability
- *       —— 画布内 Agent 的模型可用性桥（读闭源渠道目录）；画布内 Agent 整块没移植。
+ *       —— 旧画布内 Agent 面板的模型桥：v1.161.2 起面板已从 React 槽位卸载，这里也不装了。
  *       注意 **modelPicker 不在「丢」名单里**：候选模型由 canvasModelSelector 打开下拉时
  *       懒挂（`mountModelPicker`），分组/价格来自 host 的 `/generation/sources` 与
  *       `/generation/model-availability` —— 画布上那条「火山方舟」与 ≈¥0.3 的报价就是它显示的。
@@ -128,7 +128,6 @@ import { readLocalUser } from '../../../vendor/aifisher/src/stable/profile/local
 import { preferenceStorage } from '../../../vendor/aifisher/src/stable/persistence/preferenceStore';
 import { installLocalRuntimeClient } from '../../../vendor/aifisher/src/stable/local/localRuntimeClient';
 import { installComfyLogPanel } from '../../../vendor/aifisher/src/stable/local/comfyLogPanel';
-import type { AgentModelAvailabilityBridge } from '../../../vendor/aifisher/src/stable/generation/agentModelAvailability';
 import { ensureLocalWorkflows } from '../../../vendor/aifisher/src/stable/media/videoWorkflows';
 import { refreshChannelModelRegistry } from '../../canvas-ui/canvas/CloudChannelModels';
 import { registerCloudChannelPanel } from '../../canvas-ui/canvas/CloudChannelPanel';
@@ -190,97 +189,6 @@ interface Installer {
 function installComfyUiStatusPanel(): { dispose: () => void } {
   const client = window.__FISHERAI_LOCAL_RUNTIME__ ?? installLocalRuntimeClient();
   return { dispose: installComfyLogPanel(client) };
-}
-
-/**
- * 画布右侧对话面板的**模型清单**（v1.9）。
- *
- * 上游面板的模型下拉不是自己拉列表，而是读 `window.__FISHERAI_AGENT_MODEL_AVAILABILITY__`
- * 这个桥（`installAgentModelAvailability` 惰装，**已经有了就直接用现成的**）：
- * 候选 = 桥的 `filter(内置 TEXT_MODELS 目录)`。上游那个桥把「闭源服务里配置过的文本模型」
- * 与目录求交集 —— DSH 版没有那套闭源服务账号，交集必然是空的，于是面板会「一个模型都选不到、
- * 发送按钮永远禁用」。
- *
- * 所以这里**先一步**把桥装上，内容换成 DSH 自己的模型目录（host 的 /chat/models）：
- * 选中的 id 形状 `provider/model`，host 收到后对这条画布对话的 DSH 会话调 selectModel。
- * 这既让下拉里是真的能用的模型，也让「切换模型」真的生效，而不是摆设。
- */
-function installDshAgentModelBridge(): { dispose: () => void } {
-  const holder = window as unknown as {
-    __FISHERAI_AGENT_MODEL_AVAILABILITY__?: AgentModelAvailabilityBridge;
-  };
-  // 已经有一份就别覆盖：宁可让上游那份工作（真配过闭源服务时它是对的），也不要打架
-  if (holder.__FISHERAI_AGENT_MODEL_AVAILABILITY__) return { dispose: () => undefined };
-
-  type PanelModel = {
-    id: string;
-    label: string;
-    vision: 'supported' | 'unsupported' | 'unknown';
-    advancedParams: never[];
-  };
-  let models: PanelModel[] = [];
-  let state: 'loading' | 'ready' | 'error' = 'loading';
-  const listeners = new Set<() => void>();
-  const emit = () => {
-    for (const listener of [...listeners]) {
-      try {
-        listener();
-      } catch (error) {
-        console.error('[aifisher-canvas] 模型清单订阅者出错', error);
-      }
-    }
-  };
-  const bridge: AgentModelAvailabilityBridge = {
-    // 面板拿这个当「可选模型」的最终清单，所以直接返回我们这份（忽略它传进来的目录）
-    filter: ((candidates: unknown) =>
-      (models as unknown[]).length ? (models as unknown[]) : candidates) as AgentModelAvailabilityBridge['filter'],
-    emptyLabel: () =>
-      state === 'loading' ? '正在读取模型…' : state === 'error' ? '读取失败，点击重试' : '没有可用模型',
-    openConnection() {
-      void bridge.refresh().catch(() => undefined);
-    },
-    subscribe(listener: () => void) {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
-    async refresh() {
-      state = 'loading';
-      try {
-        const response = await fetch('/api/aifisher/canvas/chat/models', { cache: 'no-store' });
-        const body = (await response.json().catch(() => null)) as
-          | { models?: Array<{ id?: unknown; label?: unknown }>; error?: string }
-          | null;
-        if (!response.ok) throw new Error(body?.error || `模型清单读取失败（${response.status}）`);
-        models = (Array.isArray(body?.models) ? body.models : [])
-          .filter((item) => item && typeof item.id === 'string' && item.id)
-          .map((item) => ({
-            id: String(item.id),
-            label: typeof item.label === 'string' && item.label ? item.label : String(item.id),
-            // DSH 目录不告诉我们某个模型是否吃图片参考，如实报 unknown（面板会显示一句提示）
-            vision: 'unknown' as const,
-            advancedParams: [] as never[],
-          }));
-        state = models.length ? 'ready' : 'error';
-      } catch (error) {
-        models = [];
-        state = 'error';
-        console.error('[aifisher-canvas] 读取 DSH 模型清单失败', error);
-      } finally {
-        emit();
-      }
-    },
-  };
-  holder.__FISHERAI_AGENT_MODEL_AVAILABILITY__ = bridge;
-  void bridge.refresh().catch(() => undefined);
-  return {
-    dispose() {
-      if (holder.__FISHERAI_AGENT_MODEL_AVAILABILITY__ === bridge) {
-        delete holder.__FISHERAI_AGENT_MODEL_AVAILABILITY__;
-      }
-    },
-  };
 }
 
 /**
@@ -916,9 +824,6 @@ const INSTALLERS: Installer[] = [
   { name: 'installPromptAssistant', install: installPromptAssistant },
   { name: 'installLocalRuntimeClient', install: installLocalRuntimeClient },
   { name: 'installComfyLogPanel', install: installComfyUiStatusPanel },
-  // ---- v1.9：画布右侧对话面板的大脑在 DSH 那边，这里只补它缺的两个前端前提 ----
-  //     installDshAgentModelBridge  模型下拉的内容（面板读的那个全局桥；不装则一个模型都选不到）
-  { name: 'installDshAgentModelBridge', install: installDshAgentModelBridge },
   // ---- v1.11：自配 OpenAI 通道（多通道 + 每通道多模型）----
   //     installCloudChannelSupport  模型注册表（画布目录 + 下拉白名单）+ 设置页里的管理面板挂载点
   { name: 'installCloudChannelSupport', install: installCloudChannelSupport },

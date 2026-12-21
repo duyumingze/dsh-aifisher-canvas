@@ -32,6 +32,13 @@ import { createMediaStore } from './canvas/mediaStore';
 import { attachCanvasApi } from './canvas/restRouter';
 import { applySavedCloudKeys } from './canvas/sourceSettingsRouter';
 import { createCanvasBridge } from './canvas/agentBridge';
+import {
+  createCanvasWindowManager,
+  type CanvasWindowAuthentication,
+  type CanvasWindowConfig,
+  type CanvasWindowConnection,
+  type CanvasWindowWebServer,
+} from './canvas/canvasWindows';
 import { createAgentChatStore } from './canvas/agentChatStore';
 import { createCanvasChatHub, type CanvasActionNote } from './canvas/canvasChatHub';
 import { buildCanvasNodeSnapshot, messageText, parseCanvasNodeMentions } from './canvas/nodeReferences';
@@ -740,7 +747,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
-export function apply(ctx: Context) {
+export function apply(ctx: Context, config?: CanvasWindowConfig) {
   // ============================================================
   // 0) webServer
   // ============================================================
@@ -756,6 +763,9 @@ export function apply(ctx: Context) {
   // ============================================================
   const canvasStore = createCanvasStore();
   const dataDir = dirname(canvasStore.filePath);
+  // v1.161 画布独立窗口：把画布从 DSH 主窗口拆到 Edge/Chrome 应用窗口（可多开）。
+  // 它在第一次打开时才真正启动浏览器；这里只挂 Host 路由 / 授权提供者。
+  const canvasWindows = createCanvasWindowManager({ store: canvasStore, config: config ?? {} });
   // 画布右侧栏会话在场（P0-1）：client 心跳登记，TTL 12h；判定画布会话/注入系统段都要用。
   const dockSessions = createCanvasSessions({ filePath: defaultDockPresencePath(dataDir) });
   // P1 成本治理：项目级生成账本/软预算（估算，不是供应商账单）。
@@ -792,7 +802,13 @@ export function apply(ctx: Context) {
   // ============================================================
   // 4) 挂路由 + 静态资源
   // ============================================================
-  const bridge = createCanvasBridge();
+  // 多窗口（v1.161）：agent 的 canvas_control 不能只看「最近 poll 的那个窗口」——
+  // 两个窗口同时长轮询会互相顶掉挂起请求。这里先给桥一个可替换的会话→项目解析器，
+  // 等 chatHub / dockSessions 构造好后再填真正的实现。
+  let canvasProjectForBridge: (sessionId: string) => string = () => '';
+  const bridge = createCanvasBridge({
+    resolveProject: (sessionId) => canvasProjectForBridge(sessionId),
+  });
   const mediaStore = createMediaStore();
   /**
    * 画布会话的统一判定（P0-1）：
@@ -833,8 +849,15 @@ export function apply(ctx: Context) {
   };
   const currentCanvasProject = (): string => {
     try {
-      const status = bridge.status() as { clients?: Array<{ projectId?: unknown }> };
-      const client = Array.isArray(status.clients) ? status.clients[0] : undefined;
+      const status = bridge.status() as {
+        clients?: Array<{ projectId?: unknown; idleMs?: unknown }>;
+      };
+      const clients = Array.isArray(status.clients)
+        ? [...status.clients]
+            .filter((client) => typeof client.projectId === 'string' && client.projectId)
+            .sort((a, b) => Number(a.idleMs ?? Infinity) - Number(b.idleMs ?? Infinity))
+        : [];
+      const client = clients[0];
       return client && typeof client.projectId === 'string' ? client.projectId : '';
     } catch {
       return '';
@@ -852,6 +875,7 @@ export function apply(ctx: Context) {
     // 没有显式绑定（新 dock/preset 会话心跳还没到）时，回退到画布当前打开的项目。
     return isCanvasSession(sessionId, session) ? currentCanvasProject() : '';
   };
+  canvasProjectForBridge = projectForCanvasSession;
   /** 视觉能力缓存：systemPrompt callback 同步读，pre-step 异步刷新。 */
   const visionCache = createVisionCache({ getLlm: () => ctx.get('llm') });
   /**
@@ -1032,6 +1056,20 @@ export function apply(ctx: Context) {
   ctx.logger?.info?.(`[aifisher-canvas] 素材库目录：${mediaStore.rootDir}`);
 
   if (webServer) {
+    try {
+      canvasWindows.install(
+        webServer as unknown as CanvasWindowWebServer,
+        ctx.get('connection') as unknown as CanvasWindowConnection | undefined,
+        // connection.authentication 是独立注册的 Cordis 服务；没在 inject 里声明时
+        // 直接点 connection.authentication 会被 tracker 以「without inject」拒绝。
+        // ctx.get() 是不带注入要求的可选读取，正好符合 0.3 前后都要能加载的要求。
+        ctx.get('connection.authentication') as unknown as CanvasWindowAuthentication | undefined,
+      );
+    } catch (error) {
+      ctx.logger?.warn?.(
+        `[aifisher-canvas] 画布独立窗口路由挂载失败：${error instanceof Error ? (error.stack ?? error.message) : String(error)}`,
+      );
+    }
     attachComfyRoutes(webServer, comfy, comfyDeps);
     attachStaticAssets(webServer);
     // 画布本地后端（项目/文件夹/偏好）+ 素材库 + 媒体加工 + agent 控制通道（长轮询下发指令）
@@ -3292,6 +3330,34 @@ export {
 // 画布的 `@图1` 落到 node.prompt 是 `{image1}`，上游只承诺 `<Picture n>`；
 // 而且这套工作流没有「首帧」参数，选首帧只能在提示词里点名。回归直接 import 验这两件事。
 export { applyH3FrameCue, canonicalizeH3PictureMentions } from './generation/cloudChannels';
+// v1.161：画布独立窗口（纯函数 / 管理器出口给回归直接 import 产物验证）。
+export {
+  CANVAS_WINDOW_API_PREFIX,
+  CANVAS_WINDOW_COOKIE,
+  CANVAS_WINDOW_PAGE_PATH,
+  buildCanvasWindowArgs,
+  createCanvasWindowManager,
+  loadOrCreateCanvasWindowSecret,
+  resolveCanvasWindowBrowser,
+} from './canvas/canvasWindows';
+export type {
+  CanvasWindowConfig,
+  CanvasWindowOpenResult,
+  CanvasWindowPosition,
+} from './canvas/canvasWindows';
+// v1.161：撕出 / 拖回浮窗的 DataTransfer 协议与主窗口接收器（纯函数出口给回归）。
+export {
+  CANVAS_WINDOW_DETACHED_EVENT,
+  CANVAS_WINDOW_DRAG_FLOAT_MIME,
+  CANVAS_WINDOW_DRAG_MAIN_MIME,
+  CANVAS_WINDOW_DROP_HINT_ATTR,
+  dragEndedOutsideViewport,
+  hasCanvasWindowDrag,
+  installCanvasWindowDock,
+  readCanvasWindowDrag,
+  writeCanvasWindowDrag,
+} from '../shared/canvasWindowDrag';
+export type { CanvasWindowDragPayload } from '../shared/canvasWindowDrag';
 // v1.146：百炼 Qwen-Image（异步文生图 3.0/2.1 系列）纯函数出口 ——
 // 回归直接 import 产物验「size=宽*高 替代 aspect_ratio/resolution、n 夹 1–6、content 只一个 text」。
 export {
@@ -3367,6 +3433,7 @@ export {
 } from './canvas/canvasReminder';
 export { createSpendLedger } from './canvas/spendLedger';
 export { buildShotListRecipe } from './canvas/recipe';
+export { createCanvasBridge } from './canvas/agentBridge';
 export {
   MAX_SKILL_REFERENCES,
   SKILL_FILE_LIMIT_BYTES,

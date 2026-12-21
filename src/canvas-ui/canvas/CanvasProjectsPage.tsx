@@ -29,6 +29,7 @@ import {
   Clock as ClockIcon,
   Copy as CopyIcon,
   Download as DownloadIcon,
+  ExternalLink as ExternalLinkIcon,
   FolderOpen as FolderOpenIcon,
   Image as ImageIcon,
   LayoutGrid as LayoutGridIcon,
@@ -56,6 +57,7 @@ import {
   duplicateProject,
   fetchProjects,
   formatBytes,
+  openCanvasWindow,
   projectCanvasText,
   projectContentText,
   projectScaleText,
@@ -341,6 +343,23 @@ export function CanvasProjectsPage(react: Runtime, props: CanvasProjectsPageProp
       }
     },
     [busy, say],
+  );
+
+  /**
+   * 把项目丢到独立桌面窗口（v1.161）。每次点击都新开一个，不复用旧窗口 ——
+   * 所以同一个项目再点一次就是多开；窗口用 Edge/Chrome 的 app 模式承载，
+   * 有系统标题栏、可贴靠、可直接拖到另一块屏幕。
+   */
+  const onPopout = react.useCallback(
+    (project: ProjectCard) => {
+      void run(`window:${project.id}`, async () => {
+        const opened = await openCanvasWindow(project.id);
+        say(
+          `已打开「${project.title}」独立窗口（${opened.browser}）。可再点一次多开，也可把窗口拖到另一块屏幕。`,
+        );
+      });
+    },
+    [run, say],
   );
 
   const onNewProject = react.useCallback(() => {
@@ -670,6 +689,21 @@ export function CanvasProjectsPage(react: Runtime, props: CanvasProjectsPageProp
         },
         '打开',
       ),
+      h(
+        'button',
+        {
+          type: 'button',
+          'aria-label': '在新窗口打开',
+          title: '在新窗口打开（可多开）',
+          className: 'afp-ha',
+          'data-fisherai-project-popout': project.id,
+          onClick: (event: ReactTypes.MouseEvent) => {
+            event.stopPropagation();
+            onPopout(project);
+          },
+        },
+        h(ExternalLinkIcon, {}),
+      ),
       icon('收藏', h(StarIcon, { fill: project.favorite ? 'currentColor' : 'none' }), () =>
         onFavorite(project),
       ),
@@ -766,6 +800,18 @@ export function CanvasProjectsPage(react: Runtime, props: CanvasProjectsPageProp
               h(PlayIcon, {}),
               '打开画布',
               h('span', { className: 'afg-kbd' }, '↵'),
+            ),
+            h(
+              'button',
+              {
+                type: 'button',
+                className: 'afg-btn',
+                'data-fisherai-project-popout': hero.id,
+                title: '把这个项目拆成独立桌面窗口；可多开，可拖到另一块屏幕',
+                onClick: () => onPopout(hero),
+              },
+              h(ExternalLinkIcon, {}),
+              '新窗口',
             ),
             h(
               'button',
@@ -965,6 +1011,21 @@ export function CanvasProjectsPage(react: Runtime, props: CanvasProjectsPageProp
       h(
         'span',
         { className: 'afp-row-actions' },
+        h(
+          'button',
+          {
+            type: 'button',
+            'aria-label': '在新窗口打开',
+            title: '在新窗口打开（可多开）',
+            className: 'afg-iconbtn',
+            'data-fisherai-project-popout': project.id,
+            onClick: (event: ReactTypes.MouseEvent) => {
+              event.stopPropagation();
+              onPopout(project);
+            },
+          },
+          h(ExternalLinkIcon, {}),
+        ),
         h(
           'button',
           {
@@ -1208,6 +1269,19 @@ export function CanvasProjectsPage(react: Runtime, props: CanvasProjectsPageProp
             h(PlayIcon, {}),
             '打开画布',
             h('span', { className: 'afg-kbd' }, '↵'),
+          ),
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'afg-btn',
+              style: { height: 34 },
+              'data-fisherai-project-popout': focused.id,
+              title: '在新窗口打开（可多开）',
+              onClick: () => onPopout(focused),
+            },
+            h(ExternalLinkIcon, {}),
+            '在新窗口打开',
           ),
           h(
             'div',

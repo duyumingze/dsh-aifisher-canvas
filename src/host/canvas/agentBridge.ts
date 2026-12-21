@@ -17,9 +17,15 @@
  *   POST .../heartbeat                                 → 保活
  *   POST .../activate /pair /revoke /release           → 兼容上游 UI 的配对流程（本地版是空操作）
  *
- * 配对模型：DSH 里没有「页面注册表」，所以按 sessionId/最近活跃来定位页面 ——
- * 画布每次 poll 都带 clientId + projectId，bridge 记住「当前有画布在轮询」以及它打开的项目；
- * 工具调用优先按 exec 的 session id 命中，命中不到就用最近活跃的那个，都没有就报 NO_OPEN_CANVAS。
+ * v1.161 多窗口（浮窗）改造：
+ *   以前这里只有**一个**全局 waiter 和一条全局 queue —— 默认「只有一个画布面板」，
+ *   新 poll 会顶掉旧 poll。现在画布可以拆成多个独立窗口，每个页面都有自己的
+ *   clientId 并各自长轮询：
+ *     - waiter 与收件队列**按 clientId 分开**，多个窗口可以同时挂起 poll，互不打断；
+ *     - 指令优先按「会话当前绑定的项目」选窗口；同一项目有多个窗口时，由第一次命中
+ *       的窗口（或显式 activate/pair 的窗口）负责，不会每次 poll 都换人；
+ *     - 窗口关闭/释放时，它的挂起 poll 立刻回 []，未完成的指令直接失败，不再傻等 30s；
+ *     - 没有任何绑定信息（老会话、非画布会话）时仍退回到「最近活跃窗口」，兼容旧行为。
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { randomUUID } from 'node:crypto';
@@ -37,21 +43,26 @@ export interface CanvasActionRequest {
 /** 画布侧返回的结果（结构由 canvasControlProtocol 的 CanvasResult 定义）。 */
 export type CanvasActionResult = Record<string, unknown>;
 
+interface Waiter {
+  resolve: (requests: CanvasActionRequest[]) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
 interface ClientEntry {
   clientId: string;
   projectId: string;
   lastSeen: number;
-}
-
-interface Waiter {
-  resolve: (requests: CanvasActionRequest[]) => void;
-  timer: ReturnType<typeof setTimeout>;
+  /** 这个窗口当前挂着的长轮询（每个窗口最多一个）。 */
+  waiting: Waiter | null;
+  /** 已经派给这个窗口、还没被它的 poll 取走的指令。 */
+  inbox: CanvasActionRequest[];
 }
 
 interface PendingResult {
   resolve: (result: CanvasActionResult) => void;
   reject: (error: Error) => void;
   timer: ReturnType<typeof setTimeout>;
+  clientId: string;
 }
 
 export interface CanvasBridgeOptions {
@@ -59,6 +70,15 @@ export interface CanvasBridgeOptions {
   pollTimeoutMs?: number;
   /** 工具等待画布回执的默认超时 */
   requestTimeoutMs?: number;
+  /**
+   * 会话 → 当前绑定项目。由 index.ts 接入 chatHub / dockSessions /
+   * presets 的统一判定；拿不到就返回空字符串或 undefined。
+   */
+  resolveProject?: (sessionId: string) => string | undefined | null;
+  /** 一个窗口多久没心跳就不再算「活着」，默认 60s（客户端每 10s 心跳一次）。 */
+  clientTtlMs?: number;
+  /** 最多保留多少个最近 client，默认 32（超出时淘汰最老的、没有挂起 poll 的）。 */
+  clientCap?: number;
 }
 
 export interface CanvasBridge {
@@ -71,7 +91,7 @@ export interface CanvasBridge {
   /** 让画布执行一条指令并等回执。 */
   request(
     command: Record<string, unknown>,
-    options?: { sessionId?: string; timeoutMs?: number },
+    options?: { sessionId?: string; timeoutMs?: number; projectId?: string },
   ): Promise<CanvasActionResult>;
   status(): Record<string, unknown>;
 }
@@ -95,59 +115,111 @@ export class CanvasTimeoutError extends Error {
 export function createCanvasBridge(options: CanvasBridgeOptions = {}): CanvasBridge {
   const pollTimeoutMs = options.pollTimeoutMs ?? 20_000;
   const requestTimeoutMs = options.requestTimeoutMs ?? 30_000;
+  const clientTtlMs = options.clientTtlMs ?? 60_000;
+  const clientCap = options.clientCap ?? 32;
 
-  /** clientId → 最近一次 poll 的信息 */
+  /** clientId → 最近一次 poll 的信息 + 该窗口自己的 waiter / inbox。 */
   const clients = new Map<string, ClientEntry>();
-  /** 最近一次 poll 过的 clientId（用于「只有一块画布」时的兜底命中） */
+  /** 最近一次 poll/list/heartbeat 过的 clientId（无项目绑定信息时的兜底）。 */
   let lastClientId: string | null = null;
-  /** 正在挂起的长轮询 */
-  let waiter: Waiter | null = null;
-  /** 待取走的指令 */
-  const queue: CanvasActionRequest[] = [];
-  /** 等回执的工具调用 */
+  /**
+   * projectId → 负责这个项目的 clientId。
+   *
+   * 同一项目在两个窗口里打开时，默认第一个命中的窗口当控制窗口；只有显式的
+   * activate/pair，或那个窗口关闭/过期，才会换人。这样长轮询来回切换不会让
+   * agent 的连续读取/编辑落到两个不同窗口上。
+   */
+  const preferredByProject = new Map<string, string>();
+  /** 等回执的工具调用。 */
   const pending = new Map<string, PendingResult>();
 
+  function isLive(entry: ClientEntry): boolean {
+    return entry.waiting !== null || Date.now() - entry.lastSeen <= clientTtlMs;
+  }
+
+  function liveClients(): ClientEntry[] {
+    return [...clients.values()].filter(isLive);
+  }
+
+  function settleWaiter(entry: ClientEntry, requests: CanvasActionRequest[]): void {
+    const waiter = entry.waiting;
+    if (!waiter) return;
+    entry.waiting = null;
+    clearTimeout(waiter.timer);
+    waiter.resolve(requests);
+  }
+
   /**
-   * 选一个「当前在轮询的画布」。
-   *
-   * 局限（有意为之）：DSH 的页面注册表在客户端，host 看不到「哪个页面属于哪个会话」，
-   * 而画布侧的长轮询只带 clientId/projectId。所以这里用「最近一次 poll 的 client」
-   * 作为命中目标 —— 单机单人、画布面板只开一个的前景下足够准；
-   * 若将来要支持多窗口，就让画布在 poll 里带上 sessionId（改 client 半那几行）。
+   * 窗口消失 / 被释放：让它挂着的 poll 立刻结束，并把还在等这个窗口回执的工具调用
+   * 立刻拒绝；不这样做的话，用户关掉浮窗后 agent 要空等 30 秒才收到超时。
    */
+  function dropClient(clientId: string, message = '这个画布窗口已经关闭，未完成的指令已取消。请在仍打开的画布窗口重试。'): void {
+    const entry = clients.get(clientId);
+    if (!entry) return;
+    clients.delete(clientId);
+    if (lastClientId === clientId) lastClientId = null;
+    for (const [projectId, owner] of preferredByProject) {
+      if (owner === clientId) preferredByProject.delete(projectId);
+    }
+    settleWaiter(entry, []);
+    for (const [requestId, waiter] of pending) {
+      if (waiter.clientId !== clientId) continue;
+      pending.delete(requestId);
+      clearTimeout(waiter.timer);
+      waiter.reject(new CanvasNotOpenError(message));
+    }
+  }
+
   function activeClient(): ClientEntry | null {
     if (lastClientId) {
       const preferred = clients.get(lastClientId);
-      if (preferred) return preferred;
+      if (preferred && isLive(preferred)) return preferred;
     }
-    const first = clients.values().next();
-    return first.done ? null : first.value;
+    let best: ClientEntry | null = null;
+    for (const entry of clients.values()) {
+      if (!isLive(entry)) continue;
+      if (!best || entry.lastSeen > best.lastSeen) best = entry;
+    }
+    return best;
   }
 
-  function flushQueue(): void {
-    if (!waiter || queue.length === 0) return;
-    const current = waiter;
-    waiter = null;
-    clearTimeout(current.timer);
-    current.resolve(queue.splice(0, queue.length));
+  function clientForProject(projectId: string): ClientEntry | null {
+    const preferredId = preferredByProject.get(projectId);
+    if (preferredId) {
+      const preferred = clients.get(preferredId);
+      if (preferred && preferred.projectId === projectId && isLive(preferred)) return preferred;
+      preferredByProject.delete(projectId);
+    }
+    let best: ClientEntry | null = null;
+    for (const entry of clients.values()) {
+      if (entry.projectId !== projectId || !isLive(entry)) continue;
+      if (!best || entry.lastSeen > best.lastSeen) best = entry;
+    }
+    if (!best) return null;
+    preferredByProject.set(projectId, best.clientId);
+    return best;
   }
 
-  function holdPoll(clientId: string, projectId: string): Promise<CanvasActionRequest[]> {
-    // 同一时刻只保留一个挂起的长轮询：新的 poll 到达说明旧的已经断了
-    if (waiter) {
-      const previous = waiter;
-      waiter = null;
-      clearTimeout(previous.timer);
-      previous.resolve([]);
-    }
-    void clientId;
-    void projectId;
+  function deliverQueued(entry: ClientEntry): void {
+    if (!entry.waiting || entry.inbox.length === 0) return;
+    const requests = entry.inbox.splice(0, entry.inbox.length);
+    settleWaiter(entry, requests);
+  }
+
+  function holdPoll(entry: ClientEntry): Promise<CanvasActionRequest[]> {
+    // 同一窗口同一时刻只保留一个挂起的长轮询：新的 poll 到达说明旧的已经断了。
+    if (entry.waiting) settleWaiter(entry, []);
     return new Promise<CanvasActionRequest[]>((resolve) => {
-      const timer = setTimeout(() => {
-        waiter = null;
-        resolve([]);
-      }, pollTimeoutMs);
-      waiter = { resolve, timer };
+      const waiter: Waiter = {
+        resolve,
+        timer: setTimeout(() => {
+          if (entry.waiting === waiter) {
+            entry.waiting = null;
+            resolve([]);
+          }
+        }, pollTimeoutMs),
+      };
+      entry.waiting = waiter;
     });
   }
 
@@ -156,20 +228,31 @@ export function createCanvasBridge(options: CanvasBridgeOptions = {}): CanvasBri
     return body && typeof body === 'object' ? (body as Record<string, unknown>) : {};
   }
 
-  function touch(body: Record<string, unknown>): { clientId: string; projectId: string } {
-    const clientId = typeof body.clientId === 'string' ? body.clientId : 'anonymous';
+  function touch(body: Record<string, unknown>): ClientEntry {
+    const clientId = typeof body.clientId === 'string' && body.clientId ? body.clientId : 'anonymous';
     const projectId = typeof body.projectId === 'string' ? body.projectId : '';
-    clients.set(clientId, { clientId, projectId, lastSeen: Date.now() });
-    lastClientId = clientId;
-    // 只保留最近活跃的若干连接，避免长期运行后无限增长
-    if (clients.size > 16) {
-      const sorted = [...clients.values()].sort((a, b) => a.lastSeen - b.lastSeen);
-      for (const entry of sorted.slice(0, clients.size - 16)) clients.delete(entry.clientId);
+    let entry = clients.get(clientId);
+    if (!entry) {
+      entry = { clientId, projectId, lastSeen: 0, waiting: null, inbox: [] };
+      clients.set(clientId, entry);
     }
-    return { clientId, projectId };
+    entry.projectId = projectId;
+    entry.lastSeen = Date.now();
+    lastClientId = clientId;
+
+    // 只保留最近活跃的若干连接，避免长期运行后无限增长（有挂起 poll 的先不动）。
+    if (clients.size > clientCap) {
+      const idle = [...clients.values()]
+        .filter((candidate) => candidate.waiting === null)
+        .sort((a, b) => a.lastSeen - b.lastSeen);
+      for (const candidate of idle.slice(0, Math.max(0, clients.size - clientCap))) {
+        dropClient(candidate.clientId);
+      }
+    }
+    return entry;
   }
 
-  return {
+  const bridge: CanvasBridge = {
     async handle(subPath, method, req, res) {
       if (method !== 'POST') {
         // 上游客户端全部用 POST（含 list/refresh）
@@ -191,12 +274,13 @@ export function createCanvasBridge(options: CanvasBridgeOptions = {}): CanvasBri
           return true;
         }
         case '/poll': {
-          const { clientId, projectId } = touch(body);
-          if (queue.length > 0) {
-            sendJson(res, 200, queue.splice(0, queue.length));
+          const entry = touch(body);
+          if (entry.inbox.length > 0) {
+            // 这个窗口已经有待执行指令：立即给，不让它挂起。
+            sendJson(res, 200, entry.inbox.splice(0, entry.inbox.length));
             return true;
           }
-          const requests = await holdPoll(clientId, projectId);
+          const requests = await holdPoll(entry);
           sendJson(res, 200, requests);
           return true;
         }
@@ -226,7 +310,9 @@ export function createCanvasBridge(options: CanvasBridgeOptions = {}): CanvasBri
         }
         case '/activate':
         case '/pair': {
-          touch(body);
+          const entry = touch(body);
+          // 显式配对的窗口接管这个项目的控制权（仍保留其它窗口的长轮询）。
+          if (entry.projectId) preferredByProject.set(entry.projectId, entry.clientId);
           // 画布 UI 的配对面板需要这几个字段，本地版给一份「无需配对」的答复
           sendJson(res, 200, {
             command: '',
@@ -239,8 +325,7 @@ export function createCanvasBridge(options: CanvasBridgeOptions = {}): CanvasBri
         case '/revoke':
         case '/release': {
           const clientId = typeof body.clientId === 'string' ? body.clientId : '';
-          if (clientId) clients.delete(clientId);
-          if (lastClientId === clientId) lastClientId = null;
+          if (clientId) dropClient(clientId);
           sendJson(res, 200, { ok: true });
           return true;
         }
@@ -252,11 +337,35 @@ export function createCanvasBridge(options: CanvasBridgeOptions = {}): CanvasBri
     },
 
     request(command, requestOptions = {}) {
-      const client = activeClient();
-      if (!client) throw new CanvasNotOpenError();
+      let projectId =
+        typeof requestOptions.projectId === 'string' ? requestOptions.projectId.trim() : '';
+      if (!projectId && requestOptions.sessionId && options.resolveProject) {
+        try {
+          const resolved = options.resolveProject(requestOptions.sessionId);
+          projectId = typeof resolved === 'string' ? resolved.trim() : '';
+        } catch {
+          // 会话/项目解析失败不掀翻工具调用：下面会按旧行为退回最近活跃窗口。
+          projectId = '';
+        }
+      }
+
+      let client: ClientEntry | null = null;
+      if (projectId) {
+        client = clientForProject(projectId);
+        if (!client) {
+          if (liveClients().length === 0) throw new CanvasNotOpenError();
+          throw new CanvasNotOpenError(
+            `画布窗口当前没有打开这个项目（${projectId}）。请在画布里打开它，或者关掉旧的画布窗口后重试。`,
+          );
+        }
+      } else {
+        client = activeClient();
+        if (!client) throw new CanvasNotOpenError();
+      }
       if (!client.projectId) {
         throw new CanvasNotOpenError('画布已打开，但还没有进入任何项目 —— 请先在画布里新建或打开一个项目。');
       }
+
       const timeoutMs = requestOptions.timeoutMs ?? requestTimeoutMs;
       const request: CanvasActionRequest = {
         requestId: randomUUID(),
@@ -270,26 +379,40 @@ export function createCanvasBridge(options: CanvasBridgeOptions = {}): CanvasBri
           pending.delete(request.requestId);
           reject(new CanvasTimeoutError());
         }, timeoutMs);
-        pending.set(request.requestId, { resolve, reject, timer });
+        pending.set(request.requestId, { resolve, reject, timer, clientId: client.clientId });
       });
-      queue.push(request);
-      flushQueue();
+      client.inbox.push(request);
+      deliverQueued(client);
       return done;
     },
 
     status() {
       const now = Date.now();
+      let queued = 0;
+      let waitingPolls = 0;
+      for (const entry of clients.values()) {
+        queued += entry.inbox.length;
+        if (entry.waiting) waitingPolls += 1;
+      }
+      const preferredClientIds = new Set(preferredByProject.values());
       return {
         clients: [...clients.values()].map((entry) => ({
           clientId: entry.clientId,
           projectId: entry.projectId,
           lastSeen: entry.lastSeen,
           idleMs: now - entry.lastSeen,
+          waiting: entry.waiting !== null,
+          inbox: entry.inbox.length,
+          preferred: preferredClientIds.has(entry.clientId),
         })),
-        queued: queue.length,
+        queued,
         pendingRequests: pending.size,
-        polling: waiter !== null,
+        waitingPolls,
+        polling: waitingPolls > 0,
+        preferredProjects: Object.fromEntries(preferredByProject),
       };
     },
   };
+
+  return bridge;
 }

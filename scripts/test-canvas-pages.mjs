@@ -277,6 +277,10 @@ const setInputValue = (element, value) => {
     cards().map((card) => card.getAttribute('data-project-id')).join(','),
   );
   check('卡片上有封面 URL（来自真实素材）', Boolean(cards().find((c) => c.getAttribute('data-project-id') === PROJECT_ID)?.querySelector('img')));
+  check(
+    '卡片上有「新窗口」浮窗入口',
+    Boolean(cards().find((c) => c.getAttribute('data-project-id') === PROJECT_ID)?.querySelector('[data-fisherai-project-popout]')),
+  );
   check('卡片墙末尾有「新建项目」卡', Boolean(doc.querySelector('[data-fisherai-project-new]')));
   check('左栏四个视图分组都在', doc.querySelectorAll('[data-fisherai-projects-facet]').length === 4);
   check('左栏有筛选 chip（图片/视频/文本）', doc.querySelectorAll('[data-fisherai-projects-kind]').length === 4);
@@ -298,6 +302,7 @@ const setInputValue = (element, value) => {
   check('切到列表视图后表格行出现', doc.querySelectorAll('[data-fisherai-project-row]').length >= 2, String(doc.querySelectorAll('[data-fisherai-project-row]').length));
   check('列表视图有右侧详情栏', Boolean(doc.querySelector('[data-fisherai-project-drawer]')));
   check('详情栏里有「打开画布」', Boolean(doc.querySelector('[data-fisherai-project-open]')));
+  check('详情栏里有「在新窗口打开」', Boolean(doc.querySelector('[data-fisherai-project-drawer] [data-fisherai-project-popout]')));
 
   // Esc 关闭
   doc.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
@@ -321,6 +326,9 @@ const setInputValue = (element, value) => {
     String(doc.querySelector('[title="点击重命名"]')?.textContent ?? '').includes('殿前'),
     String(doc.querySelector('[title="点击重命名"]')?.textContent ?? '(none)').slice(0, 40),
   );
+  const headerPopout = doc.querySelector('.af-canvas-header [data-fisherai-canvas-popout]');
+  check('画布顶栏有「独立窗口」入口', Boolean(headerPopout));
+  check('画布顶栏的「独立窗口」可拖拽（draggable=true）', headerPopout?.getAttribute('draggable') === 'true');
 }
 
 {

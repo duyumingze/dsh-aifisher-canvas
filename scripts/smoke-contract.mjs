@@ -325,22 +325,13 @@ if (canvasSrc) {
   check('画布产物会把 host 的失败提示（hint）接进错误文案',
     /（\$\{\w+\}）/.test(canvasSrc) && canvasSrc.includes('hint'), '');
 
-  // 右侧对话面板（v1.9）：面板本体是 vendor 的，我们要保证①它真的被打进产物、
-  // ②它的两个贴边元素已被补丁改成贴画布、③模型清单走我们的桥而不是上游那份空的闭源目录。
-  check('画布产物含右侧对话面板与启动球',
+  // v1.161.2：旧「渡雨鸣泽 Agent」面板已从 DSH 的 SidePanels React 槽位卸载（不再只是 CSS 隐藏）。
+  // vendor 源码还在包里（host 的 /chat/* 兼容后端也在），但画布加载时不再装旧模型桥、不再拉 /chat/models。
+  check('旧 Agent 的组件源码仍在 vendor 包里（只是不挂载，没删上游源）',
     canvasSrc.includes('data-fisherai-agent-panel') && canvasSrc.includes('data-fisherai-agent-launcher'),
     '');
-  check('对话面板已贴画布右缘（vendor 补丁 fixed→absolute）',
-    canvasSrc.includes('absolute top-0 right-0 h-full border-l flex flex-col z-40') &&
-      !canvasSrc.includes('fixed top-0 right-0 h-full border-l flex flex-col z-40'),
-    '');
-  check('助手启动球已贴画布右下且不压「退出画布」',
-    canvasSrc.includes('absolute bottom-20 right-6 rounded-full') &&
-      !canvasSrc.includes('fixed bottom-6 right-6 rounded-full'),
-    '');
-  check('画布产物装了 DSH 模型桥（面板的下拉读它）',
-    canvasSrc.includes('__FISHERAI_AGENT_MODEL_AVAILABILITY__') &&
-      canvasSrc.includes('/api/aifisher/canvas/chat/models'),
+  check('画布加载不再安装旧 Agent 的模型桥（不再拉 /chat/models）',
+    !canvasSrc.includes('/api/aifisher/canvas/chat/models'),
     '');
 }
 

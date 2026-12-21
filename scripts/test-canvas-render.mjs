@@ -281,6 +281,28 @@ check('样式含面板内适配（视口尺寸类退回容器）',
 check('画布根视图确实用了 w-screen（所以适配规则是必需的）', html.includes('w-screen') || html.includes('h-screen'), '');
 check('画布确实请求了本地后端', fetchCalls.some((call) => call.includes('/api/aifisher/canvas/workflows')), fetchCalls.slice(0, 6).join(' , ') || '(none)');
 
+// v1.161.2：旧画布内「渡雨鸣泽 Agent」已从 React 槽位卸载（v1.161.1 只是 CSS display:none）。
+// 这里验「真没挂」：DOM 没有浮钮/面板、旧模型桥没装、旧面板的 hooks 也没发请求。
+check(
+  '旧 Agent 启动球 / 对话面板没有挂进 DOM（React 层已移除）',
+  window.document.querySelector('[data-fisherai-agent-launcher]') === null &&
+    window.document.querySelector('[data-fisherai-agent-panel]') === null,
+  `launcher=${window.document.querySelectorAll('[data-fisherai-agent-launcher]').length} panel=${window.document.querySelectorAll('[data-fisherai-agent-panel]').length}`,
+);
+check(
+  '旧 Agent 的 DSH 模型桥不再安装（window.__FISHERAI_AGENT_MODEL_AVAILABILITY__ 不存在）',
+  window.__FISHERAI_AGENT_MODEL_AVAILABILITY__ === undefined,
+  String(typeof window.__FISHERAI_AGENT_MODEL_AVAILABILITY__),
+);
+const legacyAgentFetches = fetchCalls.filter((call) =>
+  /\/api\/aifisher\/canvas\/(?:chat|agent\/codex)\//.test(call),
+);
+check(
+  '旧 Agent 的 hooks 不再发后台请求（无 /chat/models、/chat/sessions、/agent/codex/*）',
+  legacyAgentFetches.length === 0,
+  legacyAgentFetches.slice(0, 6).join(' | ') || '(none)',
+);
+
 // ---------------------------------------------------------------- 4b) v1.2 的三块前端能力真挂上了
 //
 // v1.1 把 host 侧 /media-download/* 与 /prompt-assistant/* 写好了却没装前端：

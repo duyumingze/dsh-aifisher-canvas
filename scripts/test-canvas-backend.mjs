@@ -13,7 +13,7 @@
  * 用法：node scripts/test-canvas-backend.mjs   （需要先 build）
  * 数据落在临时 DSH_HOME 下，不会碰真实画布数据。
  */
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable, Writable } from 'node:stream';
@@ -596,8 +596,16 @@ async function comfyApi(method, path, body) {
   await waitForFinish(revalidated);
   check('带 If-None-Match 再取 → 304 且不带正文', revalidated.statusCode === 304 && revalidated.chunks.length === 0, `${revalidated.statusCode} ${revalidated.text().length}`);
 
+  // 内容哈希 chunk 的文件名会随每次构建变（以前这里写死成某一版的
+  // mjStyleCatalog-DzJCaPGy.js，一重建就红）；从 lib/canvas 现场找一个。
+  const chunkName =
+    readdirSync(join(ROOT, 'lib', 'canvas')).find((name) => /^mjStyleCatalog-[A-Za-z0-9_-]{8}\.js$/.test(name)) ??
+    readdirSync(join(ROOT, 'lib', 'canvas')).find((name) => /^creativeCatalog-[A-Za-z0-9_-]{8}\.js$/.test(name));
   const chunk = new FakeResponse();
-  await appRoute.handler(makeReq('GET', '/api/aifisher/canvas-app/mjStyleCatalog-DzJCaPGy.js'), chunk);
+  await appRoute.handler(
+    makeReq('GET', `/api/aifisher/canvas-app/${chunkName ?? 'missing-chunk.js'}`),
+    chunk,
+  );
   await waitForFinish(chunk);
   check('画布应用的 chunk 也能取到', chunk.statusCode === 200 && chunk.text().length > 100_000, `${chunk.statusCode} ${chunk.text().length}`);
   check(

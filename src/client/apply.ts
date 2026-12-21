@@ -36,6 +36,7 @@ import {
   CanvasNodeReferenceChip,
   installCanvasNodeReferences,
 } from './canvasReferences';
+import { installCanvasWindowDock } from '../shared/canvasWindowDrag';
 
 export const name = 'dsh-aifisher-canvas-client';
 export const inject = ['slots'];
@@ -645,6 +646,67 @@ export function apply(ctx: Context & { slots: SlotsLike }) {
   };
 
   /**
+   * 浮窗被拖回 DSH 主窗口后，把它重新嵌进「画布 + 对话」的普通模式（v1.161）。
+   *
+   * drop 发生时 CanvasShell 通常**还没挂载**（拆出去的时候刚退回 Conversation），
+   * 所以这里先把项目写进 sessionStorage 的 resume 记录，再 selectPanel 把画布面板
+   * 叫回来；如果画布已经挂着（拖回的是另一个项目的浮窗），则反复派发 vendor 的
+   * `fisherai:open-project`，直到画布的 workflowId 对上为止。
+   */
+  const dockCanvasFromWindow = (projectId: string) => {
+    const id = typeof projectId === 'string' ? projectId.trim() : '';
+    if (!id) return;
+    try {
+      let sameWorkflow = false;
+      try {
+        const raw = window.sessionStorage.getItem('fisherai.canvas.resume.v1');
+        sameWorkflow = Boolean(raw && (JSON.parse(raw) as { workflowId?: unknown } | null)?.workflowId === id);
+      } catch {
+        sameWorkflow = false;
+      }
+      // 同项目的旧 resume 保留（还带着上次视口）；不同项目才写一份新的默认视口。
+      if (!sameWorkflow) {
+        window.sessionStorage.setItem(
+          'fisherai.canvas.resume.v1',
+          JSON.stringify({
+            version: 1,
+            workflowId: id,
+            folderId: null,
+            viewport: { x: 0, y: 0, zoom: 1 },
+          }),
+        );
+      }
+    } catch {
+      /* 存储不可用：下面仍会开面板，至少能到项目库 */
+    }
+    const layout = layoutOf();
+    if (!layout) {
+      console.warn('[aifisher-canvas] 找不到 DSH layout 服务，无法把浮窗嵌回画布面板。');
+      return;
+    }
+    try {
+      layout.selectPanel(CANVAS_PANEL_ID);
+    } catch (error) {
+      console.error('[aifisher-canvas] 浮窗嵌回画布面板失败', error);
+      return;
+    }
+    let tries = 0;
+    const announce = () => {
+      tries += 1;
+      try {
+        window.dispatchEvent(new CustomEvent('fisherai:open-project', { detail: { id } }));
+      } catch {
+        /* CustomEvent 不可用（极老环境）时，resume 路径仍会接住 */
+      }
+      const current = (window as unknown as { __FISHERAI_CANVAS_PROJECT_ID__?: string })
+        .__FISHERAI_CANVAS_PROJECT_ID__;
+      if (current !== id && tries < 12) window.setTimeout(announce, 150);
+    };
+    window.setTimeout(announce, 60);
+  };
+  const disposeWindowDock = installCanvasWindowDock({ onDock: dockCanvasFromWindow });
+
+  /**
    * 把 onExit 作为 prop 传给面板组件（slot 注册本身不接受自定义 props）。
    *
    * 注意**必须把宿主发来的标准 props 原样转发**：`renderSlot` / `renderFactorySlot` 这些
@@ -728,6 +790,11 @@ export function apply(ctx: Context & { slots: SlotsLike }) {
   registerSlot('main', { name: 'main', key: LIBRARY_PANEL_ID }, withExit(CreativeLibraryPanel));
 
   return () => {
+    try {
+      disposeWindowDock();
+    } catch {
+      /* 卸载阶段忽略释放失败 */
+    }
     for (const dispose of disposers.splice(0)) {
       try {
         dispose();

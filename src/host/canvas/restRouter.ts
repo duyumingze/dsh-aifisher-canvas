@@ -33,6 +33,7 @@ import { gradeMirrorDiagnostics } from './gradeMirror';
 import { handleProjectArchiveApi, projectArchiveStatus } from './projectArchiveRouter';
 import { dataDirStatus } from './dataDir';
 import { handleDataDirApi } from './dataDirRouter';
+import { handleMotionHarnessApi, motionHarnessStatus } from './motionHarnessRouter';
 import { handleSourceSettingsApi, sourceSettingsStatus } from './sourceSettingsRouter';
 import { handleCloudChannelsApi } from './cloudChannelsRouter';
 import { handleTaskQueueApi, trackCloudTask } from './taskQueueRouter';
@@ -207,6 +208,8 @@ export async function handleCanvasApi(
       projects: projectsStatus(),
       // 项目数据目录（v1.43）：当前在用 / 重启后会用的那个 / 是否等重启
       dataDir: dataDirStatus(dirname(store.filePath)),
+      // 「启动帧驭」按钮（v1.162）：本机有没有帧驭的 mh 命令（找不到时按钮会给出安装提示）
+      motionHarness: motionHarnessStatus(),
       // 画布右侧对话面板（v1.9）：DSH 会话服务是否可用、有几条活跃回合
       chat: extras.chat
         ? { ...(extras.chat.chat?.status() ?? {}), store: extras.chat.store.stats() }
@@ -801,6 +804,8 @@ export async function handleCanvasApi(
       return;
     // 项目数据目录（v1.43）：设置 → 存储 里改「缓存目录」走这三条
     if (await handleDataDirApi({ req, res, parts, activeDir: dataDir })) return;
+    // 「启动帧驭」按钮（v1.162）：调 mh studio home 拿本机 Studio 地址
+    if (await handleMotionHarnessApi({ req, res, parts })) return;
     if (await handleAppearanceApi({ req, res, url, parts, deps: { dataDir } })) return;
     if (await handleSourceSettingsApi({ req, res, url, parts, deps: { dataDir } })) return;
     // 自配 OpenAI 通道（v1.11）：多通道 CRUD + 读端点模型清单（供界面多选）

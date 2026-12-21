@@ -248,6 +248,32 @@ check('生成中：卸载后把自己插的层清干净',
       body.includes('cursor: nwse-resize;'));
 }
 
+// ---------------------------------------------------------------- 4) 上游旧 Agent 对话整块移除（v1.161.1）
+
+/**
+ * 独立窗口没有 CanvasShell 那层作用域 CSS，上游自带的 Agent 浮钮 / 对话面板会冒出来，
+ * 和「界面 − 100% +」胶囊重叠。修法是把隐藏规则写进画布皮肤（两处都会安装）。
+ * 这里只钉规则还在（jsdom 不做排版；真机布局由 browser-check 场景看）。
+ */
+{
+  const skin = readFileSync(join(ROOT, 'src/client/canvas/skin.ts'), 'utf8');
+  const section = skin.slice(skin.indexOf('9. 上游自带'));
+  check(
+    '旧 Agent 浮钮 / 对话面板在画布皮肤里全局压掉（独立窗口不走 CanvasShell 也生效）',
+    section.includes('.af-canvas-mount [data-fisherai-agent-launcher],') &&
+      section.includes('.af-canvas-mount [data-fisherai-agent-panel] {') &&
+      section.includes('display: none !important;'),
+    String(section.length),
+  );
+  const body = section.slice(0, section.indexOf('`;'));
+  check(
+    '隐藏规则同时覆盖浮钮和面板（Codex 入口在面板里，随面板一起消失）',
+    body.indexOf('[data-fisherai-agent-launcher]') < body.indexOf('{') &&
+      body.indexOf('[data-fisherai-agent-panel]') < body.indexOf('{') &&
+      body.includes('display: none !important;'),
+  );
+}
+
 const pass = lines.filter((line) => line.startsWith('PASS')).length;
 lines.push('');
 lines.push(`SUMMARY pass=${pass} fail=${failures}`);

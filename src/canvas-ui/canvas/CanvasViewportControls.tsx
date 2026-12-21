@@ -28,6 +28,7 @@ import { cn } from '@/lib/utils';
 import { CanvasNodeSearch } from './CanvasNodeSearch';
 import { CanvasStoryboard } from './CanvasStoryboard';
 import { CanvasCopilot } from './CanvasCopilot';
+import { CanvasMotionHarness } from './CanvasMotionHarness';
 import { CanvasProjectArchive } from './CanvasProjectArchivePanel';
 import { CanvasTaskQueue } from './CanvasTaskQueue';
 import { CanvasWorkflowLibrary } from './CanvasWorkflowLibrary';
@@ -196,6 +197,17 @@ const CopilotBound: ReactTypes.ComponentType<{
   documentEpoch?: number;
 }> = (props) => CanvasCopilot(reactRuntime, props);
 CopilotBound.displayName = 'CanvasCopilotBound';
+
+/**
+ * 「启动帧驭」胶囊（v1.162）。
+ *
+ * 挂 Controls 槽位而不是头部：顶栏在「会话栏 + 任务队列」都开着时已经没有余量
+ * （真机量过 932px 画布只剩 ~24px），底部的「分镜」右侧才是空位。组件类型同样
+ * 必须是模块级常量，否则每次 Controls 重渲染都会重挂载把启动中 / 提示状态清掉。
+ */
+const MotionHarnessBound: ReactTypes.ComponentType<{ view: string }> = () =>
+  CanvasMotionHarness(reactRuntime);
+MotionHarnessBound.displayName = 'CanvasMotionHarnessBound';
 
 export function CanvasViewportControls(
   react: Runtime,
@@ -596,6 +608,12 @@ export function CanvasViewportControls(
         })
       : null;
 
+  /** 「启动帧驭」胶囊（v1.162）：贴「分镜」右侧的底部工具带。 */
+  const motionHarness =
+    view === 'canvas'
+      ? react.createElement(MotionHarnessBound, { key: 'motion-harness', view })
+      : null;
+
   /** 主动副驾（v1.59）：没建议时什么都不渲染（低打扰）；可关。 */
   const copilot =
     view === 'canvas'
@@ -631,6 +649,7 @@ export function CanvasViewportControls(
     workflowLibrary,
     projectArchive,
     storyboard,
+    motionHarness,
     copilot,
   );
 }

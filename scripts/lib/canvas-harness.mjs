@@ -71,6 +71,10 @@ export async function startHost(options = {}) {
       routes.set(route.path, route);
       return () => routes.delete(route.path);
     },
+    getOrigin() {
+      return ORIGIN;
+    },
+    protocol: 'http:',
   };
   const record = (level) => (...args) => {
     logs.push(
@@ -225,6 +229,15 @@ export async function startHost(options = {}) {
       if (name === 'tokenMeter') return options.tokenMeter;
       if (name === 'settings') return options.settings;
       if (name === 'credentials') return options.credentials;
+      // v1.161 画布浮窗：在真 Host 里这是 Connection 服务（createPeer + authentication）。
+      // 单测只在专门验证浮窗授权的用例里传，老套件仍拿 undefined，不影响其它路径。
+      if (name === 'connection') return options.connection;
+      // 真 Host 的 Connection 是 Cordis Service 代理：不经 ctx.get 直接点
+      // connection.authentication 会因没 inject 被拒（0.3.0-rc.4 真机 404 的根因）。
+      // 这里和真 Host 一样，把 connection.authentication 当独立服务键单独给。
+      if (name === 'connection.authentication') {
+        return options.connectionAuthentication ?? options.connection?.authentication;
+      }
       return undefined;
     },
     on(name, listener) {
@@ -242,7 +255,8 @@ export async function startHost(options = {}) {
   };
 
   const hostMod = await import(pathToFileURL(join(ROOT, 'lib/index.js')).href);
-  hostMod.apply(ctxStub);
+  if (options.windowConfig) hostMod.apply(ctxStub, options.windowConfig);
+  else hostMod.apply(ctxStub);
 
   function pickRoute(pathname) {
     let best = null;

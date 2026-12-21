@@ -770,4 +770,23 @@ html[data-af-theme='dark'],
     animation: none;
   }
 }
+
+/* ============================================================================
+   9. 上游自带「渡雨鸣泽 Agent」的浮钮 / 对话面板：DSH 版不再提供（v1.161.1 起）
+
+   DSH 版画布右侧已经有 DSH 原生会话栏（CanvasChatDock 嵌 conversation.content，
+   和主区 Conversation 是同一个会话、同一份 transcript）。上游这个 canvasAgentPanel
+   （带 Codex 菜单、模型下拉和输入框）在 host 的 canvasChatHub 里从 v1.149 起就标成
+   LEGACY 兼容层，平时只有 CanvasShell 里的作用域 CSS 在压它。
+
+   独立窗口没有 CanvasShell 那一层，于是它的圆钮（right:24 / bottom:80 附近）和面板又
+   冒出来：圆钮正好压在「界面 − 100% +」胶囊上，面板打开后胶囊又盖住输入区。
+   把规则放进画布皮肤（主窗口、独立窗口都会注入 installCanvasStyles），两处都看不见它。
+   v1.161.2 起 stage.tsx 的 CanvasSidePanelsBound 已不再把这两个子组件挂进 React 树
+   （hooks / 后台请求一起停掉），这段 CSS 留作兜底 —— 上游若从别处再渲染它们也看不到。
+   ========================================================================== */
+.af-canvas-mount [data-fisherai-agent-launcher],
+.af-canvas-mount [data-fisherai-agent-panel] {
+  display: none !important;
+}
 `;

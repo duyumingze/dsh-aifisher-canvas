@@ -267,6 +267,45 @@ function CanvasSidebarBound(props: Record<string, unknown>) {
   });
 }
 
+/**
+ * 侧栏（历史 / 素材 / 工作流预设）：上游 CanvasSidePanels 的 DSH 版替代品。
+ *
+ * v1.161.2：上游 CanvasSidePanels 固定渲染 5 个子组件 —— 前三块面板之外还有
+ * AgentLauncher / CanvasAgentPanel（旧「渡雨鸣泽 Agent」对话）。DSH 版从 v1.149 起
+ * 就用右侧 DSH 原生会话替代了它，v1.161.1 只是用 CSS 把旧元素 display:none；
+ * 组件其实还在 React 树里，hooks 照样跑（useCanvasAgentChat.refreshSessions、
+ * useCodexAgent 的窗口 focus 检查）。这里直接不渲染那两个子组件 —— 连 hook 都不再挂载。
+ *
+ * 字段照抄 vendor `CanvasSidePanels` 传给三个面板的那份；agent 相关的 props 一律忽略。
+ * 上游源码不动（vendor 每次构建重生成），改的是 dependencies 槽位。
+ */
+function CanvasSidePanelsBound(props: Record<string, unknown>) {
+  return React.createElement(
+    React.Fragment,
+    null,
+    React.createElement(Components.AssetHistory, {
+      isOpen: props.isHistoryPanelOpen,
+      onClose: props.onCloseHistoryPanel,
+      onSelectAsset: props.onSelectAsset,
+      panelY: props.historyPanelY,
+      projectId: props.projectId,
+    }),
+    React.createElement(Components.AssetLibrary, {
+      isOpen: props.isAssetLibraryOpen,
+      onClose: props.onCloseAssetLibrary,
+      onSelectAsset: props.onLibrarySelect,
+      panelY: props.assetLibraryY,
+      variant: props.assetLibraryVariant,
+    }),
+    React.createElement(Components.WorkflowLibrary, {
+      isOpen: props.isWorkflowPresetPanelOpen,
+      onClose: props.onCloseWorkflowPresetPanel,
+      onSelectWorkflow: props.onWorkflowPresetSelect,
+      panelY: props.workflowPresetPanelY,
+    }),
+  );
+}
+
 const dependencies: Dependencies = {
   usePanels: () => useCanvasPanels(React),
   useTitle: () => Editor.useCanvasTitle(React),
@@ -396,7 +435,7 @@ const dependencies: Dependencies = {
   Sidebar: CanvasSidebarBound as unknown as Dependencies['Sidebar'],
   Scene: view(Components.Scene),
   Controls: CanvasViewportControlsBound as unknown as Dependencies['Controls'],
-  SidePanels: view(Components.SidePanels),
+  SidePanels: CanvasSidePanelsBound as unknown as Dependencies['SidePanels'],
   Overlays: view(Components.Overlays),
   Annotation: AnnotationBound as unknown as Dependencies['Annotation'],
   Crop: CropBound as unknown as Dependencies['Crop'],

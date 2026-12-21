@@ -6,6 +6,125 @@
 > 对不上的（v1.70–v1.76 调色面板迭代、v1.82–v1.83 整页扩图）按批次合并并保留日期，
 > 不再写「未发布」这种既不是版本也不是日期的标题。
 
+## v1.162.0 — 2026-12-21
+
+### 新：画布底部「启动帧驭」按钮
+
+用户原话：「给画布ui里添加启动帧驭的启动按钮，你看看什么方式合适」。
+
+- **入口**：画布底部工具带、**分镜右侧**新增 **「启动帧驭」** 胶囊（`data-fisherai-motion-harness-launch`）。
+  没放顶栏：真机量过 932px 画布（会话栏 + 任务队列都开着）顶栏左右两组之间只剩 ~24px，
+  连一个 32px 图标都会和任务队列叠上；底部「分镜」右边本来就有空位。按钮在独立窗口里也在。
+- **点一下**：`POST /api/aifisher/canvas/motion-harness/open` → host 找 `mh` →
+  跑 `mh studio home --no-browser --output-format json`（需要时由它自己拉起帧驭 daemon）
+  → 把本机 Studio 首页地址交回画布 → `window.open(url, '_blank', 'noopener,noreferrer')`。
+  DSH 桌面版 Electron 的 `setWindowOpenHandler` 会把 http(s) 交给**系统浏览器**，不是新开 DSH 窗口。
+  按钮启动中 disabled + `aria-busy`，文案「启动中…」；成功后 `role=status` 提示 8 秒，
+  里面永远带 **「没看到窗口？点这里打开」** 的直链（弹窗被拦也能开）；失败是 `role=alert`，
+  原样带上 mh 的退出码 / stderr 最后一行与手跑命令。
+- **找不到 / 没装**：`501 MOTIONHARNESS_NOT_FOUND`，提示 `npm i -g @motionharness/cli`；
+  也可设 `MOTIONHARNESS_CLI` 指向 mh（设了就以它为准，不存在时不悄悄回落去用另一份）。
+  查找顺序：环境变量 → 常见落点（Windows 应用别名 `%LOCALAPPDATA%\Microsoft\WindowsApps\mh.cmd`、
+  npm 全局、pnpm、scoop；POSIX `~/.local/bin` / `/usr/local/bin` / `/opt/homebrew/bin`）→ PATH。
+  Windows 的 `.cmd` 垫片走 `cmd.exe /d /s /c`（`shell:false`，自己按 cmd 规则加引号），25 秒超时。
+- **安全**：只把 `http(s)` + 回环地址（127.0.0.1 / localhost / ::1）交给 `window.open`；
+  mh 输出非回环地址 → `502 MOTIONHARNESS_BAD_URL`，绝不打开。并发连点单飞（两次只起一个 mh）。
+  `/api/aifisher/canvas/motion-harness/status` 只读报 installed/cli；`/status` 的
+  `motionHarness` 字段也带上同一份读数（按钮报错时先看这里）。
+- **页面层**：`html.afg-page-open` 的「藏掉画布 chrome」清单加上按钮和提示条，项目库 / 设置
+  打开时不从页面下沿露出来。
+- 踩到的两个坑写进注释：① 不能拿 `window.open` 返回值判成功 —— Electron 的
+  `setWindowOpenHandler` deny 时返回 null 但已经交给系统浏览器打开了；② 按钮位置别按
+  「顶栏还剩多少」猜，实测会话栏 + 306px 任务队列的 inset 后顶栏只剩约 24px。
+- 回归：新增 `scripts/test-canvas-motion-harness.mjs`（39 项，已进 `suites.mjs`）：
+  假 mh 覆盖成功 / 非零退出 / 无 url / 非回环 / 找不到 / 并发单飞，以及按钮的位置属性、
+  点击链路（host → window.open）、启动中态、成功提示 + 回退直链、失败 alert、关闭 /
+  再点。typecheck 0 错；`test-canvas-shadcn-ui` 164、`test-canvas-skin` 25、
+  `test-canvas-render` 34、`test-canvas-task-queue` 109 全绿；`BROWSER_ONLY=canvas`
+  真 Chromium 场景新增 3 条断言（胶囊存在 / 在分镜右侧底部 / 中心命中它自己）并 fail=0；
+  底部「启动帧驭」胶囊（分镜右侧，94×36）截图见交付。
+  全量 `run-all-regressions`：78 套、4461 项，bad=0。
+
+## v1.161.2 — 2026-12-21
+
+### 改：旧「渡雨鸣泽 Agent」对话从 React 挂载层彻底移除
+
+v1.161.1 只是把旧浮钮 / 面板 `display:none` —— 组件还挂在 React 树里，`useCanvasAgentChat` 的
+`refreshSessions`、`useCodexAgent` 的状态检查照样跑。用户说「移除吧」，这次真卸掉。
+
+- `src/client/canvas/stage.tsx` 新增 `CanvasSidePanelsBound`：DSH 版侧栏只渲染历史 / 素材 / 工作流预设，
+  不再渲染 `AgentLauncher` / `CanvasAgentPanel`。浮钮 / 面板 DOM 没了，这两个 hooks 和它们的后台请求也一起停了。
+- `src/client/canvas/bootstrap.ts` 不再安装只给旧面板用的 `installDshAgentModelBridge`
+  （`__FISHERAI_AGENT_MODEL_AVAILABILITY__` 桥以及启动时对 `/api/aifisher/canvas/chat/models` 的请求都消失）。
+- 保留 vendor 源与 host 的 `/chat/*` 兼容后端（LEGACY；`test-canvas-agent-chat` 的接口级用例继续守契约）；
+  `skin.ts` / `CanvasShell` 的 display:none 规则留作兜底。
+- 回归更新：`test-canvas-render` 加 3 项（无浮钮/面板 DOM、无旧模型桥、无 `/chat/*` 请求）；
+  `test-canvas-agent-chat` 末段从「面板挂在画布上」改成「旧面板不挂载 + 兼容后端还在」（66 → 56）；
+  `test-canvas-chat-dock` 加 1 项（SidePanels 槽位只剩三块）；`smoke-contract`（60 → 58）与
+  `browser-check` 的 chat 场景同步改成「已移除」。
+- 回归：typecheck 0 错；`test-canvas-render` 34、`test-canvas-agent-chat` 56、`test-canvas-chat-dock` 76、
+  `test-canvas-skin` 25、`test-canvas-windows` 60、`smoke-contract` 58 全绿。
+
+## v1.161.1 — 2026-12-21
+
+### 修：独立窗口里冒出来的旧「渡雨鸣泽 Agent」对话整块移除
+
+用户原话：「图1这两个ui重叠了」「图2标注的功能就不要啦」「图3的ui也重叠了」「这个对话窗口和自带的对话窗口有什么区别」
+「要不直接把这个对话移除吧！感觉没什么用」。
+
+- **根因**：v1.161 的独立窗口只挂画布产物，没有 CanvasShell 那层 `agent-suppress` 作用域样式；
+  上游自带的 `CanvasAgentLauncher`（右下角圆钮）与 `CanvasAgentPanel`（带 Codex 菜单 / 模型下拉 /
+  输入框的旧对话）于是重新冒出来。圆钮正好压在「界面 − 100% +」胶囊上，面板打开后胶囊又盖住输入区。
+- **修**：`src/client/canvas/skin.ts` 第 9 段把 `[data-fisherai-agent-launcher]` 和
+  `[data-fisherai-agent-panel]` 的 `display:none !important` 放进画布皮肤（`.af-canvas-mount` 前缀，
+  主窗口和独立窗口都会经 `installCanvasStyles()` 注入）。旧对话、它的 Codex 入口和浮钮都不再出现。
+  vendor 树与旧 `/chat/*` 兼容后端不动（`canvasChatHub.ts` 自 v1.149 起就标成 LEGACY）。
+- **这个窗口是什么**：上游旧面板，不是 DSH 自带对话。DSH 版画布右侧栏是 `CanvasChatDock` 把
+  `conversation.content` 以 embedded 形态嵌进来 —— 和主区 Conversation 是**同一个会话、同一份
+  transcript**；独立窗口没有 DSH 外壳，也就没有这条会话栏，要聊天回主窗口。
+- **回归**：`test-canvas-skin` 加 2 项（皮肤里的全局隐藏规则）；`test-canvas-windows` 加 1 项
+  （独立窗口加载的画布产物带着这条规则）。typecheck 0 错；`test-canvas-chat-dock`、`test-canvas-skin`、
+  `test-canvas-windows`、`test-canvas-render` 通过。文档里「浮窗里只有画布」的说法现在真的成立了。
+
+## v1.161.0 — 2026-12-21
+
+### 新：画布独立窗口（浮窗）—— 拖到第二块屏，可多开
+
+用户原话：「现在我两块屏幕。但只能用1块，效率被拉低了。能不能做出像win窗口一样的悬浮窗口分离出来，支持多开。」
+
+- **入口**：项目库卡片悬停动作 / 项目详情栏 / 顶部主推项目都有「新窗口」，已进入项目时画布顶栏还有「独立窗口」。
+  每次点击都会**新开**一个桌面窗口，同一个项目也能多开。窗口用 Edge / Chrome 的 `--app` 应用模式承载，
+  有系统标题栏、任务栏和 `Win`+方向键贴靠，可以直接拖到另一块屏；窗口里只有画布，主窗口仍可聊天 / 做别的项目。
+- **独立页** `src/host/canvas/canvasWindows.ts`：Host 在 `/aifisher-canvas-window` 返回独立页，复用现有画布产物
+  `/api/aifisher/canvas-app/canvas-app.js`（页面把 current project 写进 `sessionStorage` 的 resume 记录后
+  `mountCanvas` 直接进项目）。`/api/aifisher/canvas-window/open` 每次新开；`status` 报浏览器 / 授权 / 最近窗口。
+- **授权**：不复制 Electron 持有的 `dsh-desktop-session`。打开时生成 10 分钟有效、只能用一次的 ticket 放 URL；
+  独立页路由匿名验证 ticket → 303 到干净地址并种 `dsh-aifisher-canvas-window` Cookie
+  （HttpOnly + SameSite=Strict + Path=/）。本插件注册一个 Connection 认证提供者：只认这个 Cookie，返回 owner peer。
+  secret 落在 `$DSH_HOME/aifisher-canvas-windows/auth.secret`（DSH 重启后已开浮窗还能继续用），
+  浏览器资料目录也独立放在 `$DSH_HOME/aifisher-canvas-windows/browser-profile`，不动日常浏览器。
+  自动找 Edge / Chrome；找不到回 `BROWSER_MISSING`，缺 Connection 回 `WINDOW_AUTH_UNAVAILABLE`。
+  支持可选配置 `browserPath` / `windowWidth` / `windowHeight` / `windowPosition` / `cascadeStep`。
+- **多窗口 bridge**（`agentBridge.ts`）：每个 clientId 有自己的 waiter 和 inbox，多个窗口能同时长轮询，不再互相顶掉；
+  `canvas_control` 优先按会话在 `dockSessions` 绑定的项目选窗口，同一项目多开时锁定第一个控制窗口
+  （`activate/pair` 可显式切换）；`release` 会立刻叫醒挂起 poll 并取消该窗口未完成的调用。
+  没有会话绑定信息时仍退回到最近活跃窗口，兼容旧行为。
+- **撕标签式拖拽**（同日补）：用户「假如我在这一栏（红色箭头）的标志中拖拽出来的话它就变成了一个
+  窗口，DSHEEK 就还原回去正常的状态。当我托回到对话框左侧时弹出提示，松开变成正常的画布模式。」
+  顶栏「独立窗口」兼作拖拽把手：主窗口内按住它拖出窗口边界松手 → 按落点开浮窗（窗口移动到落点），
+  再通知 CanvasShell 走 `onExit` → DSH 主窗口退回 Conversation；浮窗里把同一个把手拖回 DSH 主窗口 →
+  主窗口的 document 级 drop 接收器（放在 client apply 里，**对话视图、CanvasShell 未挂载时也在**）
+  显示「松开，回到正常画布模式」提示层，松手后 `selectPanel` 重新挂画布并载入该项目；浮窗收到
+  dropEffect=move 后 `window.close()` 自己退场。用自定义 MIME 认亲，不拦截 DSH 的文件/文本拖拽。
+- 回归：typecheck src 0 错；新增 `test:windows` 57 项（ticket 一次性 / 过期 / Cookie 认证 / 缺浏览器 / 多开 /
+  真实 `canvas_control` 双窗口路由 / release 回收）；`test-canvas-pages` 117（含新入口 DOM）；
+  `test-canvas-backend` 84（修掉两个写死旧 chunk 文件名的既有失败，改从 `lib/canvas` 现场取）。
+  `smoke-contract` 60、`test-canvas-home` 12、`test-canvas-render` 31、`test-canvas-agent-chat` 66、
+  `test-canvas-agent-tools` 69 全绿；真机 headless 截图确认独立页无 DSH 外壳、新顶栏「独立窗口」按钮可见、
+  项目按 resume 直接进入画布。文档同步 `README.md` 与 `使用说明.md`。
+  全量：77 套 4326 项通过，另 2 套为既有环境 / 测试自身问题（`test-media-editing` 本机没有 ffmpeg、
+  `test-canvas-markdown` 的 jsdom 没有 getClientRects / alert），与本次改动无关。
+
 ## v1.160.0 — 2026-12-20
 
 ### 改：节点组连线不再过滤上游；单节点也能打组

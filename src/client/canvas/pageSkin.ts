@@ -104,7 +104,9 @@ html.afg-page-open .af-uity,
 html.afg-page-open [data-fisherai-minimap],
 html.afg-page-open [data-fisherai-task-queue],
 html.afg-page-open [data-fisherai-copilot-pill],
-html.afg-page-open [data-fisherai-storyboard-toggle] {
+html.afg-page-open [data-fisherai-storyboard-toggle],
+html.afg-page-open [data-fisherai-motion-harness-launch],
+html.afg-page-open [data-fisherai-motion-harness-notice] {
   display: none !important;
 }
 
@@ -619,7 +621,7 @@ html.afg-page-open [data-fisherai-project-dashboard="true"] {
 .afp-hero-eyebrow { display: flex; align-items: center; gap: 8px; }
 .afp-hero-info h1 { margin: 0; font-size: 22px; font-weight: 650; letter-spacing: .3px; line-height: 1.25; }
 .afp-hero-sub { margin: 0; font-size: 12px; color: var(--afg-text-2); }
-.afp-hero-actions { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.afp-hero-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
 .afp-hero-meta { margin-top: auto; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .afp-hero-recent {
   border-left: 1px solid var(--afg-line);

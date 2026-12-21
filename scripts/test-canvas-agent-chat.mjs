@@ -1,5 +1,8 @@
 /**
- * 画布右侧对话面板的回归测试（host 路由 + 面板 DOM）。
+ * 画布旧「渡雨鸣泽 Agent」对话的 host 契约回归（LEGACY）。
+ *
+ * v1.149 起画布右侧栏已换成 DSH 原生会话；v1.161.2 起旧面板也从画布 React 槽位卸载，
+ * 但 /chat/* 兼容后端故意保留（见 canvasChatHub.ts 的文件头），所以接口级用例继续守着这份契约。
  *
  * 面板（vendor 的 canvasAgentPanel）是上游代码，我们没改它 —— 我们提供的是它要的那套后端契约。
  * 这个脚本因此**按面板真实发出的请求**来验证：
@@ -644,15 +647,23 @@ const stream = async (target, body) =>
   rmSync(bare.fakeHome, { recursive: true, force: true });
 }
 
-// ================================================================ 三、面板真的挂在画布上
+// ================================================================ 三、旧面板已从画布 React 树里移除
+
+/**
+ * v1.149 起右侧栏换成 DSH 原生会话（CanvasChatDock），但上游 CanvasSidePanels 还一直挂载着
+ * CanvasAgentLauncher / CanvasAgentPanel（只是用 CSS 压住）。v1.161.2 起 DSH 版在
+ * stage.tsx 的 CanvasSidePanelsBound 里不再渲染这两个子组件 —— 浮钮 / 面板 DOM 没了，
+ * 它们的 hooks（/chat/models 的模型桥、/chat/sessions 的 refreshSessions、Codex 状态）
+ * 也不会再发请求。host 的 /chat/* 兼容后端刻意保留，上面的接口级用例继续有效。
+ */
 const domHost = await startHost({ chat: true, chatAutoReply: false, env: NO_CHAT_TIMEOUT });
-const { window } = await createCanvasDom({ dispatch: domHost.dispatch, shortPoll: 5 });
+const { window, fetchCalls: domFetchCalls } = await createCanvasDom({ dispatch: domHost.dispatch, shortPoll: 5 });
 const projectId = 'chat-panel-proj';
 {
   await domHost.hostApi('POST', '/workflows', {
     id: projectId,
     revision: 0,
-    title: '对话面板验证项目',
+    title: '旧对话移除验证项目',
     nodes: [],
     groups: [],
     viewport: { x: 0, y: 0, zoom: 1 },
@@ -661,115 +672,28 @@ const projectId = 'chat-panel-proj';
   const { container, handle } = await mountCanvasApp(window);
   await settle(1500);
 
-  const bridge = window.__FISHERAI_AGENT_MODEL_AVAILABILITY__;
-  check('画布装上了 DSH 模型桥（__FISHERAI_AGENT_MODEL_AVAILABILITY__）', Boolean(bridge), typeof bridge);
-  const filtered = bridge?.filter([]);
   check(
-    '模型桥给的是 DSH 的模型（不是上游那份空的闭源目录）',
-    Array.isArray(filtered) && filtered[0]?.id === 'fake-cloud/fake-chat' && filtered[0]?.label === '假对话模型',
-    JSON.stringify(filtered).slice(0, 200),
-  );
-
-  const launcher = container.querySelector('[data-fisherai-agent-launcher="true"]');
-  check('画布右下有助手入口（启动球）', Boolean(launcher), launcher?.className ?? '(none)');
-  check(
-    '启动球贴在画布面板内、且不压「退出画布」按钮（fixed→absolute + 抬高）',
-    Boolean(launcher) && launcher.className.includes('absolute bottom-20 right-6') && !launcher.className.includes('fixed'),
-    launcher?.className ?? '(none)',
+    '旧 Agent 的浮钮与对话面板不再挂进 DOM',
+    container.querySelector('[data-fisherai-agent-launcher="true"]') === null &&
+      container.querySelector('[data-fisherai-agent-panel="true"]') === null,
+    `launcher=${container.querySelectorAll('[data-fisherai-agent-launcher]').length} panel=${container.querySelectorAll('[data-fisherai-agent-panel]').length}`,
   );
   check(
-    '助手入口在画布容器内部（不是挂在 DSH 页面上）',
-    Boolean(launcher?.closest('.af-canvas-mount')),
-    '',
+    '旧 Agent 的 DSH 模型桥不再安装（面板已不需要）',
+    window.__FISHERAI_AGENT_MODEL_AVAILABILITY__ === undefined,
+    String(typeof window.__FISHERAI_AGENT_MODEL_AVAILABILITY__),
   );
-
-  launcher?.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
-  await settle(400);
-  const panel = container.querySelector('[data-fisherai-agent-panel="true"]');
-  check('点击后右侧对话面板出现', Boolean(panel), panel?.className?.slice(0, 120) ?? '(none)');
-  check(
-    '面板贴的是画布面板右缘（vendor 补丁：fixed→absolute）',
-    Boolean(panel) && panel.className.includes('absolute top-0 right-0 h-full') && !panel.className.includes('fixed'),
-    panel?.className?.slice(0, 160) ?? '(none)',
+  const legacyAgentFetches = domFetchCalls.filter((call) =>
+    /\/api\/aifisher\/canvas\/(?:chat|agent\/codex)\//.test(call),
   );
   check(
-    '面板也画在画布容器内部（不会越出到 DSH 侧边栏上）',
-    Boolean(panel?.closest('.af-canvas-mount')),
-    '',
+    '旧 Agent 的 hooks 没在后台发请求（/chat/models、/chat/sessions、Codex 状态都没有）',
+    legacyAgentFetches.length === 0,
+    legacyAgentFetches.slice(0, 6).join(' | ') || '(none)',
   );
-  const textarea = container.querySelector('[data-fisherai-agent-panel="true"] textarea');
-  check('面板里有输入框（composer）', Boolean(textarea), textarea ? 'ok' : '(none)');
-
-  // 面板的模型下拉读的是我们的桥：说明 —— 界面文案里应出现假模型的名字
-  const panelText = panel?.textContent ?? '';
-  check(
-    '面板显示出 DSH 的模型名（模型下拉不是空的）',
-    panelText.includes('假对话模型'),
-    panelText.replace(/\s+/g, ' ').slice(0, 160),
-  );
-
-  // ---- 画布对话真的能控制画布：面板的回合里调 canvas_control → 画布执行 → 回执回到面板
-  const turnPromise = domHost.dispatch('POST', '/api/aifisher/canvas/chat/stream', {
-    sessionId: 'chat-panel-1',
-    projectId,
-    message: '帮我建一个文本节点',
-    model: 'fake-cloud/fake-chat',
-    canvasControl: true,
-  });
-  await settle(200);
-  const dshSessionId = domHost.chat.prompts.at(-1)?.sessionId;
-  const canvasTool = domHost.tool('canvas_control');
-  const exec = (args) => canvasTool.execute(args, { agent: { session: { id: dshSessionId } } });
-  const read = await exec({ action: 'read' });
-  const edit = await exec({
-    action: 'edit',
-    revision: String(read.result?.revision ?? ''),
-    operations: [{ kind: 'create', ref: 'a', type: 'Text', x: 120, y: 120, title: '助手建的' }],
-  });
-  check(
-    '画布对话里的 canvas_control 真的改到了画布（画布在轮询 → 桥接下发 → 执行）',
-    read.ok === true && edit.ok === true && edit.result?.ok === true,
-    JSON.stringify(edit).slice(0, 240),
-  );
-  await domHost.emitStream(dshSessionId, { type: 'chunk', chunk: { type: 'text-delta', text: '已经建好了。' } });
-  await domHost.emitStream(dshSessionId, { type: 'end', revision: 9 });
-  // 一次 attempt 的 end 之后回合仍在跑（v1.13）：等 durable turn/end 才收尾
-  await settle(60);
-  const midPanel = (await domHost.hostApi('GET', '/status')).json();
-  check(
-    '面板那条回合也只在 durable turn/end 收尾（attempt end 不再提前结束）',
-    midPanel.chat?.activeTurns === 1,
-    `${JSON.stringify(midPanel.chat).slice(0, 420)} cancelled=${JSON.stringify(domHost.chat.cancelled)}`,
-  );
-  await domHost.emitSessionEvent(dshSessionId, {
-    type: 'assistant/message',
-    seq: 30,
-    data: {
-      turn: domHost.chat.promptCountBySession.get(dshSessionId),
-      step: 1,
-      message: { role: 'assistant', content: [{ type: 'text', text: '已经建好了。' }] },
-    },
-  });
-  await domHost.emitSessionEvent(dshSessionId, {
-    type: 'turn/end',
-    seq: 31,
-    data: { turn: domHost.chat.promptCountBySession.get(dshSessionId), reason: { kind: 'completed' } },
-  });
-  const turn = await turnPromise;
-  const turnEvents = parseSse(turn.body);
-  check(
-    '画布动作以 canvas_result 事件回到面板（消息下面那张「画布动作」卡片）',
-    turnEvents.some(
-      (event) => event.name === 'canvas_result' && event.data.action === 'edit' && event.data.ok === true,
-    ),
-    turnEvents.map((event) => event.name).join(',') || '(none)',
-  );
-  check(
-    '同一回合既有流式正文也有 done 收尾',
-    turnEvents.filter((event) => event.name === 'delta').map((event) => event.data.token).join('') === '已经建好了。' &&
-      turnEvents.some((event) => event.name === 'done' && event.data.response === '已经建好了。'),
-    JSON.stringify(turnEvents.map((event) => event.name)),
-  );
+  // 旧 UI 没了，host 的兼容后端还留着（上面的接口级用例已覆盖），这里再确认一次它还在。
+  const compat = await domHost.hostApi('GET', '/chat/models');
+  check('去掉 UI 没删兼容后端：/chat/models 仍可读', compat.status === 200, String(compat.status));
 
   try {
     handle.dispose();

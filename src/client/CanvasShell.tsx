@@ -31,6 +31,7 @@ import * as React from 'react';
 import { CanvasPanel } from './CanvasPanel';
 import { CANVAS_CHAT_SLOT } from './CanvasChatDock';
 import type { CanvasSessionActions } from './CanvasChatDock';
+import { CANVAS_WINDOW_DETACHED_EVENT } from '../shared/canvasWindowDrag';
 
 /** 右侧会话栏的宽度偏好键。 */
 const WIDTH_KEY = 'dsh-aifisher-canvas.chatDock.width';
@@ -51,6 +52,11 @@ const RAIL_WIDTH = 34;
  * 而「画布内对话」整块的后端（/chat/stream 等）我们保留着、以后可能还想开；在这里只做
  * 「默认看不见」，vendor 树一个字不用动（vendor 是每次构建重新生成的，少一处覆盖少一处漂移）。
  * 元素都挂在本面板容器内（vendor 补丁 3.7 已把它们的 fixed 改成 absolute），所以作用域选择器能兜住。
+ *
+ * v1.161.1：画布皮肤（src/client/canvas/skin.ts 第 9 段）也加了同一条全局规则 ——
+ * 独立窗口不走 CanvasShell、没有这层作用域样式，以前会漏出旧的浮钮 / 对话面板。
+ * v1.161.2：stage.tsx 的 CanvasSidePanelsBound 已不再挂载这两个子组件（真卸载，
+ * 它们的 hooks / 后台请求也一起停掉）；这里与皮肤里那份 CSS 只作兜底。
  */
 const SUPPRESS_VENDOR_AGENT_CSS = [
   '[data-dsh-aifisher-canvas="shell"] [data-fisherai-agent-launcher],',
@@ -198,6 +204,18 @@ export function CanvasShell({ onExit, renderSlot, sessionActions }: CanvasShellP
   const [width, setWidth] = React.useState<number>(() => readStoredWidth());
   // 拖拽起点（指针捕获期间的基准）：用 ref 存，避免 pointermove 里读到旧 state。
   const drag = React.useRef<{ pointerId: number; startX: number; startWidth: number } | null>(null);
+
+  /**
+   * 顶栏把画布拖出成浮窗后，CanvasHeader 发这个事件 → 这里走 onExit 回 Conversation。
+   * 事件而不是 prop：CanvasHeader 在 vendor 的 React 19 树里，拿不到 React 18 壳的闭包。
+   * 浮窗里的画布没有 CanvasShell 这层，所以不会误触。
+   */
+  React.useEffect(() => {
+    if (typeof window === 'undefined' || typeof onExit !== 'function') return undefined;
+    const onDetached = () => onExit();
+    window.addEventListener(CANVAS_WINDOW_DETACHED_EVENT, onDetached);
+    return () => window.removeEventListener(CANVAS_WINDOW_DETACHED_EVENT, onDetached);
+  }, [onExit]);
 
   const setOpenPersisted = React.useCallback((next: boolean) => {
     setOpen(next);

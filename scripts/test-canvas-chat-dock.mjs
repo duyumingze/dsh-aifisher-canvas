@@ -820,8 +820,21 @@ async function renderShell({ props = {}, storage = {} } = {}) {
 {
   const sidePanels = readFileSync(join(ROOT, 'vendor/aifisher/src/stable/dialogs/canvasSidePanels.ts'), 'utf8');
   check(
-    'vendor 的 CanvasSidePanels 保持原样（agent 面板仍由上游渲染，只是被 CSS 压掉）',
+    'vendor 的 CanvasSidePanels 保持原样（DSH 版不改 vendor 源码，只换依赖槽位）',
     sidePanels.includes('components.AgentLauncher') && sidePanels.includes('components.Agent'),
+  );
+  const stage = readFileSync(join(ROOT, 'src/client/canvas/stage.tsx'), 'utf8');
+  const wrapper = stage.slice(
+    stage.indexOf('function CanvasSidePanelsBound'),
+    stage.indexOf('const dependencies: Dependencies'),
+  );
+  check(
+    'DSH 的 SidePanels 槽位只渲染历史 / 素材 / 预设 —— 不再挂 AgentLauncher / AgentPanel（v1.161.2）',
+    wrapper.includes('Components.AssetHistory') &&
+      wrapper.includes('Components.AssetLibrary') &&
+      wrapper.includes('Components.WorkflowLibrary') &&
+      !wrapper.includes('AgentLauncher') &&
+      !wrapper.includes('AgentPanel'),
   );
 }
 
